@@ -13,6 +13,8 @@ npm ci --prefix tools/browser-session
 npm test --prefix tools/browser-session
 ```
 
+The browser tests keep Chromium’s sandbox enabled. On Linux, allow the Playwright Chromium binary to create user namespaces if your distribution restricts them. [Chromium sandbox setup](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md)
+
 Set `TEST_DATABASE_URL` to a disposable PostgreSQL database to run the storage tests against PostgreSQL as well as SQLite. The test role needs permission to create schemas in that database. The tests create and remove isolated schemas.
 
 | Path | Code |

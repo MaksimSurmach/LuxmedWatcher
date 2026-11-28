@@ -61,7 +61,7 @@ jobs:
 
   browser-tests:
     name: Test browser worker
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
 
     steps:
@@ -76,9 +76,20 @@ jobs:
       - run: npm ci
         working-directory: tools/browser-session
 
-      - name: Install Playwright Chromium
-        run: npx playwright install --with-deps --only-shell chromium
+      - name: Prepare sandboxed Playwright Chromium
         working-directory: tools/browser-session
+        run: |
+          npx playwright install --with-deps --only-shell chromium
+          browser=$(find "$HOME/.cache/ms-playwright" -type f -name chrome-headless-shell -print -quit)
+          test -x "$browser"
+          # Ubuntu allows user namespaces for packaged Chrome. Scope the same access to this test binary.
+          sudo apparmor_parser -r <<EOF
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile luxmed-ci-chromium "$browser" flags=(unconfined) {
+            userns,
+          }
+          EOF
 
       - run: npm test
         working-directory: tools/browser-session
