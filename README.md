@@ -19,7 +19,7 @@ Run this from the repository root with Python 3.11 or later.
 python3 tools/miniapp/preview/server.py
 ```
 
-Open [the booking demo](http://127.0.0.1:8765/?scenario=booking&lang=en). Select a slot, press **Book**, and try the reminder toggle. The 08:30 slot demonstrates the taken state. The demo runs locally without a Telegram bot, a LUX MED account or a database.
+Open [the booking demo](http://127.0.0.1:8765/?scenario=booking&lang=en). Select a slot, press **Confirm booking**, and try the reminder toggle. The 08:30 slot demonstrates the taken state. The demo runs locally without a Telegram bot, a LUX MED account or a database.
 
 ## Self-host
 

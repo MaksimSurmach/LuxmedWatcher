@@ -165,6 +165,7 @@ cython_debug/
 # Local LuxmedWatcher runtime state
 /data/
 /profiles/
+/luxmed-watcher
 *.sqlite
 *.sqlite-*
 *.sqlite3

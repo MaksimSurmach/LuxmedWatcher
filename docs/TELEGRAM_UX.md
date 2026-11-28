@@ -14,7 +14,7 @@ If the portal asks you to sign in again, use **Settings** or `/connect`. You can
 
 ## Book and get reminders
 
-Tap **Book** on a slot and follow its status. LUX MED can confirm a visit, say the slot has been taken, or require an extra step in its portal. If the result is uncertain, check your appointments in the portal before trying again. Some bookings need a referral, questionnaire or payment.
+Tap **Book** on a Telegram card or select a time and tap **Confirm booking** in the Mini App. Follow the status shown. LUX MED can confirm a visit, say the slot has been taken, or require an extra step in its portal. If the result is uncertain, check your appointments in the portal before trying again. Some bookings need a referral, questionnaire or payment.
 
 A confirmed visit appears in **Found** and has a reminder switch. Turning it on schedules Telegram reminders 24 hours and 2 hours before the appointment, when those times are still in the future. Appointment times are shown in the Europe/Warsaw time zone.
 

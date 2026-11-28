@@ -48,12 +48,14 @@ Open your bot in a private Telegram chat and send `/start`, then `/app`. In **Se
 
 For a chat-only installation, fill in `TELEGRAM_BOT_TOKEN`, `ADMIN_TELEGRAM_IDS` and `APP_MASTER_KEY` and run `docker compose up -d --build`. Check `http://127.0.0.1:8080/healthz`. This Compose file publishes port 8080 on the Docker host. Restrict access to that port on your host if it is reachable from an untrusted network. This mode uses the bot's saved-login flow and skips browser sign-in and the Mini App. The private Telegram chat receives the login and password messages before the watcher encrypts their contents and requests message deletion. Use the full setup with Chrome if you want to enter credentials directly in the patient portal.
 
+When switching to bot-only mode, clear `LUXMED_MINIAPP_URL`, `LUXMED_MINIAPP_LINK` and any `LUXMED_CONTROL_KEY` from the environment. See the volume guidance below before starting.
+
 ## Storage and upgrades
 
 - Keep the database, `APP_MASTER_KEY` and browser profile volume across upgrades. Treat profiles like credentials because they contain authenticated session data. Back up the database and store the key separately.
 - The bot-only Compose file uses the `luxmed-watcher-data` volume. The browser Compose files use `watcher-data`. When switching modes on SQLite, stop the old watcher and restore a consistent backup into the new volume with the same `APP_MASTER_KEY` before starting. Keep the old volume until you have verified the restored searches.
 - Set `DATABASE_URL` to use PostgreSQL. The configured role needs to create and update tables in its schema. Use a verified TLS connection for a remote database. The watcher applies schema updates on startup. Changing the database URL does not transfer data from SQLite.
-- `RECONNECT_JOURNAL_DIR` can point to a writable persistent directory for delivery recovery. By default the app uses a directory beside the SQLite path, with a local state directory fallback for PostgreSQL. Set `-` to disable the local journal.
+- `RECONNECT_JOURNAL_DIR` can point to a writable persistent directory for delivery recovery. By default the app uses a directory beside the SQLite path, with a local state directory fallback for PostgreSQL. With PostgreSQL, set `-` to disable the local journal.
 - Use one watcher per bot token and database. To upgrade, back up your data and rerun the same Compose command with `--build`. Keep the Compose project name and its volumes.
 - Default checks are ten minutes apart with a two-minute minimum per account. `DATA_RETENTION_DAYS` defaults to 180 for appointment and notification history. Read the [environment example](../.env.example) for other settings.
 

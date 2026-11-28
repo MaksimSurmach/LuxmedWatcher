@@ -1,6 +1,6 @@
-# LuxMed browser sign-in experiment
+# Browser worker and desktop sign-in
 
-This desktop helper checks access to the reservation page in a dedicated Chrome profile. Sign-in and MFA happen on the official LuxMed page. Chrome keeps the session in `~/.luxmed-watcher/chrome-profile`. The helper keeps Chrome’s normal sandbox and platform credential protection. It reports a status for the planner to consume in a future integration.
+The worker supports browser sign-in and background slot checks for the deployed watcher. Follow the [self-hosting guide](../../docs/SELF_HOSTING.md) for the shared browser and Mini App. The standalone desktop helper checks access to the reservation page in a dedicated Chrome profile. Sign-in and MFA happen on the official LuxMed page. Chrome keeps the session in `~/.luxmed-watcher/chrome-profile`. The helper keeps Chrome’s normal sandbox and platform credential protection. It reports the session status as JSON.
 
 ## Sign in and check the profile
 
@@ -26,7 +26,7 @@ For the live experiment, record only the time and status after connecting, reope
 
 The planner can keep a browser profile on the same trusted host that runs the browser and request ordinary read-only portal checks. A return to the login page should pause those checks and prompt the user to reconnect in that profile. Use the official page as a top-level window. The login response observed on 20 November 2026 returned `X-Frame-Options: SAMEORIGIN`.
 
-This prototype checks readiness only. The discovery of slots and the Telegram connection flow still use the existing Go code. Run `npm test` to exercise sign-in, profile restart and session expiration against a local fixture.
+The desktop helper only checks session readiness. The deployed watcher and browser worker handle slot discovery and Telegram connections. Run `npm test` to exercise sign-in, profile restart and session expiration against a local fixture.
 
 ## Single-account Docker MVP
 

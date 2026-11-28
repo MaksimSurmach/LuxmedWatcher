@@ -59,6 +59,14 @@ jobs:
           push: false
           tags: luxmed-watcher:ci
 
+      - name: Build Mini App image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: tools/miniapp/Dockerfile
+          push: false
+          tags: luxmed-miniapp:ci
+
   browser-tests:
     name: Test browser worker
     runs-on: ubuntu-24.04
@@ -91,5 +99,8 @@ jobs:
           }
           EOF
 
-      - run: npm test
+      - name: Run browser worker tests
+        run: |
+          google-chrome --version
+          npm test
         working-directory: tools/browser-session
