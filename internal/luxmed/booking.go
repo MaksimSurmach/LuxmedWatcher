@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -23,6 +24,7 @@ var (
 	ErrSlotTaken       = errors.New("luxmed slot is no longer available")
 	ErrBookingInPortal = errors.New("luxmed requires the patient portal")
 	ErrBookingUnknown  = errors.New("luxmed booking outcome is unknown")
+	ErrPortalOnlySlot  = fmt.Errorf("luxmed slot requires a portal-only step: %w", ErrBookingInPortal)
 )
 
 type bookingTerm struct {
@@ -65,7 +67,8 @@ type bookingReply struct {
 	Warnings bool  `json:"hasWarnings"`
 	Issues   []struct {
 		Code int `json:"code"`
-	} `json:"errors"`
+	} `json:"errors"
+	"fmt"`
 	Value json.RawMessage `json:"value"`
 }
 
@@ -92,7 +95,13 @@ func (c *HTTPClient) BookAppointment(ctx context.Context, slot domain.Appointmen
 	if json.Unmarshal(slot.BookingDetails, &term) != nil || term.ScheduleID <= 0 || !slot.DateTime.After(time.Now()) {
 		return "", ErrBookingInPortal
 	}
-	hold, err := c.bookingPost(ctx, lockTermURL, slot.BookingDetails)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	// Closing the UI cannot revoke a booking that was already initiated.
+	bookingCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+	defer cancel()
+	hold, err := c.bookingPost(bookingCtx, lockTermURL, slot.BookingDetails)
 	if err != nil {
 		return "", err
 	}
@@ -120,9 +129,12 @@ func (c *HTTPClient) BookAppointment(ctx context.Context, slot domain.Appointmen
 			_, _ = c.request(releaseCtx, http.MethodPost, releaseTermURL+"?reservationId="+url.QueryEscape(id), []byte("{}"))
 		}
 	}()
-	if decodeErr != nil || *hold.Errors || hold.Warnings || reserved.AskForReferral || reserved.IsStomatology || reserved.IsAlfavox ||
-		len(reserved.RelatedVisits) != 0 || len(reserved.Valuations) != 1 || !coveredValuation(reserved.Valuations[0]) {
+	if decodeErr != nil || *hold.Errors {
 		return "", hold.rejection()
+	}
+	if hold.Warnings || reserved.AskForReferral || reserved.IsStomatology || reserved.IsAlfavox ||
+		len(reserved.RelatedVisits) != 0 || len(reserved.Valuations) != 1 || !coveredValuation(reserved.Valuations[0]) {
+		return "", ErrPortalOnlySlot
 	}
 
 	body, _ := json.Marshal(map[string]any{
@@ -133,14 +145,14 @@ func (c *HTTPClient) BookAppointment(ctx context.Context, slot domain.Appointmen
 		"referralRequired": false, "valuationId": nil, "valuation": reserved.Valuations[0],
 	})
 	release = false
-	confirmed, err := c.bookingPost(ctx, confirmTermURL, body)
+	confirmed, err := c.bookingPost(bookingCtx, confirmTermURL, body)
 	if err != nil {
 		status, fromHTTP := errors.AsType[*HTTPError](err)
 		if errors.Is(err, ErrAuthentication) || errors.Is(err, ErrBrowserBusy) || fromHTTP && status.bookingNotSent {
 			release = true
 			return "", err
 		}
-		return "", ErrBookingUnknown
+		return "", errors.Join(ErrBookingUnknown, err)
 	}
 	if confirmed.Errors != nil && *confirmed.Errors {
 		release = true
@@ -164,9 +176,9 @@ func (c *HTTPClient) bookingPost(ctx context.Context, path string, body []byte) 
 	if status, ok := errors.AsType[*HTTPError](err); ok {
 		switch {
 		case status.login:
-			return reply, ErrAuthentication
+			return reply, errors.Join(ErrAuthentication, err)
 		case c.browser && status.StatusCode == http.StatusConflict:
-			return reply, ErrBrowserBusy
+			return reply, errors.Join(ErrBrowserBusy, err)
 		}
 	}
 	if err != nil {

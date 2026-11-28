@@ -146,6 +146,13 @@ CREATE TABLE IF NOT EXISTS bookings (
 	UNIQUE (user_id, fingerprint)
 );
 
+CREATE TABLE IF NOT EXISTS booking_portal_only (
+	user_id %[5]s NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	fingerprint TEXT NOT NULL,
+	date_time %[6]s NOT NULL,
+	PRIMARY KEY (user_id, fingerprint)
+);
+
 CREATE TABLE IF NOT EXISTS booking_messages (
 	booking_id %[5]s NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
 	kind TEXT NOT NULL,

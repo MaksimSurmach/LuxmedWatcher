@@ -62,29 +62,46 @@ func (db *DB) ClaimBooking(ctx context.Context, user domain.User, watch domain.W
 	return booking, err
 }
 
-func (db *DB) WithdrawSlot(ctx context.Context, watch domain.Watch, slot domain.AppointmentHistory) error {
+func (db *DB) WithdrawSlot(ctx context.Context, watch domain.Watch, slot domain.AppointmentHistory, searchedAt time.Time) error {
 	revision := "updated_at=$5"
-	args := []any{slot.ID, slot.WatchID, slot.Fingerprint, watch.UserID, watch.UpdatedAt}
+	args := []any{watch.ID, watch.UserID, slot.Fingerprint, searchedAt.UTC(), watch.UpdatedAt}
 	if !db.postgres {
 		revision = "updated_at IN ($5,$6)"
 		args = append(args, watch.UpdatedAt.UTC().String())
 	}
 	_, err := db.sql.ExecContext(ctx, `UPDATE appointment_history SET status='expired'
-		WHERE id=$1 AND watch_id=$2 AND fingerprint=$3 AND status NOT IN ('hidden','expired')
-		AND EXISTS (SELECT 1 FROM watches WHERE id=$2 AND user_id=$4 AND `+revision+`)`, args...)
+		WHERE fingerprint=$3 AND status NOT IN ('hidden','expired')
+		AND watch_id IN (SELECT id FROM watches WHERE user_id=$2)
+		AND `+db.dateTimeSQL("last_seen_at")+` <= `+db.dateTimeSQL("$4")+`
+		AND EXISTS (SELECT 1 FROM watches WHERE id=$1 AND user_id=$2 AND `+revision+`)`, args...)
 	return err
 }
 
-func (db *DB) RejectBooking(ctx context.Context, id int64, taken bool) error {
+type BookingRejection int
+
+const (
+	BookingRetryable BookingRejection = iota
+	BookingSlotTaken
+	BookingRequiresPortal
+)
+
+func (db *DB) RejectBooking(ctx context.Context, id int64, rejection BookingRejection) error {
 	tx, err := db.sql.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if taken {
+	if rejection == BookingSlotTaken {
 		if _, err := tx.ExecContext(ctx, `UPDATE appointment_history SET status='expired' WHERE status NOT IN ('hidden','expired')
 			AND watch_id IN (SELECT w.id FROM watches w JOIN bookings b ON w.user_id=b.user_id WHERE b.id=$1)
 			AND (id=(SELECT slot_id FROM bookings WHERE id=$1) OR fingerprint=(SELECT fingerprint FROM bookings WHERE id=$1))`, id); err != nil {
+			return err
+		}
+	}
+	if rejection == BookingRequiresPortal {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO booking_portal_only(user_id,fingerprint,date_time)
+			SELECT user_id,fingerprint,date_time FROM bookings WHERE id=$1 AND status='pending'
+			ON CONFLICT(user_id,fingerprint) DO NOTHING`, id); err != nil {
 			return err
 		}
 	}
@@ -94,7 +111,7 @@ func (db *DB) RejectBooking(ctx context.Context, id int64, taken bool) error {
 	return tx.Commit()
 }
 
-func (db *DB) FinishBooking(ctx context.Context, booking domain.Booking, watchRevision time.Time, providerID string, now time.Time) error {
+func (db *DB) FinishBooking(ctx context.Context, booking domain.Booking, watch domain.Watch, providerID string, now time.Time) error {
 	tx, err := db.sql.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -109,14 +126,21 @@ func (db *DB) FinishBooking(ctx context.Context, booking domain.Booking, watchRe
 		}
 		return tx.Commit()
 	}
+	// Serialize cross-watch expiry with other bookings for this owner.
+	if db.postgres {
+		var ownerID int64
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, booking.UserID).Scan(&ownerID); err != nil {
+			return err
+		}
+	}
 	kind := "confirmed"
-	if booking.Automatic {
+	if watch.AutoBook {
 		// Watch writers lock the watch before invalidating its slots.
-		stopped, err := db.stopBookedWatch(ctx, tx, booking, watchRevision, now)
+		stopped, err := db.stopBookedWatch(ctx, tx, booking, watch.UpdatedAt, now)
 		if err != nil {
 			return err
 		}
-		if !stopped {
+		if !stopped && booking.Automatic {
 			kind = "confirmed_watch_kept"
 		}
 	}
@@ -246,10 +270,12 @@ func (db *DB) ClaimBookingMessage(ctx context.Context, now time.Time) (BookingMe
 	const available = `sent=FALSE AND due_at <= $1 AND (claim_until IS NULL OR claim_until <= $1)`
 	err = tx.QueryRowContext(ctx, `UPDATE booking_messages SET claim_until=$2
 		WHERE (booking_id,kind)=(SELECT booking_id,kind FROM booking_messages JOIN bookings b ON b.id=booking_id
-			WHERE `+available+` AND b.date_time > $1
-			AND (kind NOT IN ('day','two_hours') OR b.reminders)
+			WHERE `+available+` AND (
+				(kind IN ('day','two_hours') AND b.reminders AND b.date_time > $1 AND due_at >= $3)
+				OR (kind NOT IN ('day','two_hours') AND due_at >= $4)
+			)
 			ORDER BY due_at,booking_id,kind LIMIT 1) AND `+available+`
-		RETURNING booking_id,kind`, now.UTC(), message.Lease).Scan(&id, &message.Kind)
+		RETURNING booking_id,kind`, now.UTC(), message.Lease, now.Add(-15*time.Minute).UTC(), now.Add(-24*time.Hour).UTC()).Scan(&id, &message.Kind)
 	if err != nil {
 		return BookingMessage{}, err
 	}
@@ -266,9 +292,11 @@ func (db *DB) MarkBookingMessageSent(ctx context.Context, m BookingMessage) erro
 }
 
 func (db *DB) PurgeBookingMessages(ctx context.Context, now time.Time) error {
-	_, err := db.sql.ExecContext(ctx, `DELETE FROM booking_messages
-		WHERE booking_id IN (SELECT id FROM bookings WHERE date_time <= $1)`, now.UTC())
-	return err
+	_, err := db.sql.ExecContext(ctx, `DELETE FROM booking_messages WHERE due_at < $2 OR
+		(kind IN ('day','two_hours') AND booking_id IN (SELECT id FROM bookings WHERE date_time <= $1))`,
+		now.UTC(), now.Add(-24*time.Hour).UTC())
+	_, portalErr := db.sql.ExecContext(ctx, `DELETE FROM booking_portal_only WHERE date_time <= $1`, now.UTC())
+	return errors.Join(err, portalErr)
 }
 
 func (db *DB) AutoBookingHeld(ctx context.Context, watchID int64, now time.Time) (bool, error) {
@@ -280,8 +308,18 @@ func (db *DB) AutoBookingHeld(ctx context.Context, watchID int64, now time.Time)
 func (db *DB) BookableWatchSlot(ctx context.Context, watchID int64, slot domain.Appointment, now time.Time) (domain.AppointmentHistory, error) {
 	return scanHistory(db.sql.QueryRowContext(ctx, historySelect()+` WHERE watch_id=$1
 		AND fingerprint IN ($2,$3) AND status NOT IN ('hidden','expired') AND `+db.dateTimeSQL("date_time")+
-		` > `+db.dateTimeSQL("$4")+` ORDER BY CASE WHEN fingerprint=$2 THEN 0 ELSE 1 END LIMIT 1`,
+		` > `+db.dateTimeSQL("$4")+`
+		AND NOT EXISTS (SELECT 1 FROM booking_portal_only p JOIN watches w ON w.user_id=p.user_id
+			WHERE w.id=$1 AND p.fingerprint=$2)
+		ORDER BY CASE WHEN fingerprint=$2 THEN 0 ELSE 1 END LIMIT 1`,
 		watchID, slot.Fingerprint, slot.LegacyFingerprint, now.UTC()))
+}
+
+func (db *DB) BookingNeedsPortal(ctx context.Context, userID int64, fingerprint string) (bool, error) {
+	var needed bool
+	err := db.sql.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM booking_portal_only WHERE user_id=$1 AND fingerprint=$2)`,
+		userID, fingerprint).Scan(&needed)
+	return needed, err
 }
 
 func bookingFingerprints(ctx context.Context, tx *sql.Tx, userID int64, now time.Time) (map[string]bool, error) {

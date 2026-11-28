@@ -137,15 +137,21 @@ export async function requestPortalResource(profileDir, id, path, {
   }
 
   try {
-    if (expiry(state, origin) <= Date.now()) {
-      const renewed = await refresh();
+    async function renewAndFetch() {
+      let renewed;
+      try {
+        renewed = await refresh();
+      } catch (error) {
+        if (!payload) throw error;
+        return { status: 502, bookingNotSent: true };
+      }
       return renewed.status === 200 ? await fetchResource() : { ...renewed, ...(payload && { bookingNotSent: true }) };
     }
 
+    if (expiry(state, origin) <= Date.now()) return await renewAndFetch();
     const result = await fetchResource();
-    if (result.status !== 401 || payload) return result;
-    const renewed = await refresh();
-    return renewed.status === 200 ? await fetchResource() : renewed;
+    if (result.status !== 401 || payload && !result.bookingNotSent) return result;
+    return await renewAndFetch();
   } finally {
     await client.dispose();
   }

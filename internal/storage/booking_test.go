@@ -40,7 +40,7 @@ func TestBookingPersistenceAndReminders(t *testing.T) {
 		if _, err = db.ClaimBooking(ctx, user, watch, slot, true); !errors.Is(err, sql.ErrNoRows) {
 			t.Fatalf("duplicate claim = %v", err)
 		}
-		if err = db.FinishBooking(ctx, booked, watch.UpdatedAt, "confirmed-by-provider", now); err != nil {
+		if err = db.FinishBooking(ctx, booked, watch, "confirmed-by-provider", now); err != nil {
 			t.Fatal(err)
 		}
 		after, err := db.Watch(ctx, id)
@@ -110,6 +110,10 @@ func TestBookingWithEditedSearchAndMissedReminder(t *testing.T) {
 		must(err)
 		booking, err := db.ClaimBooking(ctx, user, watch, appointment, true)
 		must(err)
+		// Simulate a pending attempt persisted before fallback notices existed.
+		_, err = db.sql.ExecContext(ctx, `DELETE FROM booking_messages WHERE booking_id=$1`, booking.ID)
+		must(err)
+		must(db.Migrate(ctx))
 
 		if _, err := db.ClaimBookingMessage(ctx, now.Add(time.Minute)); !errors.Is(err, sql.ErrNoRows) {
 			t.Fatalf("notice while confirmation can still be in flight: %v", err)
@@ -126,10 +130,10 @@ func TestBookingWithEditedSearchAndMissedReminder(t *testing.T) {
 			t.Fatal("a past attempt must not block future slots")
 		}
 
-		revision := watch.UpdatedAt
+		original := watch
 		watch.Name = "Updated search"
 		must(db.UpdateWatch(ctx, watch))
-		must(db.FinishBooking(ctx, booking, revision, "confirmed", now.Add(4*time.Minute)))
+		must(db.FinishBooking(ctx, booking, original, "confirmed", now.Add(4*time.Minute)))
 		current, err := db.Watch(ctx, watchID)
 		must(err)
 		if current.Status != domain.WatchStatusActive || !current.AutoBook {

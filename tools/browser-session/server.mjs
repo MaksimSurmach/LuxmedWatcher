@@ -67,11 +67,18 @@ const api = createServer(async (req, res) => {
     }
     busy = true;
     try {
-      const { status, retryAfter } = await portalReady();
+      let access;
+      try {
+        access = await portalReady();
+      } catch (error) {
+        if (!booking) throw error;
+        return reply(res, 502, '', undefined, true);
+      }
+      const { status, retryAfter } = access;
       if (status !== 200) return reply(res, status, '', retryAfter, booking);
       if (url.pathname === '/session') return reply(res, 200);
       const payload = booking ? await readBookingBody(req) : undefined;
-      if (booking && !payload) return reply(res, 400);
+      if (booking && !payload) return reply(res, 400, '', undefined, true);
       const result = await fetchCatalog(page, url.pathname + url.search, payload);
       if (result.status === 401) readyUntil = 0;
       return reply(res, result.status, result.body, result.retryAfter, result.bookingNotSent);

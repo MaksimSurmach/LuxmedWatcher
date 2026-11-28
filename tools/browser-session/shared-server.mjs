@@ -94,7 +94,7 @@ const api = createServer(async (req, res) => {
   try {
     if (entry.needsLogin) return reply(res, 401);
     const payload = booking ? await readBookingBody(req) : undefined;
-    if (booking && !payload) return reply(res, 400);
+    if (booking && !payload) return reply(res, 400, '', undefined, true);
     const { status, body, retryAfter, bookingNotSent } = await requestPortalResource(profileDir, id, route + search, { payload });
     entry.needsLogin = status === 401;
     return reply(res, status, body, retryAfter, bookingNotSent);

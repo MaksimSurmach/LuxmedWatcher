@@ -367,7 +367,7 @@ func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, 
 		return len(seen), errors.Join(searchErr, fmt.Errorf("save search history: %w", err))
 	}
 	if !errors.Is(searchErr, luxmed.ErrUnavailable) && !errors.Is(searchErr, luxmed.ErrBrowserBusy) {
-		if err := r.autoBook(ctx, user, watch, distinct, client); err != nil {
+		if err := r.autoBook(ctx, user, watch, distinct, client, state); err != nil {
 			if errors.Is(err, errAutoBooked) {
 				return len(seen), err
 			}

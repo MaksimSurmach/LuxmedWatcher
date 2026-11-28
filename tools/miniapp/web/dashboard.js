@@ -670,8 +670,8 @@ function bookingDialog(slot) {
         visit.Status === 'portal' ? 'booking.portal' : 'booking.unknown');
     if (!current(dialog, session)) {
       flash(outcome);
-      if (dialog.open) dialog.addEventListener('close', () => refreshHistory?.(), { once: true });
-      else refreshHistory?.();
+      if (dialog.open) dialog.addEventListener('close', () => refreshHistory?.(true), { once: true });
+      else refreshHistory?.(true);
       return;
     }
     note.className = 'note outcome';
@@ -692,7 +692,7 @@ function bookingDialog(slot) {
     }
     dialog.querySelector('#booking-cancel').textContent = t('common.close');
     dialog.addEventListener('close', () => {
-      refreshHistory?.();
+      refreshHistory?.(true);
     }, { once: true });
   }) : openPortal;
   dialog.querySelector('#booking-cancel').textContent = t('common.cancel');
@@ -718,6 +718,7 @@ async function historyScreen(id) {
   let next;
   let generation = 0;
   let busy = false;
+  let refreshQueued = false;
   let dayMarkup;
   const current = request => id === renderID && request === generation;
 
@@ -780,6 +781,10 @@ async function historyScreen(id) {
         state.Bookings = page.Bookings;
         renderBookings(bookedVisits);
       }
+      if (revision !== bookingRevision) {
+        refreshQueued = true;
+        return;
+      }
       selectedHistoryDay = page.Day || 'first';
       renderDays(page.Days ?? [], page.Day);
       renderSlots(items, cursor);
@@ -798,6 +803,7 @@ async function historyScreen(id) {
         busy = false;
         results.inert = false;
         results.removeAttribute('aria-busy');
+        if (refreshQueued) refreshHistory?.(true);
       }
     }
   }
@@ -829,14 +835,19 @@ async function historyScreen(id) {
         if (error.key !== 'error.stale') throw error;
         await loadDay(selectedHistoryDay);
       } finally {
-        if (current(request)) busy = false;
+        if (current(request)) {
+          busy = false;
+          if (refreshQueued) refreshHistory?.(true);
+        }
       }
     });
   };
-  refreshHistory = () => {
-    if (id === renderID && !busy && !document.hidden && !document.querySelector('dialog[open]')) {
-      void loadDay(selectedHistoryDay, true).catch(() => {});
-    }
+  refreshHistory = (force = false) => {
+    if (id !== renderID || document.hidden) return;
+    refreshQueued ||= force;
+    if (busy || document.querySelector('dialog[open]')) return;
+    refreshQueued = false;
+    void loadDay(selectedHistoryDay, true).catch(() => {});
   };
   await loadDay(selectedHistoryDay);
 }

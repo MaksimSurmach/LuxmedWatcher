@@ -109,6 +109,11 @@ func (db *DB) Migrate(ctx context.Context) error {
 	if _, err := tx.ExecContext(ctx, ddl); err != nil {
 		return fmt.Errorf("apply storage schema: %w", err)
 	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO booking_messages(booking_id,kind,due_at)
+		SELECT id,'unknown',$1 FROM bookings WHERE status='pending' AND date_time > $2
+		ON CONFLICT(booking_id,kind) DO NOTHING`, time.Now().Add(2*time.Minute).UTC(), time.Now().UTC()); err != nil {
+		return fmt.Errorf("restore pending booking notices: %w", err)
+	}
 	if db.postgres {
 		if _, err := tx.ExecContext(ctx, "ALTER TABLE watches ADD COLUMN IF NOT EXISTS auto_book BOOLEAN NOT NULL DEFAULT FALSE"); err != nil {
 			return err
