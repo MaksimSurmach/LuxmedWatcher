@@ -96,7 +96,7 @@ func (r *Runner) BookSlot(ctx context.Context, user domain.User, slotID int64) (
 		return domain.Booking{}, false, err
 	}
 	if result.Checked {
-		if err := r.db.WithdrawSlot(ctx, watch, slot, searchedAt); err != nil {
+		if err := r.db.WithdrawSlot(ctx, user, watch, slot, searchedAt); err != nil {
 			return domain.Booking{}, false, err
 		}
 	}
@@ -150,7 +150,7 @@ func (r *Runner) bookSlot(ctx context.Context, user domain.User, watch domain.Wa
 		case errors.Is(bookErr, luxmed.ErrPortalOnlySlot):
 			rejection = storage.BookingRequiresPortal
 		}
-		return domain.Booking{}, false, errors.Join(bookErr, r.db.RejectBooking(record, booking.ID, rejection))
+		return domain.Booking{}, false, errors.Join(bookErr, r.db.RejectBooking(record, booking, rejection))
 	}
 }
 

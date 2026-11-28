@@ -124,6 +124,12 @@ func TestBookingWithEditedSearchAndMissedReminder(t *testing.T) {
 			t.Fatalf("pending attempt missing restart feedback: %+v", notice)
 		}
 		must(db.MarkBookingMessageSent(ctx, notice))
+		purgeAt := now.Add(25 * time.Hour)
+		must(db.PurgeBookingMessages(ctx, purgeAt))
+		must(db.Migrate(ctx))
+		if _, err := db.ClaimBookingMessage(ctx, purgeAt.Add(3*time.Minute)); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("restart requeued an already sent fallback: %v", err)
+		}
 		held, err := db.AutoBookingHeld(ctx, watchID, appointment.DateTime.Add(time.Second))
 		must(err)
 		if held {
