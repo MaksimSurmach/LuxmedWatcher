@@ -138,7 +138,7 @@ func TestManualBookingHonorsRetryAfterAndWithdrawsMissingSlot(t *testing.T) {
 	}
 }
 
-func TestAutoBookingBoundsAttemptsAndSkipsPortalOnlySlots(t *testing.T) {
+func TestAutoBookingBoundsAttemptsAndSkipsRejectedSlots(t *testing.T) {
 	runner, db, watch := testRunner(t, notifyFunc(func(context.Context, domain.User, domain.Watch, []domain.AppointmentHistory, int) (int, error) {
 		return 101, nil
 	}))
@@ -159,8 +159,11 @@ func TestAutoBookingBoundsAttemptsAndSkipsPortalOnlySlots(t *testing.T) {
 			fakeLuxMed: fakeLuxMed{search: func(context.Context) ([]domain.Appointment, error) { return slots, nil }},
 			book: func(slot domain.Appointment) (string, error) {
 				tried = append(tried, slot.Fingerprint)
-				if slot.Fingerprint != "3" {
+				switch slot.Fingerprint {
+				case "0":
 					return "", luxmed.ErrPortalOnlySlot
+				case "1", "2":
+					return "", luxmed.ErrSlotTaken
 				}
 				return "provider-confirmed", nil
 			},
@@ -176,6 +179,6 @@ func TestAutoBookingBoundsAttemptsAndSkipsPortalOnlySlots(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.Equal(tried, []string{"0", "1", "2", "3"}) {
-		t.Fatalf("second pass retried portal-only slots: %v", tried)
+		t.Fatalf("second pass retried excluded slots: %v", tried)
 	}
 }

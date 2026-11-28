@@ -98,10 +98,10 @@ func (db *DB) RejectBooking(ctx context.Context, id int64, rejection BookingReje
 			return err
 		}
 	}
-	if rejection == BookingRequiresPortal {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO booking_portal_only(user_id,fingerprint,date_time)
-			SELECT user_id,fingerprint,date_time FROM bookings WHERE id=$1 AND status='pending'
-			ON CONFLICT(user_id,fingerprint) DO NOTHING`, id); err != nil {
+	if rejection != BookingRetryable {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO booking_exclusions(user_id,fingerprint,date_time,requires_portal)
+			SELECT user_id,fingerprint,date_time,$2 FROM bookings WHERE id=$1 AND status='pending'
+			ON CONFLICT(user_id,fingerprint) DO UPDATE SET requires_portal=excluded.requires_portal`, id, rejection == BookingRequiresPortal); err != nil {
 			return err
 		}
 	}
@@ -295,7 +295,7 @@ func (db *DB) PurgeBookingMessages(ctx context.Context, now time.Time) error {
 	_, err := db.sql.ExecContext(ctx, `DELETE FROM booking_messages WHERE due_at < $2 OR
 		(kind IN ('day','two_hours') AND booking_id IN (SELECT id FROM bookings WHERE date_time <= $1))`,
 		now.UTC(), now.Add(-24*time.Hour).UTC())
-	_, portalErr := db.sql.ExecContext(ctx, `DELETE FROM booking_portal_only WHERE date_time <= $1`, now.UTC())
+	_, portalErr := db.sql.ExecContext(ctx, `DELETE FROM booking_exclusions WHERE date_time <= $1`, now.UTC())
 	return errors.Join(err, portalErr)
 }
 
@@ -309,7 +309,7 @@ func (db *DB) BookableWatchSlot(ctx context.Context, watchID int64, slot domain.
 	return scanHistory(db.sql.QueryRowContext(ctx, historySelect()+` WHERE watch_id=$1
 		AND fingerprint IN ($2,$3) AND status NOT IN ('hidden','expired') AND `+db.dateTimeSQL("date_time")+
 		` > `+db.dateTimeSQL("$4")+`
-		AND NOT EXISTS (SELECT 1 FROM booking_portal_only p JOIN watches w ON w.user_id=p.user_id
+		AND NOT EXISTS (SELECT 1 FROM booking_exclusions p JOIN watches w ON w.user_id=p.user_id
 			WHERE w.id=$1 AND p.fingerprint=$2)
 		ORDER BY CASE WHEN fingerprint=$2 THEN 0 ELSE 1 END LIMIT 1`,
 		watchID, slot.Fingerprint, slot.LegacyFingerprint, now.UTC()))
@@ -317,7 +317,7 @@ func (db *DB) BookableWatchSlot(ctx context.Context, watchID int64, slot domain.
 
 func (db *DB) BookingNeedsPortal(ctx context.Context, userID int64, fingerprint string) (bool, error) {
 	var needed bool
-	err := db.sql.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM booking_portal_only WHERE user_id=$1 AND fingerprint=$2)`,
+	err := db.sql.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM booking_exclusions WHERE user_id=$1 AND fingerprint=$2 AND requires_portal)`,
 		userID, fingerprint).Scan(&needed)
 	return needed, err
 }
