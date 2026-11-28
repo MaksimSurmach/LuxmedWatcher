@@ -162,7 +162,6 @@
   "common.close": "Zamknij",
   "history.book_note": "Rezerwacja zostanie wysłana do LUX MED. Odpowiedź przyjdzie od razu.",
   "history.book_confirm": "Potwierdź rezerwację",
-  "history.book_confirmed": "LUX MED potwierdził rezerwację · {time} · {address}",
   "history.book_taken": "Ten termin jest już zajęty. Wybierz inny.",
   "watches.autobook": "Automatyczna rezerwacja",
   "watches.autobook_on": "Włączona",

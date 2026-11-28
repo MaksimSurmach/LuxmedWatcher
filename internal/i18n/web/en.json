@@ -162,7 +162,6 @@
   "common.close": "Close",
   "history.book_note": "The booking will be sent to LUX MED. You will get the answer right away.",
   "history.book_confirm": "Confirm booking",
-  "history.book_confirmed": "LUX MED confirmed the booking · {time} · {address}",
   "history.book_taken": "This time is already taken. Choose another one.",
   "watches.autobook": "Auto-booking",
   "watches.autobook_on": "On",

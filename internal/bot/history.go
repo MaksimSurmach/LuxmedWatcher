@@ -68,12 +68,13 @@ func (b *Bot) showHistoryPage(ctx context.Context, user domain.User, watchID int
 			b.catalog.T(user.Locale, "button.next"), fmt.Sprintf("history:%d:%d", watchID, page+1),
 		))
 	}
-	b.sendHistoryPage(user, items, now, "history.empty", navigation, func(id int64) string {
+	b.sendHistoryPage(ctx, user, items, now, "history.empty", navigation, func(id int64) string {
 		return fmt.Sprintf("hide:%d:%d:%d", id, watchID, page)
 	})
 }
 
 func (b *Bot) sendHistoryPage(
+	ctx context.Context,
 	user domain.User, items []domain.AppointmentHistory, now time.Time, empty string,
 	navigation []tgbotapi.InlineKeyboardButton, hideAction func(int64) string,
 ) {
@@ -84,6 +85,20 @@ func (b *Bot) sendHistoryPage(
 		}
 		b.send(user, b.catalog.T(user.Locale, empty), markup)
 		return
+	}
+	var bookable map[int64]bool
+	if b.runner != nil {
+		ids := make([]int64, 0, len(items))
+		for _, item := range items {
+			ids = append(ids, item.ID)
+		}
+		current, err := b.db.HistoryByIDs(ctx, user.ID, now, ids)
+		if err == nil {
+			bookable = make(map[int64]bool, len(current))
+			for _, item := range current {
+				bookable[item.ID] = true
+			}
+		}
 	}
 	var lines []string
 	var bookingURL string
@@ -110,6 +125,9 @@ func (b *Bot) sendHistoryPage(
 			line += "\n" + truncateMessage(item.Address, 100)
 		}
 		coupon := b.newWidgetSlot(user, item)
+		if b.runner != nil && !bookable[item.ID] {
+			coupon.BookAction, coupon.AppURL = "", ""
+		}
 		coupon.Hide, coupon.HideLabel = hideAction(item.ID), b.catalog.T(user.Locale, "button.hide")
 		if item.ServiceName != "" {
 			coupon.Doctor = strings.Join(slices.DeleteFunc([]string{coupon.Doctor, truncateMessage(item.ServiceName, 64)}, func(s string) bool { return s == "" }), " · ")
@@ -162,7 +180,7 @@ func (b *Bot) sendHistoryPage(
 	fallback := tgbotapi.NewMessage(user.TelegramChatID, html.EscapeString(truncateMessage(strings.Join(lines, "\n\n"), 4000)))
 	fallback.ParseMode = tgbotapi.ModeHTML
 	fallback.ReplyMarkup = tgbotapi.NewInlineKeyboardMarkup(rows...)
-	if _, err := b.sendWidget(card, "<b>"+html.EscapeString(title)+"</b>\n"+html.EscapeString(strings.Join(previews, " · ")), fallback); err != nil {
+	if _, err := b.sendWidget(ctx, card, "<b>"+html.EscapeString(title)+"</b>\n"+html.EscapeString(strings.Join(previews, " · ")), fallback); err != nil {
 		b.logger.Warn("send Telegram history page failed")
 	}
 }

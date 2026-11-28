@@ -177,7 +177,8 @@ article{padding:10px;overflow-wrap:anywhere}p{margin:0}
 ol{display:grid;gap:8px;margin:0;padding:0;list-style:none}
 .coupon{position:relative;border-radius:12px;background:var(--stock);box-shadow:var(--lift)}
 .open{display:grid;grid-template-columns:62px minmax(0,1fr);min-height:74px;color:inherit;text-decoration:none}
-.book{position:absolute;top:10px;right:10px;padding:6px 12px;border-radius:999px;background:var(--ink);color:var(--on-ink);font:600 13px/1.2 system-ui,sans-serif;text-decoration:none}
+.bookable{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+.book{margin-inline-end:8px;padding:6px 12px;border-radius:999px;background:var(--ink);color:var(--on-ink);font:600 13px/1.2 system-ui,sans-serif;text-decoration:none}
 .stub{position:relative;display:grid;align-content:center;justify-items:center;gap:2px;border-right:2px dashed var(--perf);color:var(--red)}
 .stub:before,.stub:after{content:"";position:absolute;right:-8px;width:14px;height:14px;border-radius:50%;background:var(--paper)}
 .stub:before{top:-7px}.stub:after{bottom:-7px}
@@ -204,10 +205,10 @@ button,nav a{box-sizing:border-box;flex:1 1 96px;min-height:42px;padding:8px;bor
 nav a{display:flex;align-items:center;justify-content:center;text-decoration:none}
 nav .primary{background:var(--ink);color:var(--on-ink)}
 button:disabled{opacity:.6}
-.hideable .slot{padding-right:70px}.coupon .hide{position:absolute;right:6px;bottom:4px;min-height:0;padding:6px 8px;background:none;color:var(--muted);font-size:12px}
+.hideable .slot{padding-right:70px}.hideable.bookable .slot{padding-right:14px}.hideable.bookable .book{align-self:start;margin-top:5px}.coupon .hide{position:absolute;right:6px;bottom:4px;min-height:0;padding:6px 8px;background:none;color:var(--muted);font-size:12px}
 #status,#error{margin:8px 4px 0;font-size:13px}#error{color:var(--red)}
 </style>
-<article>{{if .Slots}}<ol>{{range $i, $s := .Slots}}<li class="coupon{{if $s.Stamp}} void{{else if eq $i 0}} next{{end}}{{if $s.Hide}} hideable{{end}}">{{if $s.Stamp}}<div class="open" aria-label="{{$s.Label}} · {{$s.Stamp}}">{{else if $s.AppURL}}<a class="open" href="{{$s.AppURL}}" data-app aria-label="{{$s.Label}}">{{else if $s.URL}}<a class="open" href="{{$s.URL}}" aria-label="{{$s.Label}}">{{else}}<div class="open" aria-label="{{$s.Label}}">{{end}}<span class="stub" aria-hidden="true"><small>{{$s.Weekday}}</small><b>{{$s.Day}}</b><small>{{$s.Month}}</small></span><span class="slot" aria-hidden="true"><time>{{$s.Time}}</time>{{if $s.Doctor}}<strong>{{$s.Doctor}}</strong>{{end}}{{if $s.Place}}<small>{{$s.Place}}</small>{{end}}{{if $s.Stamp}}<span class="stamp">{{$s.Stamp}}</span>{{end}}</span>{{if or $s.Stamp (not $s.URL)}}</div>{{else}}</a>{{if $s.BookAction}}<button class="book" data-callback="{{$s.BookAction}}" aria-label="{{$s.Book}}: {{$s.Label}}">{{$s.Book}}</button>{{else if $s.AppURL}}<a class="book" href="{{$s.URL}}" aria-label="{{$s.Book}}: {{$s.Label}}">{{$s.Book}}</a>{{end}}{{end}}{{if $s.Hide}}<button class="hide" data-callback="{{$s.Hide}}" aria-label="{{$s.HideLabel}}: {{$s.Label}}">{{$s.HideLabel}}</button>{{end}}</li>{{end}}</ol>{{end}}
+<article>{{if .Slots}}<ol>{{range $i, $s := .Slots}}<li class="coupon{{if $s.Stamp}} void{{else if eq $i 0}} next{{end}}{{if $s.Hide}} hideable{{end}}{{if and (not $s.Stamp) (or $s.BookAction $s.AppURL)}} bookable{{end}}">{{if $s.Stamp}}<div class="open" aria-label="{{$s.Label}} · {{$s.Stamp}}">{{else if $s.AppURL}}<a class="open" href="{{$s.AppURL}}" data-app aria-label="{{$s.Label}}">{{else if $s.URL}}<a class="open" href="{{$s.URL}}" aria-label="{{$s.Label}}">{{else}}<div class="open" aria-label="{{$s.Label}}">{{end}}<span class="stub" aria-hidden="true"><small>{{$s.Weekday}}</small><b>{{$s.Day}}</b><small>{{$s.Month}}</small></span><span class="slot" aria-hidden="true"><time>{{$s.Time}}</time>{{if $s.Doctor}}<strong>{{$s.Doctor}}</strong>{{end}}{{if $s.Place}}<small>{{$s.Place}}</small>{{end}}{{if $s.Stamp}}<span class="stamp">{{$s.Stamp}}</span>{{end}}</span>{{if or $s.Stamp (not $s.URL)}}</div>{{else}}</a>{{if $s.BookAction}}<button class="book" data-callback="{{$s.BookAction}}" aria-label="{{$s.Book}}: {{$s.Label}}">{{$s.Book}}</button>{{else if $s.AppURL}}<a class="book" href="{{$s.URL}}" aria-label="{{$s.Book}}: {{$s.Label}}">{{$s.Book}}</a>{{end}}{{end}}{{if $s.Hide}}<button class="hide" data-callback="{{$s.Hide}}" aria-label="{{$s.HideLabel}}: {{$s.Label}}">{{$s.HideLabel}}</button>{{end}}</li>{{end}}</ol>{{end}}
 {{if .Passes}}<ol>{{range .Passes}}<li class="coupon pass {{.Tone}}"><span class="stub"><small>{{.State}}</small><b>{{.Figure}}</b><small>{{.Unit}}</small></span><span class="slot">{{range .Lines}}<small>{{.}}</small>{{end}}</span></li>{{end}}</ol>{{end}}
 {{if .More}}<p class="more">{{.More}}</p>{{end}}{{if .BookingHint}}<p class="booking-hint">{{.BookingHint}}</p>{{end}}
 {{if .Actions}}<nav>{{range .Actions}}<div class="row">{{range .}}{{if .URL}}<a class="primary" href="{{.URL}}">{{.Text}}</a>{{else if .WidgetAction}}{{if $.AppLink}}<a href="{{$.AppLink}}" data-app>{{.Text}}</a>{{else}}<button data-callback="{{.WidgetAction}}">{{.Text}}</button>{{end}}{{else if .CallbackData}}<button data-callback="{{.CallbackData}}">{{.Text}}</button>{{end}}{{end}}</div>{{end}}</nav>{{end}}
@@ -219,7 +220,7 @@ for(const b of document.querySelectorAll("[data-callback]"))b.onclick=()=>{statu
 w.request(b.dataset.callback).then(a=>{b.disabled=false;if(a.result){status.textContent=a.result;status.hidden=false}},()=>{error.hidden=false;b.disabled=false})};
 </script></html>`))
 
-func (b *Bot) sendWidget(card widgetCard, caption string, fallback tgbotapi.MessageConfig) (int, error) {
+func (b *Bot) sendWidget(ctx context.Context, card widgetCard, caption string, fallback tgbotapi.MessageConfig) (int, error) {
 	var markup strings.Builder
 	if err := chatWidget.Execute(&markup, card); err != nil {
 		return 0, err
@@ -234,7 +235,7 @@ func (b *Bot) sendWidget(card widgetCard, caption string, fallback tgbotapi.Mess
 	params["show_caption_above_media"] = "true"
 	// The client exposes Telegram errors and discards the HTTP status.
 	api := *b.api
-	client := &telegramStatusHTTP{HTTPClient: api.Client}
+	client := &reconnectHTTP{HTTPClient: api.Client, ctx: ctx}
 	api.Client = client
 	res, err := api.MakeRequest("sendWidget", params)
 	if err != nil {
@@ -242,7 +243,7 @@ func (b *Bot) sendWidget(card widgetCard, caption string, fallback tgbotapi.Mess
 		if !rejected || client.status != apiErr.Code || (apiErr.Code != http.StatusBadRequest && apiErr.Code != http.StatusNotFound) {
 			return 0, err
 		}
-		res, err = b.api.Request(fallback)
+		res, err = api.Request(fallback)
 		if err != nil {
 			return 0, err
 		}
@@ -257,17 +258,4 @@ func (b *Bot) sendWidget(card widgetCard, caption string, fallback tgbotapi.Mess
 		return 0, fmt.Errorf("Telegram delivery response has no message ID")
 	}
 	return sent.MessageID, nil
-}
-
-type telegramStatusHTTP struct {
-	tgbotapi.HTTPClient
-	status int
-}
-
-func (c *telegramStatusHTTP) Do(req *http.Request) (*http.Response, error) {
-	res, err := c.HTTPClient.Do(req)
-	if err == nil {
-		c.status = res.StatusCode
-	}
-	return res, err
 }

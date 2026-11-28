@@ -25,11 +25,12 @@ let deadline = 0;
 let readyUntil = 0;
 let busy = false;
 
-function reply(res, status, body = '', retryAfter) {
+function reply(res, status, body = '', retryAfter, bookingNotSent) {
   res.writeHead(status, {
     'Content-Type': 'application/json',
     'Cache-Control': 'no-store',
     ...(retryAfter && { 'Retry-After': retryAfter }),
+    ...(bookingNotSent && { 'X-Luxmed-Booking-Not-Sent': '1' }),
   }).end(body);
 }
 
@@ -66,14 +67,21 @@ const api = createServer(async (req, res) => {
     }
     busy = true;
     try {
-      const { status, retryAfter } = await portalReady();
-      if (status !== 200) return reply(res, status, '', retryAfter);
+      let access;
+      try {
+        access = await portalReady();
+      } catch (error) {
+        if (!booking) throw error;
+        return reply(res, 502, '', undefined, true);
+      }
+      const { status, retryAfter } = access;
+      if (status !== 200) return reply(res, status, '', retryAfter, booking);
       if (url.pathname === '/session') return reply(res, 200);
       const payload = booking ? await readBookingBody(req) : undefined;
-      if (booking && !payload) return reply(res, 400);
+      if (booking && !payload) return reply(res, 400, '', undefined, true);
       const result = await fetchCatalog(page, url.pathname + url.search, payload);
       if (result.status === 401) readyUntil = 0;
-      return reply(res, result.status, result.body, result.retryAfter);
+      return reply(res, result.status, result.body, result.retryAfter, result.bookingNotSent);
     } finally {
       busy = false;
     }

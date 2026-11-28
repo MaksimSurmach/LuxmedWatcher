@@ -34,10 +34,11 @@ var (
 
 // HTTPError reports an upstream status without including query parameters or response data.
 type HTTPError struct {
-	StatusCode int
-	RetryAfter time.Duration
-	path       string
-	login      bool
+	StatusCode     int
+	RetryAfter     time.Duration
+	path           string
+	login          bool
+	bookingNotSent bool
 }
 
 // RetryAfter returns the longest upstream retry delay in an error chain.
@@ -283,10 +284,11 @@ func (c *HTTPClient) request(ctx context.Context, method, endpoint string, body 
 				strings.HasSuffix(strings.ToLower(location.Path), "/account/login")
 		}
 		return nil, &HTTPError{
-			StatusCode: resp.StatusCode,
-			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
-			path:       req.URL.Path,
-			login:      login,
+			StatusCode:     resp.StatusCode,
+			RetryAfter:     parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
+			path:           req.URL.Path,
+			login:          login,
+			bookingNotSent: c.browser && resp.Header.Get("X-Luxmed-Booking-Not-Sent") == "1",
 		}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize+1))

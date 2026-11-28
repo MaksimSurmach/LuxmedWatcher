@@ -146,6 +146,14 @@ CREATE TABLE IF NOT EXISTS bookings (
 	UNIQUE (user_id, fingerprint)
 );
 
+CREATE TABLE IF NOT EXISTS booking_exclusions (
+	user_id %[5]s NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	fingerprint TEXT NOT NULL,
+	date_time %[6]s NOT NULL,
+	requires_portal BOOLEAN NOT NULL,
+	PRIMARY KEY (user_id, fingerprint)
+);
+
 CREATE TABLE IF NOT EXISTS booking_messages (
 	booking_id %[5]s NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
 	kind TEXT NOT NULL,
@@ -203,6 +211,7 @@ CREATE TABLE IF NOT EXISTS favorite_facilities (
 	PRIMARY KEY (user_id, city_id, procedure_id, facility_id)
 );
 
+CREATE INDEX IF NOT EXISTS idx_booking_messages_due ON booking_messages(due_at, booking_id, kind) WHERE sent=FALSE;
 CREATE INDEX IF NOT EXISTS idx_watches_due ON watches(status, last_checked_at);
 CREATE INDEX IF NOT EXISTS idx_history_watch ON appointment_history(watch_id, date_time);
 CREATE INDEX IF NOT EXISTS idx_notifications_fingerprint ON notification_history(watch_id, appointment_fingerprint, sent_at);

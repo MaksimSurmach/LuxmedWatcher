@@ -92,19 +92,24 @@ export async function requestPortalResource(profileDir, id, path, {
   async function fetchResource() {
     let response;
     if (payload) {
-      const forgery = await get(forgeryPath);
+      let token;
       try {
-        const status = responseStatus(forgery, origin);
-        if (status !== 200) return { status };
-        const { token } = await forgery.json();
-        if (typeof token !== 'string' || !token) return { status: 502 };
-        response = await client.post(path, {
-          data: payload, maxRedirects: 0, maxRetries: 0,
-          headers: { 'XSRF-TOKEN': token, 'Content-Type': 'application/json' },
-        });
-      } finally {
-        await forgery.dispose();
+        const forgery = await get(forgeryPath);
+        try {
+          const status = responseStatus(forgery, origin);
+          if (status !== 200) return { status, bookingNotSent: true, retryAfter: forgery.headers()['retry-after'] };
+          ({ token } = await forgery.json());
+        } finally {
+          await forgery.dispose();
+        }
+      } catch {
+        return { status: 502, bookingNotSent: true };
       }
+      if (typeof token !== 'string' || !token) return { status: 502, bookingNotSent: true };
+      response = await client.post(path, {
+        data: payload, maxRedirects: 0, maxRetries: 0,
+        headers: { 'XSRF-TOKEN': token, 'Content-Type': 'application/json' },
+      });
     } else {
       response = await get(path === '/session' ? sessionProbe : path);
     }
@@ -132,15 +137,21 @@ export async function requestPortalResource(profileDir, id, path, {
   }
 
   try {
-    if (expiry(state, origin) <= Date.now()) {
-      const renewed = await refresh();
-      return renewed.status === 200 ? await fetchResource() : renewed;
+    async function renewAndFetch() {
+      let renewed;
+      try {
+        renewed = await refresh();
+      } catch (error) {
+        if (!payload) throw error;
+        return { status: 502, bookingNotSent: true };
+      }
+      return renewed.status === 200 ? await fetchResource() : { ...renewed, ...(payload && { bookingNotSent: true }) };
     }
 
+    if (expiry(state, origin) <= Date.now()) return await renewAndFetch();
     const result = await fetchResource();
-    if (result.status !== 401 || payload) return result;
-    const renewed = await refresh();
-    return renewed.status === 200 ? await fetchResource() : renewed;
+    if (result.status !== 401 || payload && !result.bookingNotSent) return result;
+    return await renewAndFetch();
   } finally {
     await client.dispose();
   }

@@ -2,6 +2,9 @@ package scheduler
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -82,14 +85,100 @@ func TestManualBookingIsIdempotentAndKeepsWatchRunning(t *testing.T) {
 			},
 		}
 	}
-	for range 2 {
-		visit, err := runner.BookSlot(ctx, user, slot.ID)
-		if err != nil || visit.Status != "confirmed" || visit.Reminders || visit.Automatic {
+	for attempt := range 2 {
+		visit, existing, err := runner.BookSlot(ctx, user, slot.ID)
+		if err != nil || visit.Status != "confirmed" || visit.Reminders || visit.Automatic || existing != (attempt == 1) {
 			t.Fatalf("manual visit = %+v, %v", visit, err)
 		}
 	}
 	watch, err = db.Watch(ctx, watch.ID)
 	if err != nil || watch.Status != domain.WatchStatusActive || calls != 1 {
 		t.Fatalf("watch status %s, booking calls %d, err %v", watch.Status, calls, err)
+	}
+}
+
+func TestManualBookingHonorsRetryAfterAndWithdrawsMissingSlot(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		throttled bool
+	}{{"missing", false}, {"throttled", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			runner, db, watch := testRunner(t, nil)
+			slot, _, err := db.UpsertAppointmentHistory(ctx, watch.ID, domain.Appointment{
+				Fingerprint: "found", DateTime: time.Now().Add(26 * time.Hour),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			user, err := db.UserByID(ctx, watch.UserID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			runner.newClient = func(bool) luxmed.Client {
+				return &fakeLuxMed{search: func(context.Context) ([]domain.Appointment, error) {
+					calls++
+					if tc.throttled {
+						return nil, &luxmed.HTTPError{StatusCode: http.StatusTooManyRequests, RetryAfter: time.Hour}
+					}
+					return nil, nil
+				}}
+			}
+			for range 2 {
+				_, _, err := runner.BookSlot(ctx, user, slot.ID)
+				if tc.throttled && !errors.Is(err, luxmed.ErrUnavailable) || !tc.throttled && !errors.Is(err, luxmed.ErrSlotTaken) {
+					t.Fatalf("unexpected booking error: %v", err)
+				}
+			}
+			if calls != 1 {
+				t.Fatalf("second click made another upstream search, calls = %d", calls)
+			}
+		})
+	}
+}
+
+func TestAutoBookingBoundsAttemptsAndSkipsRejectedSlots(t *testing.T) {
+	runner, db, watch := testRunner(t, notifyFunc(func(context.Context, domain.User, domain.Watch, []domain.AppointmentHistory, int) (int, error) {
+		return 101, nil
+	}))
+	ctx := t.Context()
+	watch.NextDays, watch.AutoBook = 14, true
+	if err := db.UpdateWatch(ctx, watch); err != nil {
+		t.Fatal(err)
+	}
+	var slots []domain.Appointment
+	for i := range 4 {
+		slots = append(slots, domain.Appointment{
+			Fingerprint: fmt.Sprint(i), BookingDetails: []byte("{}"), DateTime: time.Now().Add(time.Duration(30+i) * time.Hour),
+		})
+	}
+	var tried []string
+	runner.newClient = func(bool) luxmed.Client {
+		return &bookingTestClient{
+			fakeLuxMed: fakeLuxMed{search: func(context.Context) ([]domain.Appointment, error) { return slots, nil }},
+			book: func(slot domain.Appointment) (string, error) {
+				tried = append(tried, slot.Fingerprint)
+				switch slot.Fingerprint {
+				case "0":
+					return "", luxmed.ErrPortalOnlySlot
+				case "1", "2":
+					return "", luxmed.ErrSlotTaken
+				}
+				return "provider-confirmed", nil
+			},
+		}
+	}
+	if err := runner.CheckWatch(ctx, watch); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(tried, []string{"0", "1", "2"}) {
+		t.Fatalf("first pass tried %v", tried)
+	}
+	if err := runner.CheckWatch(ctx, watch); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(tried, []string{"0", "1", "2", "3"}) {
+		t.Fatalf("second pass retried excluded slots: %v", tried)
 	}
 }

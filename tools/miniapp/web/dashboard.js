@@ -585,6 +585,19 @@ function openPortal() {
   else window.open(portal, '_blank', 'noopener');
 }
 
+let bookingRevision = 0;
+let bookingWrites = 0;
+
+async function bookingWrite(action, payload) {
+  bookingWrites++;
+  try {
+    return await api(action, payload);
+  } finally {
+    bookingWrites--;
+    bookingRevision++;
+  }
+}
+
 function bindReminder(button, visit) {
   const render = () => {
     button.textContent = t(visit.Reminders ? 'booking.disable' : 'booking.enable');
@@ -592,7 +605,7 @@ function bindReminder(button, visit) {
   };
   render();
   const toggle = () => void run(button, async () => {
-    const changed = await api('reminders', { ID: visit.ID, Enabled: !visit.Reminders });
+    const changed = await bookingWrite('reminders', { ID: visit.ID, Enabled: !visit.Reminders });
     visit.Reminders = changed.Reminders;
     const stored = state.Bookings?.find(item => item.ID === visit.ID);
     if (stored) stored.Reminders = changed.Reminders;
@@ -645,7 +658,7 @@ function bookingDialog(slot) {
     note.textContent = t('booking.working');
     let visit;
     try {
-      visit = await api('book', { ID: slot.ID });
+      visit = await bookingWrite('book', { ID: slot.ID });
     } catch (error) {
       if (current(dialog, session)) note.textContent = errorText(error);
       else flash(errorText(error));
@@ -657,7 +670,8 @@ function bookingDialog(slot) {
         visit.Status === 'portal' ? 'booking.portal' : 'booking.unknown');
     if (!current(dialog, session)) {
       flash(outcome);
-      if (tab === 'history' && !dialog.open) void update('history').then(() => flash(outcome));
+      if (dialog.open) dialog.addEventListener('close', () => refreshHistory?.(true), { once: true });
+      else refreshHistory?.(true);
       return;
     }
     note.className = 'note outcome';
@@ -678,7 +692,7 @@ function bookingDialog(slot) {
     }
     dialog.querySelector('#booking-cancel').textContent = t('common.close');
     dialog.addEventListener('close', () => {
-      if (tab === 'history' && dialog.dataset.session === session) void update('history');
+      refreshHistory?.(true);
     }, { once: true });
   }) : openPortal;
   dialog.querySelector('#booking-cancel').textContent = t('common.cancel');
@@ -696,13 +710,15 @@ let refreshHistory;
 async function historyScreen(id) {
   show(titleFor('history'), `${watchStatus()}<section class="stack" id="booked-visits" hidden></section><section class="day-filter" aria-label="${text('history.days')}" hidden><h2>${text('history.days')}</h2><div class="history-days"></div></section><p class="error" id="history-error" role="status"></p><div class="stack" id="slots" tabindex="-1">${pending('history.loading')}</div>${newWatchButton()}`);
   bindShared();
-  renderBookings(main.querySelector('#booked-visits'));
+  const bookedVisits = main.querySelector('#booked-visits');
+  renderBookings(bookedVisits);
   const days = main.querySelector('.history-days');
   const results = main.querySelector('#slots');
   let slots = [];
   let next;
   let generation = 0;
   let busy = false;
+  let refreshQueued = false;
   let dayMarkup;
   const current = request => id === renderID && request === generation;
 
@@ -743,6 +759,7 @@ async function historyScreen(id) {
 
   async function loadDay(day, background = false) {
     const request = ++generation;
+    const revision = bookingRevision;
     busy = true;
     results.inert = !background;
     results.setAttribute('aria-busy', 'true');
@@ -758,6 +775,15 @@ async function historyScreen(id) {
         if (!current(request)) return;
         items.push(...more.Slots);
         cursor = more.Next;
+      }
+      if (Object.hasOwn(page, 'Bookings') && !bookingWrites && bookingRevision === revision &&
+          JSON.stringify(page.Bookings) !== JSON.stringify(state.Bookings)) {
+        state.Bookings = page.Bookings;
+        renderBookings(bookedVisits);
+      }
+      if (revision !== bookingRevision) {
+        refreshQueued = true;
+        return;
       }
       selectedHistoryDay = page.Day || 'first';
       renderDays(page.Days ?? [], page.Day);
@@ -777,6 +803,7 @@ async function historyScreen(id) {
         busy = false;
         results.inert = false;
         results.removeAttribute('aria-busy');
+        if (refreshQueued) refreshHistory?.(true);
       }
     }
   }
@@ -808,19 +835,19 @@ async function historyScreen(id) {
         if (error.key !== 'error.stale') throw error;
         await loadDay(selectedHistoryDay);
       } finally {
-        if (current(request)) busy = false;
+        if (current(request)) {
+          busy = false;
+          if (refreshQueued) refreshHistory?.(true);
+        }
       }
     });
   };
-  refreshHistory = () => {
-    if (id === renderID && !busy && !document.hidden && !document.querySelector('dialog[open]')) {
-      void loadDay(selectedHistoryDay, true).catch(() => {});
-      if (state.Booking) void api('load').then(latest => {
-        if (id !== renderID || JSON.stringify(latest.Bookings) === JSON.stringify(state.Bookings)) return;
-        state.Bookings = latest.Bookings;
-        renderBookings(main.querySelector('#booked-visits'));
-      }).catch(() => {});
-    }
+  refreshHistory = (force = false) => {
+    if (id !== renderID || document.hidden) return;
+    refreshQueued ||= force;
+    if (busy || document.querySelector('dialog[open]')) return;
+    refreshQueued = false;
+    void loadDay(selectedHistoryDay, true).catch(() => {});
   };
   await loadDay(selectedHistoryDay);
 }

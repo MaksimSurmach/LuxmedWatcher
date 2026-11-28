@@ -30,8 +30,9 @@ export async function readBookingBody(req) {
     parts.push(part);
   }
   try {
-    const parsed = JSON.parse(Buffer.concat(parts).toString('utf8'));
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return JSON.stringify(parsed);
+    const body = Buffer.concat(parts).toString('utf8');
+    const parsed = JSON.parse(body);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return body;
   } catch {
     return undefined;
   }
@@ -41,12 +42,16 @@ export async function fetchCatalog(page, path, payload) {
   return page.evaluate(async ({ target, body, forgery }) => {
     const headers = { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
     if (body) {
-      const tokenResponse = await fetch(forgery, { credentials: 'same-origin', redirect: 'error', headers, signal: AbortSignal.timeout(6000) });
-      if (!tokenResponse.ok) return { status: tokenResponse.status };
-      const { token } = await tokenResponse.json();
-      if (typeof token !== 'string' || !token) return { status: 502 };
-      headers['XSRF-TOKEN'] = token;
-      headers['Content-Type'] = 'application/json';
+      try {
+        const tokenResponse = await fetch(forgery, { credentials: 'same-origin', redirect: 'error', headers, signal: AbortSignal.timeout(6000) });
+        if (!tokenResponse.ok) return { status: tokenResponse.status, bookingNotSent: true, retryAfter: tokenResponse.headers.get('Retry-After') };
+        const { token } = await tokenResponse.json();
+        if (typeof token !== 'string' || !token) return { status: 502, bookingNotSent: true };
+        headers['XSRF-TOKEN'] = token;
+        headers['Content-Type'] = 'application/json';
+      } catch {
+        return { status: 502, bookingNotSent: true };
+      }
     }
     const response = await fetch(target, {
       credentials: 'same-origin', redirect: body ? 'error' : 'follow', headers,

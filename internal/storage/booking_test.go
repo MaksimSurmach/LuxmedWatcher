@@ -40,7 +40,7 @@ func TestBookingPersistenceAndReminders(t *testing.T) {
 		if _, err = db.ClaimBooking(ctx, user, watch, slot, true); !errors.Is(err, sql.ErrNoRows) {
 			t.Fatalf("duplicate claim = %v", err)
 		}
-		if err = db.FinishBooking(ctx, booked, "confirmed-by-provider", now); err != nil {
+		if err = db.FinishBooking(ctx, booked, watch, "confirmed-by-provider", now); err != nil {
 			t.Fatal(err)
 		}
 		after, err := db.Watch(ctx, id)
@@ -84,5 +84,85 @@ func TestBookingPersistenceAndReminders(t *testing.T) {
 		nothingDue(now.Add(7 * time.Hour))
 		next(now.Add(28*time.Hour), "two_hours")
 		nothingDue(now.Add(29 * time.Hour))
+	})
+}
+
+func TestBookingWithEditedSearchAndMissedReminder(t *testing.T) {
+	testStores(t, func(t *testing.T, ctx context.Context, db *DB) {
+		must := func(err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		now := time.Now().UTC()
+		user, err := db.UpsertTelegramUser(ctx, domain.User{
+			TelegramUserID: 72, TelegramChatID: 72, Locale: "en", Status: domain.UserStatusActive, Role: domain.UserRoleUser,
+		})
+		must(err)
+		watchID, err := db.CreateWatch(ctx, domain.Watch{UserID: user.ID, AutoBook: true})
+		must(err)
+		watch, err := db.Watch(ctx, watchID)
+		must(err)
+		appointment, _, err := db.UpsertAppointmentHistory(ctx, watchID, domain.Appointment{
+			Fingerprint: "first", DateTime: now.Add(30 * time.Hour),
+		})
+		must(err)
+		booking, err := db.ClaimBooking(ctx, user, watch, appointment, true)
+		must(err)
+		// Simulate a pending attempt persisted before fallback notices existed.
+		_, err = db.sql.ExecContext(ctx, `DELETE FROM booking_messages WHERE booking_id=$1`, booking.ID)
+		must(err)
+		must(db.Migrate(ctx))
+
+		if _, err := db.ClaimBookingMessage(ctx, now.Add(time.Minute)); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("notice while confirmation can still be in flight: %v", err)
+		}
+		notice, err := db.ClaimBookingMessage(ctx, now.Add(3*time.Minute))
+		must(err)
+		if notice.Kind != "unknown" {
+			t.Fatalf("pending attempt missing restart feedback: %+v", notice)
+		}
+		must(db.MarkBookingMessageSent(ctx, notice))
+		purgeAt := now.Add(25 * time.Hour)
+		must(db.PurgeBookingMessages(ctx, purgeAt))
+		must(db.Migrate(ctx))
+		if _, err := db.ClaimBookingMessage(ctx, purgeAt.Add(3*time.Minute)); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("restart requeued an already sent fallback: %v", err)
+		}
+		held, err := db.AutoBookingHeld(ctx, watchID, appointment.DateTime.Add(time.Second))
+		must(err)
+		if held {
+			t.Fatal("a past attempt must not block future slots")
+		}
+
+		original := watch
+		watch.Name = "Updated search"
+		must(db.UpdateWatch(ctx, watch))
+		must(db.FinishBooking(ctx, booking, original, "confirmed", now.Add(4*time.Minute)))
+		current, err := db.Watch(ctx, watchID)
+		must(err)
+		if current.Status != domain.WatchStatusActive || !current.AutoBook {
+			t.Fatalf("a late confirmation stopped an edited watch: %+v", current)
+		}
+		notice, err = db.ClaimBookingMessage(ctx, now.Add(4*time.Minute))
+		must(err)
+		if notice.Kind != "confirmed_watch_kept" {
+			t.Fatalf("incorrect search-stopped notice: %+v", notice)
+		}
+		must(db.MarkBookingMessageSent(ctx, notice))
+
+		_, err = db.SetBookingReminders(ctx, user.ID, booking.ID, false, now.Add(time.Hour))
+		must(err)
+		_, err = db.SetBookingReminders(ctx, user.ID, booking.ID, true, now.Add(7*time.Hour))
+		must(err)
+		if _, err := db.ClaimBookingMessage(ctx, now.Add(7*time.Hour)); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("re-enabling reminders resurrected an elapsed deadline: %v", err)
+		}
+		notice, err = db.ClaimBookingMessage(ctx, now.Add(28*time.Hour))
+		must(err)
+		if notice.Kind != "two_hours" {
+			t.Fatalf("missing future reminder after re-enabling: %+v", notice)
+		}
 	})
 }
