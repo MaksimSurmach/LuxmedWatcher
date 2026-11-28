@@ -17,6 +17,7 @@ from urllib.parse import urlparse, parse_qs
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 WEB = ROOT / 'tools/miniapp/web'
+WARSAW = ZoneInfo('Europe/Warsaw')
 I18N = ROOT / 'internal/i18n/web'
 STUB = '<script>window.Telegram={WebApp:{initDataUnsafe:{user:{first_name:"Anna",last_name:"Kowalska"}},initData:%s,ready(){},expand(){},openLink(u){window.__opened=u}}}</script>'
 SCENARIOS = {'', 'empty', 'session', 'long', 'booking'}
@@ -25,8 +26,8 @@ RESTORED = set()  # scenarios whose LUX MED sign-in was restored through connect
 TYPES = {'.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.html': 'text/html', '.woff2': 'font/woff2'}
 
 def day(offset, hh, mm):
-    d = (datetime.now(timezone.utc) + timedelta(days=offset)).replace(hour=hh - 1, minute=mm, second=0, microsecond=0)
-    return d.isoformat().replace('+00:00', 'Z')
+    d = (datetime.now(WARSAW) + timedelta(days=offset)).replace(hour=hh, minute=mm, second=0, microsecond=0)
+    return d.astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')
 
 BOOKED = {}    # slot ID -> 'confirmed' | 'taken'
 VISITS = {}
@@ -58,7 +59,7 @@ def available_count(scenario):
 def history(scenario, body):
     groups = {}
     for row in slots(scenario):
-        day = datetime.fromisoformat(row['DateTime']).astimezone(ZoneInfo('Europe/Warsaw')).date().isoformat()
+        day = datetime.fromisoformat(row['DateTime']).astimezone(WARSAW).date().isoformat()
         groups.setdefault(day, []).append(row)
     params = json.loads(body)
     requested = params.get('Day', '')

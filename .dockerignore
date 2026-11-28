@@ -7,3 +7,10 @@ data/
 *.sqlite
 *.sqlite-*
 luxmed-watcher
+.env.*
+.miniapp.env.*
+profiles/
+**/*.har
+**/*.reconnect
+**/*.sqlite3
+**/*.sqlite3-*

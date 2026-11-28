@@ -1,55 +1,46 @@
 # LuxmedWatcher
 
-LuxmedWatcher is a private Telegram bot that checks appointment availability in the LuxMed patient portal. Each user connects their own account, sets up a watch and receives a summary when matching slots appear. Book appointments in LuxMed.
+A self-hosted Telegram bot and Mini App for watching appointment availability in the LUX MED Patient Portal. Save a search, get a Telegram card when a matching time appears, and manage your searches and visits from your phone.
 
-## Run
+- Filter by city, service, dates, hours, doctor or clinic.
+- Request a booking from a slot card. The app shows a visit as confirmed after LUX MED confirms it. Some visits must be completed in the patient portal.
+- Turn on auto-booking for a search. After a confirmed booking, the watcher pauses that search and schedules Telegram reminders 24 hours and 2 hours before the visit, when those times are still ahead.
+- Use the app in English, Polish, Russian, Ukrainian or Belarusian.
 
-1. Create a Telegram bot with BotFather and run `cp .env.example .env`.
-2. Set `TELEGRAM_BOT_TOKEN` and `ADMIN_TELEGRAM_IDS` (comma-separated numeric Telegram user IDs). Use `openssl rand -base64 32` for `APP_MASTER_KEY`. Keep the same key across restarts and backups.
-3. Run `docker compose up --build -d`. The Compose volume keeps the SQLite database across container rebuilds.
+<img src="docs/images/found-slots.png" alt="Mini App with available appointment slots" width="240"> <img src="docs/images/confirmed-visit.png" alt="Confirmed visit card with its reminder button" width="240"> <img src="docs/images/saved-searches.png" alt="Saved searches with status and auto-booking controls" width="240">
 
-To run without Docker, install Go 1.26.11 or newer and load the env file into your shell:
+*Screenshots from the local demo with fictional appointment data.*
 
-```sh
-set -a
-. ./.env
-set +a
-go run ./cmd/luxmed-watcher
-```
+## Try the demo
 
-Use one running watcher per database and Telegram token. The readiness probe is `GET /healthz` at `HEALTH_ADDR` (default `:8080`). It checks the database connection.
-
-### PostgreSQL
-
-Set `DATABASE_URL` to a PostgreSQL URL to select PostgreSQL. If the URL is empty, `DATABASE_PATH` selects the SQLite file. Use an existing database with a dedicated role that can create and update tables in its schema. For a remote database, use TLS with server verification, for example `sslmode=verify-full`. The app creates and updates its schema on startup.
-
-Selecting another database starts from the data already in that database. Keep the SQLite volume if it contains accounts or watches you want to retain. Back up the database and keep `APP_MASTER_KEY` separately.
-
-Set `RECONNECT_JOURNAL_DIR` to an application-owned, writable directory on a persistent volume. It preserves known unsent outcomes across a restart. The app first uses `<DATABASE_PATH>.reconnect` by default. If that path is unavailable with PostgreSQL, it uses a database-specific directory under `$XDG_STATE_HOME/luxmed-watcher` or `~/.local/state/luxmed-watcher`. In containers, mount a persistent volume at the configured directory to preserve it across replacement.
-
-PostgreSQL can still start if both default paths are unavailable, or with `RECONNECT_JOURNAL_DIR=-` to disable the local journal. The process holds known unsent outcomes in memory when both stores are unavailable. If it crashes before recording an outcome durably, an outstanding send claim stays paused after restart because Telegram may already have accepted it.
-
-After four confirmed Telegram 403 responses, delivery retries at most weekly while LUX MED sign-in is still required. A Telegram unblock update can bring that retry forward. The persisted retry also works when the unblock update expires or is missed.
-
-## Telegram workflow
-
-- Open the bot in a private chat and use `/start`. Admins can issue a limited-use invite with `/invite [max_uses]`.
-- Use `/connect` or the account section of the Mini App to choose a sign-in method. Chrome handles interactive sign-in and verification. With **Save login and password**, the watcher verifies the credentials, encrypts both fields for this user with `APP_MASTER_KEY`, and signs in directly for background checks. Switching back to Chrome deletes the saved credentials and keeps existing watches. If LUX MED requires interactive verification, use Chrome.
-  The Mini App sends credentials over HTTPS. In installations without a Mini App, the bot takes credentials in a private Telegram chat and requests deletion of each message. Telegram receives these messages before the watcher encrypts the credentials. The gateway and watcher exchange requests over the internal Compose network. Keep the master key separate from database backups. Switching modes removes the active database record. Existing backups follow their retention schedule.
-- After connecting, use `/new` to choose a city, service, doctor or clinic filters and a check interval.
-- Use `/watches` to review, change, pause or manually check a watch. `/history` opens appointment history. `/logout_luxmed` removes the saved credentials and pauses active watches.
-- Tap **Book** on a found time in Telegram or the Mini App. A confirmed visit gets a separate card with a reminder switch. If LUX MED requires a questionnaire, referral or payment, complete the visit in the patient portal.
-- Enable **Auto-booking** when you create or edit a search. The first matching visit that LUX MED confirms stops that search and enables reminders 24 hours and 2 hours before the visit. Reminder times that have already passed are skipped.
-
-The default minimum between checks of the same connected account is two minutes. `DATA_RETENTION_DAYS` defaults to 180 for appointment and notification history. Set it to 0 to disable cleanup.
-
-## Architecture and verification
-
-A single Go process runs the scheduler. LuxMed supplies slots through the HTTP client, storage supplies the same repository on SQLite or PostgreSQL, and Telegram handles interactions and notification delivery. The app assembles these adapters at startup.
+Run this from the repository root with Python 3.11 or later.
 
 ```sh
-go test -race ./...
-go vet ./...
+python3 tools/miniapp/preview/server.py
 ```
 
-Set `TEST_DATABASE_URL` to run storage integration tests against PostgreSQL. Tests create and remove isolated schemas and require a role with `CREATE SCHEMA` permission. The Telegram and LuxMed tests use synthetic data and local HTTP fixtures. [LuxMed API notes](docs/LUXMED_API_NOTES.md)
+Open [the booking demo](http://127.0.0.1:8765/?scenario=booking&lang=en). Select a slot, press **Book**, and try the reminder toggle. The 08:30 slot demonstrates the taken state. The demo runs locally without a Telegram bot, a LUX MED account or a database.
+
+## Self-host
+
+The full setup uses Docker Compose, your own Telegram bot and an HTTPS hostname for the Mini App.
+
+```sh
+git clone https://github.com/MaksimSurmach/LuxmedWatcher.git
+cd LuxmedWatcher
+cp .env.example .env
+chmod 600 .env
+```
+
+Follow the [self-hosting guide](docs/SELF_HOSTING.md) to fill in `.env`, start the services and connect your account. It also covers a bot-only setup, PostgreSQL and backups.
+
+- [Using the bot and Mini App](docs/TELEGRAM_UX.md)
+- [Advanced Mini App deployment and private control API](deploy/miniapp/README.md)
+- [Development and tests](CONTRIBUTING.md)
+- [Security and reporting](SECURITY.md)
+
+## License
+
+[MIT](LICENSE). The bundled Azeret Mono font is distributed under the [SIL Open Font License](tools/miniapp/web/fonts/OFL.txt).
+
+LuxmedWatcher is an independent project. It uses your existing LUX MED account and Telegram bot. [Third-party notices](THIRD_PARTY_NOTICES.md)

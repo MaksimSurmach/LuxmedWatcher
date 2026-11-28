@@ -58,3 +58,27 @@ jobs:
           context: .
           push: false
           tags: luxmed-watcher:ci
+
+  browser-tests:
+    name: Test browser worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: tools/browser-session/package-lock.json
+
+      - run: npm ci
+        working-directory: tools/browser-session
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps --only-shell chromium
+        working-directory: tools/browser-session
+
+      - run: npm test
+        working-directory: tools/browser-session
