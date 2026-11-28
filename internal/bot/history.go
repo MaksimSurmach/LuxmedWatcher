@@ -68,12 +68,13 @@ func (b *Bot) showHistoryPage(ctx context.Context, user domain.User, watchID int
 			b.catalog.T(user.Locale, "button.next"), fmt.Sprintf("history:%d:%d", watchID, page+1),
 		))
 	}
-	b.sendHistoryPage(user, items, now, "history.empty", navigation, func(id int64) string {
+	b.sendHistoryPage(ctx, user, items, now, "history.empty", navigation, func(id int64) string {
 		return fmt.Sprintf("hide:%d:%d:%d", id, watchID, page)
 	})
 }
 
 func (b *Bot) sendHistoryPage(
+	ctx context.Context,
 	user domain.User, items []domain.AppointmentHistory, now time.Time, empty string,
 	navigation []tgbotapi.InlineKeyboardButton, hideAction func(int64) string,
 ) {
@@ -162,7 +163,7 @@ func (b *Bot) sendHistoryPage(
 	fallback := tgbotapi.NewMessage(user.TelegramChatID, html.EscapeString(truncateMessage(strings.Join(lines, "\n\n"), 4000)))
 	fallback.ParseMode = tgbotapi.ModeHTML
 	fallback.ReplyMarkup = tgbotapi.NewInlineKeyboardMarkup(rows...)
-	if _, err := b.sendWidget(card, "<b>"+html.EscapeString(title)+"</b>\n"+html.EscapeString(strings.Join(previews, " · ")), fallback); err != nil {
+	if _, err := b.sendWidget(ctx, card, "<b>"+html.EscapeString(title)+"</b>\n"+html.EscapeString(strings.Join(previews, " · ")), fallback); err != nil {
 		b.logger.Warn("send Telegram history page failed")
 	}
 }

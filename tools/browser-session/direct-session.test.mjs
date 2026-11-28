@@ -160,3 +160,20 @@ test('a booking POST uses the portal anti-forgery token and is never replayed', 
   assert.equal(conflict.status, 502);
   assert.deepEqual(paths, ['/PatientPortal/NewPortal/security/getforgerytoken', confirm]);
 });
+
+test('a failed booking preflight reports that the confirmation was never sent', async t => {
+  const calls = [];
+  const { dir, origin } = await fixture(t, (req, res) => {
+    calls.push(req.url);
+    res.writeHead(429, { 'Retry-After': '30' }).end();
+  });
+  await writeProfile(dir, '1', {
+    cookies: [cookie('Authorization-Token', jwt(Math.floor(Date.now() / 1000) + 600))],
+    origins: [],
+  });
+  const result = await requestPortalResource(dir, '1', '/PatientPortal/NewPortal/Reservation/Confirm', {
+    origin, payload: '{}', report() {},
+  });
+  assert.deepEqual(result, { status: 429, bookingNotSent: true, retryAfter: '30' });
+  assert.deepEqual(calls, ['/PatientPortal/NewPortal/security/getforgerytoken']);
+});

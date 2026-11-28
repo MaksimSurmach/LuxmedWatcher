@@ -1,6 +1,7 @@
 package luxmed
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,20 +26,38 @@ var (
 )
 
 type bookingTerm struct {
-	CityID        int       `json:"cityId"`
-	CityName      string    `json:"cityName"`
-	ServiceID     int       `json:"serviceVariantId"`
-	ServiceName   string    `json:"serviceVariantName"`
-	FacilityID    int       `json:"facilityId"`
-	FacilityName  string    `json:"facilityName"`
-	RoomID        int       `json:"roomId"`
-	ScheduleID    int       `json:"scheduleId"`
-	DoctorID      int       `json:"doctorId"`
-	Doctor        any       `json:"doctor"`
-	Date          time.Time `json:"date"`
-	TimeFrom      string    `json:"timeFrom"`
-	TimeTo        string    `json:"timeTo"`
-	CorrelationID string    `json:"correlationId,omitempty"`
+	CityID        int          `json:"cityId"`
+	CityName      string       `json:"cityName"`
+	ServiceID     int          `json:"serviceVariantId"`
+	ServiceName   string       `json:"serviceVariantName"`
+	FacilityID    int          `json:"facilityId"`
+	FacilityName  string       `json:"facilityName"`
+	RoomID        int          `json:"roomId"`
+	ScheduleID    int          `json:"scheduleId"`
+	DoctorID      int          `json:"doctorId"`
+	Doctor        portalDoctor `json:"doctor"`
+	Date          time.Time    `json:"date"`
+	TimeFrom      string       `json:"timeFrom"`
+	TimeTo        string       `json:"timeTo"`
+	CorrelationID string       `json:"correlationId,omitempty"`
+}
+
+func (term portalTerm) bookingDetails(slot domain.Appointment, correlationID string) []byte {
+	if term.ScheduleID <= 0 || slot.DoctorID <= 0 || slot.FacilityID <= 0 || term.ServiceID != slot.ServiceID ||
+		term.IsAdditional || term.IsImpediment || term.IsTelemedicine {
+		return nil
+	}
+	end, err := parsePortalTime(term.DateTimeTo)
+	if err != nil || !end.After(slot.DateTime) {
+		return nil
+	}
+	details, _ := json.Marshal(bookingTerm{
+		CityID: cmp.Or(term.CityID, slot.CityID), CityName: slot.CityName, ServiceID: slot.ServiceID, ServiceName: slot.ServiceName,
+		FacilityID: slot.FacilityID, FacilityName: cmp.Or(slot.FacilityName, slot.Address), RoomID: term.RoomID, ScheduleID: term.ScheduleID,
+		DoctorID: slot.DoctorID, Doctor: term.Doctor, Date: slot.DateTime.UTC(), TimeFrom: slot.DateTime.Format("15:04"),
+		TimeTo: end.In(warsaw).Format("15:04"), CorrelationID: correlationID,
+	})
+	return details
 }
 
 type bookingReply struct {
@@ -88,7 +107,7 @@ func (c *HTTPClient) BookAppointment(ctx context.Context, slot domain.Appointmen
 	if hold.Errors == nil || (*hold.Errors && len(hold.Value) == 0) {
 		return "", hold.rejection()
 	}
-	_ = json.Unmarshal(hold.Value, &reserved)
+	decodeErr := json.Unmarshal(hold.Value, &reserved)
 	id := bookingID(reserved.ID)
 	if id == "" {
 		return "", hold.rejection()
@@ -101,7 +120,7 @@ func (c *HTTPClient) BookAppointment(ctx context.Context, slot domain.Appointmen
 			_, _ = c.request(releaseCtx, http.MethodPost, releaseTermURL+"?reservationId="+url.QueryEscape(id), []byte("{}"))
 		}
 	}()
-	if *hold.Errors || hold.Warnings || reserved.AskForReferral || reserved.IsStomatology || reserved.IsAlfavox ||
+	if decodeErr != nil || *hold.Errors || hold.Warnings || reserved.AskForReferral || reserved.IsStomatology || reserved.IsAlfavox ||
 		len(reserved.RelatedVisits) != 0 || len(reserved.Valuations) != 1 || !coveredValuation(reserved.Valuations[0]) {
 		return "", hold.rejection()
 	}
@@ -116,7 +135,8 @@ func (c *HTTPClient) BookAppointment(ctx context.Context, slot domain.Appointmen
 	release = false
 	confirmed, err := c.bookingPost(ctx, confirmTermURL, body)
 	if err != nil {
-		if errors.Is(err, ErrAuthentication) || errors.Is(err, ErrBrowserBusy) {
+		status, fromHTTP := errors.AsType[*HTTPError](err)
+		if errors.Is(err, ErrAuthentication) || errors.Is(err, ErrBrowserBusy) || fromHTTP && status.bookingNotSent {
 			release = true
 			return "", err
 		}
@@ -169,17 +189,21 @@ func coveredValuation(data json.RawMessage) bool {
 }
 
 func bookingID(value json.RawMessage) string {
-	var id string
-	if json.Unmarshal(value, &id) != nil {
-		var number json.Number
-		if json.Unmarshal(value, &number) != nil {
-			return ""
-		}
-		id = number.String()
-	}
-	id = strings.TrimSpace(id)
+	id := strings.TrimSpace(portalID(value))
 	if id == "0" || len(id) > 128 {
 		return ""
 	}
 	return id
+}
+
+func portalID(value json.RawMessage) string {
+	var id string
+	if json.Unmarshal(value, &id) == nil {
+		return id
+	}
+	var number json.Number
+	if json.Unmarshal(value, &number) != nil {
+		return ""
+	}
+	return number.String()
 }

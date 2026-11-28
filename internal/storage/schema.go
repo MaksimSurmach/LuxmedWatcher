@@ -203,6 +203,7 @@ CREATE TABLE IF NOT EXISTS favorite_facilities (
 	PRIMARY KEY (user_id, city_id, procedure_id, facility_id)
 );
 
+CREATE INDEX IF NOT EXISTS idx_booking_messages_due ON booking_messages(due_at, booking_id, kind) WHERE sent=FALSE;
 CREATE INDEX IF NOT EXISTS idx_watches_due ON watches(status, last_checked_at);
 CREATE INDEX IF NOT EXISTS idx_history_watch ON appointment_history(watch_id, date_time);
 CREATE INDEX IF NOT EXISTS idx_notifications_fingerprint ON notification_history(watch_id, appointment_fingerprint, sent_at);

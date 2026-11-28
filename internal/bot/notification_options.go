@@ -127,7 +127,7 @@ func (b *Bot) handleNotificationOptions(ctx context.Context, user domain.User, d
 			addPage("button.next", action.at(optionsAfter, items[len(items)-1]))
 		}
 	}
-	b.sendHistoryPage(user, items, now, "options.empty", navigation, func(id int64) string {
+	b.sendHistoryPage(ctx, user, items, now, "options.empty", navigation, func(id int64) string {
 		hide := action
 		hide.HideID = id
 		return hide.callback()

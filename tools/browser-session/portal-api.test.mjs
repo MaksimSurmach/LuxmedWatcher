@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { test } from 'node:test';
-import { fetchCatalog } from './portal-api.mjs';
+import { Readable } from 'node:stream';
+import { fetchCatalog, readBookingBody } from './portal-api.mjs';
 
 test('catalog only treats a redirect to the portal login page as authentication failure', async (t) => {
   const server = createServer((req, res) => {
@@ -32,4 +33,11 @@ test('catalog only treats a redirect to the portal login page as authentication 
   assert.deepEqual(await fetchCatalog(page, '/unauthorized'), { status: 401 });
   assert.deepEqual(await fetchCatalog(page, '/throttled'), { status: 429, retryAfter: '120' });
   assert.deepEqual(await fetchCatalog(page, '/catalog'), { status: 200, body: '[]' });
+});
+
+test('booking worker validates JSON without rewriting provider identifiers', async () => {
+  const raw = '{"temporaryReservationId":9007199254740993}';
+  const req = Readable.from([Buffer.from(raw)]);
+  req.headers = { 'content-type': 'application/json' };
+  assert.equal(await readBookingBody(req), raw);
 });

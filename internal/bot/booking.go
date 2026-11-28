@@ -40,9 +40,11 @@ func (b *Bot) handleBookingAction(ctx context.Context, user domain.User, action 
 		}
 		text := b.catalog.T(user.Locale, key)
 		// A separate native message also gives clients without widget support the inverse action.
-		b.send(user, text, tgbotapi.NewInlineKeyboardMarkup(
-			tgbotapi.NewInlineKeyboardRow(b.reminderButton(user.Locale, visit).InlineKeyboardButton),
-		))
+		b.workers.Go(func() {
+			b.send(user, text, tgbotapi.NewInlineKeyboardMarkup(
+				tgbotapi.NewInlineKeyboardRow(b.reminderButton(user.Locale, visit).InlineKeyboardButton),
+			))
+		})
 		return text
 	}
 	if b.runner == nil {
@@ -57,10 +59,15 @@ func (b *Bot) handleBookingAction(ctx context.Context, user domain.User, action 
 		defer func() { <-b.manualChecks }()
 		ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 		defer cancel()
-		visit, err := b.runner.BookSlot(ctx, user, id)
+		visit, existing, err := b.runner.BookSlot(ctx, user, id)
 		key := ""
 		switch {
-		case err == nil && visit.Status == "pending":
+		case err == nil && existing:
+			if visit.Status == "confirmed" {
+				// The original result stays in the outbox. A repeat tap gets its own response.
+				_ = b.NotifyBooking(ctx, user, visit, "confirmed_watch_kept")
+				return
+			}
 			key = "booking.unknown"
 		case err == nil:
 			// The scheduler sends the durable confirmation or unknown outcome.
@@ -105,6 +112,9 @@ func (b *Bot) NotifyBooking(ctx context.Context, user domain.User, visit domain.
 		return errors.New("booking recipient has no private chat")
 	}
 	key := "booking." + kind
+	if kind == "confirmed_watch_kept" {
+		key = "booking.confirmed"
+	}
 	caption := "<b>" + html.EscapeString(b.catalog.T(user.Locale, key)) + "</b>"
 	text := caption + "\n" + html.EscapeString(b.slotDateTime(user.Locale, visit.DateTime))
 	for _, field := range []string{visit.Service, visit.Doctor, visit.Place} {
@@ -117,9 +127,9 @@ func (b *Bot) NotifyBooking(ctx context.Context, user domain.User, visit domain.
 	msg.ParseMode = tgbotapi.ModeHTML
 	msg.DisableWebPagePreview = true
 	switch kind {
-	case "confirmed":
+	case "confirmed", "confirmed_watch_kept":
 		actions = [][]miniAppButton{{b.reminderButton(user.Locale, visit)}}
-		if visit.Automatic {
+		if visit.Automatic && kind == "confirmed" {
 			msg.Text += "\n\n" + html.EscapeString(b.catalog.T(user.Locale, "booking.watch_stopped"))
 		}
 	case "unknown":
@@ -140,7 +150,7 @@ func (b *Bot) NotifyBooking(ctx context.Context, user domain.User, visit domain.
 	if visit.Automatic && kind == "confirmed" {
 		card.BookingHint = b.catalog.T(user.Locale, "booking.watch_stopped")
 	}
-	if _, err := b.sendWidget(card, caption, msg); err != nil {
+	if _, err := b.sendWidget(ctx, card, caption, msg); err != nil {
 		return errors.New("telegram booking message delivery failed")
 	}
 	return nil

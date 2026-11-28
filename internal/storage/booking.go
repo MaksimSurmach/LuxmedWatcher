@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -43,20 +44,35 @@ func (db *DB) ClaimBooking(ctx context.Context, user domain.User, watch domain.W
 		if !revision.Equal(watch.UpdatedAt) {
 			return sql.ErrNoRows
 		}
-		place := slot.Address
-		if place == "" {
-			place = slot.FacilityName
-		}
+		place := cmp.Or(slot.Address, slot.FacilityName)
 		var err error
 		booking, err = scanBooking(tx.QueryRowContext(ctx, `
 			INSERT INTO bookings(user_id,watch_id,slot_id,fingerprint,date_time,service,doctor,place,automatic,status)
 			SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,'pending' WHERE
-			(NOT $9 OR NOT EXISTS (SELECT 1 FROM bookings WHERE watch_id=$2 AND status IN ('pending','unknown')))
+			(NOT $9 OR NOT EXISTS (SELECT 1 FROM bookings WHERE watch_id=$2 AND status IN ('pending','unknown')
+				AND date_time > $10))
 			ON CONFLICT(user_id,fingerprint) DO NOTHING RETURNING `+bookingColumns,
-			user.ID, watch.ID, slot.ID, slot.Fingerprint, slot.DateTime.UTC(), slot.ServiceName, slot.DoctorName, place, automatic))
-		return err
+			user.ID, watch.ID, slot.ID, slot.Fingerprint, slot.DateTime.UTC(), slot.ServiceName, slot.DoctorName, place, automatic, time.Now().UTC()))
+		if err != nil {
+			return err
+		}
+		// A process exit after claiming the slot must still surface an uncertain result.
+		return queueBookingMessage(ctx, tx, booking.ID, "unknown", time.Now().Add(2*time.Minute))
 	})
 	return booking, err
+}
+
+func (db *DB) WithdrawSlot(ctx context.Context, watch domain.Watch, slot domain.AppointmentHistory) error {
+	revision := "updated_at=$5"
+	args := []any{slot.ID, slot.WatchID, slot.Fingerprint, watch.UserID, watch.UpdatedAt}
+	if !db.postgres {
+		revision = "updated_at IN ($5,$6)"
+		args = append(args, watch.UpdatedAt.UTC().String())
+	}
+	_, err := db.sql.ExecContext(ctx, `UPDATE appointment_history SET status='expired'
+		WHERE id=$1 AND watch_id=$2 AND fingerprint=$3 AND status NOT IN ('hidden','expired')
+		AND EXISTS (SELECT 1 FROM watches WHERE id=$2 AND user_id=$4 AND `+revision+`)`, args...)
+	return err
 }
 
 func (db *DB) RejectBooking(ctx context.Context, id int64, taken bool) error {
@@ -68,7 +84,7 @@ func (db *DB) RejectBooking(ctx context.Context, id int64, taken bool) error {
 	if taken {
 		if _, err := tx.ExecContext(ctx, `UPDATE appointment_history SET status='expired' WHERE status NOT IN ('hidden','expired')
 			AND watch_id IN (SELECT w.id FROM watches w JOIN bookings b ON w.user_id=b.user_id WHERE b.id=$1)
-			AND fingerprint=(SELECT fingerprint FROM bookings WHERE id=$1)`, id); err != nil {
+			AND (id=(SELECT slot_id FROM bookings WHERE id=$1) OR fingerprint=(SELECT fingerprint FROM bookings WHERE id=$1))`, id); err != nil {
 			return err
 		}
 	}
@@ -78,7 +94,7 @@ func (db *DB) RejectBooking(ctx context.Context, id int64, taken bool) error {
 	return tx.Commit()
 }
 
-func (db *DB) FinishBooking(ctx context.Context, booking domain.Booking, providerID string, now time.Time) error {
+func (db *DB) FinishBooking(ctx context.Context, booking domain.Booking, watchRevision time.Time, providerID string, now time.Time) error {
 	tx, err := db.sql.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -88,37 +104,64 @@ func (db *DB) FinishBooking(ctx context.Context, booking domain.Booking, provide
 		if err := requireOneRow(tx.ExecContext(ctx, "UPDATE bookings SET status='unknown' WHERE id=$1 AND status='pending'", booking.ID)); err != nil {
 			return err
 		}
-		if err := queueBookingMessage(ctx, tx, booking.ID, "unknown", now); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE booking_messages SET due_at=$2 WHERE booking_id=$1 AND kind='unknown'`, booking.ID, now.UTC()); err != nil {
 			return err
 		}
 		return tx.Commit()
+	}
+	kind := "confirmed"
+	if booking.Automatic {
+		// Watch writers lock the watch before invalidating its slots.
+		stopped, err := db.stopBookedWatch(ctx, tx, booking, watchRevision, now)
+		if err != nil {
+			return err
+		}
+		if !stopped {
+			kind = "confirmed_watch_kept"
+		}
 	}
 	if err := requireOneRow(tx.ExecContext(ctx, `UPDATE bookings SET status='confirmed', provider_id=$2,
 		reminders=automatic WHERE id=$1 AND status IN ('pending','unknown')`, booking.ID, providerID)); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE appointment_history SET status='expired'
-		WHERE fingerprint=(SELECT fingerprint FROM bookings WHERE id=$1)
+		WHERE (id=(SELECT slot_id FROM bookings WHERE id=$1) OR fingerprint=(SELECT fingerprint FROM bookings WHERE id=$1))
 		AND watch_id IN (SELECT id FROM watches WHERE user_id=$2) AND status NOT IN ('hidden','expired')`,
 		booking.ID, booking.UserID); err != nil {
 		return err
 	}
 	if booking.Automatic {
-		if err := setUserWatchStatus(ctx, tx, booking.UserID, booking.WatchID, domain.WatchStatusPaused); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE watches SET auto_book=FALSE,
-			last_checked_at=$1, last_success_at=$1, last_error='' WHERE id=$2 AND status='paused'`, now, booking.WatchID); err != nil {
-			return err
-		}
 		if err := queueReminders(ctx, tx, booking, now); err != nil {
 			return err
 		}
 	}
-	if err := queueBookingMessage(ctx, tx, booking.ID, "confirmed", now); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM booking_messages WHERE booking_id=$1 AND kind='unknown' AND NOT sent`, booking.ID); err != nil {
+		return err
+	}
+	if err := queueBookingMessage(ctx, tx, booking.ID, kind, now); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func (db *DB) stopBookedWatch(ctx context.Context, tx *sql.Tx, booking domain.Booking, revision, now time.Time) (bool, error) {
+	query := `UPDATE watches SET status='paused',auto_book=FALSE,updated_at=$1,last_checked_at=$1,last_success_at=$1,last_error=''
+		WHERE id=$2 AND user_id=$3 AND status='active' AND auto_book AND `
+	args := []any{now.UTC(), booking.WatchID, booking.UserID, revision}
+	if db.postgres {
+		query += "updated_at=$4"
+	} else {
+		query += "updated_at IN ($4,$5)"
+		args = append(args, revision.UTC().String())
+	}
+	err := requireOneRow(tx.ExecContext(ctx, query, args...))
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, invalidateWatchAvailability(ctx, tx, booking.WatchID)
 }
 
 func (db *DB) SetBookingReminders(ctx context.Context, userID, id int64, enabled bool, now time.Time) (domain.Booking, error) {
@@ -137,6 +180,8 @@ func (db *DB) SetBookingReminders(ctx context.Context, userID, id int64, enabled
 		if err := queueReminders(ctx, tx, booking, now); err != nil {
 			return booking, err
 		}
+	} else if _, err := tx.ExecContext(ctx, `DELETE FROM booking_messages WHERE booking_id=$1 AND kind IN ('day','two_hours') AND NOT sent`, id); err != nil {
+		return booking, err
 	}
 	return booking, tx.Commit()
 }
@@ -146,7 +191,7 @@ func queueReminders(ctx context.Context, tx *sql.Tx, booking domain.Booking, now
 		kind   string
 		before time.Duration
 	}{{"day", 24 * time.Hour}, {"two_hours", 2 * time.Hour}} {
-		if due := booking.DateTime.Add(-reminder.before); due.After(now) {
+		if due := booking.DateTime.Add(-reminder.before); !due.Before(now) {
 			if err := queueBookingMessage(ctx, tx, booking.ID, reminder.kind, due); err != nil {
 				return err
 			}
@@ -180,7 +225,7 @@ func (db *DB) UserBookings(ctx context.Context, userID int64, now time.Time) ([]
 }
 
 func (db *DB) SetWatchAutoBook(ctx context.Context, userID, id int64, enabled bool) error {
-	return requireOneRow(db.sql.ExecContext(ctx, `UPDATE watches SET auto_book=$3,updated_at=$4
+	return requireOneRow(db.sql.ExecContext(ctx, `UPDATE watches SET auto_book=$3,updated_at=CASE WHEN auto_book <> $3 THEN $4 ELSE updated_at END
 		WHERE user_id=$1 AND id=$2 AND status <> 'deleted'`, userID, id, enabled, time.Now().UTC()))
 }
 
@@ -198,12 +243,11 @@ func (db *DB) ClaimBookingMessage(ctx context.Context, now time.Time) (BookingMe
 	defer tx.Rollback()
 	message := BookingMessage{Lease: now.Add(time.Minute).UTC().Truncate(time.Microsecond)}
 	var id int64
-	due := db.dateTimeSQL("due_at") + " <= " + db.dateTimeSQL("$1")
-	available := `sent=FALSE AND (claim_until IS NULL OR ` + db.dateTimeSQL("claim_until") + ` <= ` + db.dateTimeSQL("$1") + `) AND ` + due
+	const available = `sent=FALSE AND due_at <= $1 AND (claim_until IS NULL OR claim_until <= $1)`
 	err = tx.QueryRowContext(ctx, `UPDATE booking_messages SET claim_until=$2
 		WHERE (booking_id,kind)=(SELECT booking_id,kind FROM booking_messages JOIN bookings b ON b.id=booking_id
-			WHERE `+available+` AND `+db.dateTimeSQL("b.date_time")+` > `+db.dateTimeSQL("$1")+`
-			AND (kind IN ('confirmed','unknown') OR b.reminders)
+			WHERE `+available+` AND b.date_time > $1
+			AND (kind NOT IN ('day','two_hours') OR b.reminders)
 			ORDER BY due_at,booking_id,kind LIMIT 1) AND `+available+`
 		RETURNING booking_id,kind`, now.UTC(), message.Lease).Scan(&id, &message.Kind)
 	if err != nil {
@@ -221,9 +265,15 @@ func (db *DB) MarkBookingMessageSent(ctx context.Context, m BookingMessage) erro
 		WHERE booking_id=$1 AND kind=$2 AND claim_until=$3`, m.Booking.ID, m.Kind, m.Lease))
 }
 
-func (db *DB) AutoBookingHeld(ctx context.Context, watchID int64) (bool, error) {
+func (db *DB) PurgeBookingMessages(ctx context.Context, now time.Time) error {
+	_, err := db.sql.ExecContext(ctx, `DELETE FROM booking_messages
+		WHERE booking_id IN (SELECT id FROM bookings WHERE date_time <= $1)`, now.UTC())
+	return err
+}
+
+func (db *DB) AutoBookingHeld(ctx context.Context, watchID int64, now time.Time) (bool, error) {
 	var held bool
-	err := db.sql.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM bookings WHERE watch_id=$1 AND status IN ('pending','unknown'))", watchID).Scan(&held)
+	err := db.sql.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM bookings WHERE watch_id=$1 AND status IN ('pending','unknown') AND date_time>$2)", watchID, now.UTC()).Scan(&held)
 	return held, err
 }
 

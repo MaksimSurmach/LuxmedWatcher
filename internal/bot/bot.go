@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -211,8 +212,14 @@ func (b *Bot) NotifyAppointments(ctx context.Context, user domain.User, watch do
 		var buttons [][]miniAppButton
 		for _, slot := range soonest {
 			if slot.ID > 0 {
-				buttons = append(buttons, []miniAppButton{miniAppButton{InlineKeyboardButton: tgbotapi.NewInlineKeyboardButtonData(
-					b.catalog.T(user.Locale, "booking.slot_button", b.slotDateTime(user.Locale, slot.DateTime)), fmt.Sprintf("book:%d", slot.ID))}})
+				label := b.slotDateTime(user.Locale, slot.DateTime)
+				for _, detail := range []string{slot.DoctorName, cmp.Or(slot.Address, slot.FacilityName)} {
+					if detail != "" {
+						label += " · " + truncateMessage(detail, 28)
+					}
+				}
+				buttons = append(buttons, []miniAppButton{{InlineKeyboardButton: tgbotapi.NewInlineKeyboardButtonData(
+					b.catalog.T(user.Locale, "booking.slot_button", label), fmt.Sprintf("book:%d", slot.ID))}})
 			}
 		}
 		msg.ReplyMarkup = map[string][][]miniAppButton{"inline_keyboard": append(buttons, keyboard[1:]...)}
@@ -228,7 +235,7 @@ func (b *Bot) NotifyAppointments(ctx context.Context, user domain.User, watch do
 	if count > len(soonest) {
 		card.More = b.catalog.T(user.Locale, "notification.more", count-len(soonest))
 	}
-	messageID, err := b.sendWidget(card, b.notificationCaption(user.Locale, watch, soonest[0], count), msg)
+	messageID, err := b.sendWidget(ctx, card, b.notificationCaption(user.Locale, watch, soonest[0], count), msg)
 	if err != nil {
 		return 0, fmt.Errorf("Telegram notification delivery failed")
 	}
@@ -1897,7 +1904,7 @@ func (b *Bot) showWatch(ctx context.Context, user domain.User, watch domain.Watc
 	caption := "<b>" + html.EscapeString(procedures.WatchTitle(watch)) + "</b>\n" + html.EscapeString(statusLines[0])
 	card := b.newWidgetCard(user.Locale, widgetKeyboard(markup))
 	card.Passes = []widgetPass{pass}
-	if _, err := b.sendWidget(card, caption, fallback); err != nil {
+	if _, err := b.sendWidget(ctx, card, caption, fallback); err != nil {
 		b.logger.Warn("send Telegram watch card failed")
 	}
 }

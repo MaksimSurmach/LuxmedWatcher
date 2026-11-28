@@ -1002,6 +1002,9 @@ func (s *Scheduler) Run(ctx context.Context) {
 			if err := s.db.PurgeUnavailableSlots(ctx, now, now.Add(-s.runner.notificationCooldown)); err != nil {
 				s.logger.Warn("purge unavailable slots", "err", err)
 			}
+			if err := s.db.PurgeBookingMessages(ctx, now); err != nil {
+				s.logger.Warn("purge expired booking messages", "err", err)
+			}
 			nextSlotCleanup = now.Add(time.Hour)
 		}
 		if s.retention > 0 && now.After(nextCleanup) {

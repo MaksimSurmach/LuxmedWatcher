@@ -34,11 +34,12 @@ const views = new Set();
 const wss = new WebSocketServer({ noServer: true, maxPayload: 8192, handleProtocols: () => 'binary' });
 let stopping = false;
 
-function reply(res, status, body = '', retryAfter) {
+function reply(res, status, body = '', retryAfter, bookingNotSent) {
   res.writeHead(status, {
     'Content-Type': 'application/json',
     'Cache-Control': 'no-store',
     ...(retryAfter && { 'Retry-After': retryAfter }),
+    ...(bookingNotSent && { 'X-Luxmed-Booking-Not-Sent': '1' }),
   }).end(body);
 }
 
@@ -94,9 +95,9 @@ const api = createServer(async (req, res) => {
     if (entry.needsLogin) return reply(res, 401);
     const payload = booking ? await readBookingBody(req) : undefined;
     if (booking && !payload) return reply(res, 400);
-    const { status, body, retryAfter } = await requestPortalResource(profileDir, id, route + search, { payload });
+    const { status, body, retryAfter, bookingNotSent } = await requestPortalResource(profileDir, id, route + search, { payload });
     entry.needsLogin = status === 401;
-    return reply(res, status, body, retryAfter);
+    return reply(res, status, body, retryAfter, bookingNotSent);
   } catch (error) {
     reply(res, error?.code === 'BROWSER_BUSY' ? 409 : 503);
   } finally {

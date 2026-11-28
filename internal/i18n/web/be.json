@@ -162,7 +162,6 @@
   "common.close": "Закрыць",
   "history.book_note": "Запіс будзе адпраўлены ў LUX MED. Адказ прыйдзе адразу.",
   "history.book_confirm": "Пацвердзіць запіс",
-  "history.book_confirmed": "LUX MED пацвердзіў запіс · {time} · {address}",
   "history.book_taken": "Гэты час ужо заняты. Выберыце іншы.",
   "watches.autobook": "Аўтазапіс",
   "watches.autobook_on": "Уключаны",

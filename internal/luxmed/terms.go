@@ -323,30 +323,33 @@ type termsResponse struct {
 }
 
 type termsDay struct {
-	Day           string `json:"day"`
-	CorrelationID string `json:"correlationId"`
-	Terms         []struct {
-		ID             json.RawMessage `json:"id"`
-		DateTimeFrom   string          `json:"dateTimeFrom"`
-		DateTimeTo     string          `json:"dateTimeTo"`
-		RoomID         int             `json:"roomId"`
-		ScheduleID     int             `json:"scheduleId"`
-		ServiceID      int             `json:"serviceId"`
-		CityID         int             `json:"cityId"`
-		IsTelemedicine bool            `json:"isTelemedicine"`
-		IsImpediment   bool            `json:"isImpediment"`
-		IsAdditional   bool            `json:"isAdditional"`
-		Doctor         struct {
-			ID            int    `json:"id"`
-			AcademicTitle string `json:"academicTitle"`
-			FirstName     string `json:"firstName"`
-			LastName      string `json:"lastName"`
-		} `json:"doctor"`
-		Clinic      string `json:"clinic"`
-		ClinicID    int    `json:"clinicId"`
-		Address     string `json:"address"`
-		ClinicGroup string `json:"clinicGroup"`
-	} `json:"terms"`
+	Day           string       `json:"day"`
+	CorrelationID string       `json:"correlationId"`
+	Terms         []portalTerm `json:"terms"`
+}
+
+type portalTerm struct {
+	ID             json.RawMessage `json:"id"`
+	DateTimeFrom   string          `json:"dateTimeFrom"`
+	DateTimeTo     string          `json:"dateTimeTo"`
+	RoomID         int             `json:"roomId"`
+	ScheduleID     int             `json:"scheduleId"`
+	ServiceID      int             `json:"serviceId"`
+	CityID         int             `json:"cityId"`
+	IsTelemedicine bool            `json:"isTelemedicine"`
+	IsImpediment   bool            `json:"isImpediment"`
+	IsAdditional   bool            `json:"isAdditional"`
+	Doctor         portalDoctor    `json:"doctor"`
+	Clinic         string          `json:"clinic"`
+	ClinicID       int             `json:"clinicId"`
+	Address        string          `json:"address"`
+	ClinicGroup    string          `json:"clinicGroup"`
+}
+type portalDoctor struct {
+	ID            int    `json:"id"`
+	AcademicTitle string `json:"academicTitle"`
+	FirstName     string `json:"firstName"`
+	LastName      string `json:"lastName"`
 }
 
 type dayInfo struct {
@@ -435,19 +438,12 @@ func normalizeTerms(watch domain.Watch, days []termsDay, payload string) ([]doma
 				malformed++
 				continue
 			}
-			var externalID string
-			if json.Unmarshal(term.ID, &externalID) != nil {
-				var numericID json.Number
-				if json.Unmarshal(term.ID, &numericID) == nil {
-					externalID = numericID.String()
-				}
-			}
 			address := strings.TrimSpace(term.Address)
 			if address == "" {
 				address = strings.TrimSpace(term.ClinicGroup)
 			}
 			app := domain.Appointment{
-				ExternalID:   externalID,
+				ExternalID:   portalID(term.ID),
 				DateTime:     when.In(warsaw),
 				ServiceID:    watch.ServiceID,
 				ServiceName:  watch.ServiceName,
@@ -461,18 +457,7 @@ func normalizeTerms(watch domain.Watch, days []termsDay, payload string) ([]doma
 				BookingURL:   ReservationPageURL,
 				RawPayload:   payload,
 			}
-			if term.ScheduleID > 0 && term.Doctor.ID > 0 && term.ClinicID > 0 && term.ServiceID == watch.ServiceID &&
-				!term.IsAdditional && !term.IsImpediment && !term.IsTelemedicine {
-				end, endErr := parsePortalTime(term.DateTimeTo)
-				if endErr == nil && end.After(when) {
-					app.BookingDetails, _ = json.Marshal(bookingTerm{
-						CityID: cmp.Or(term.CityID, watch.CityID), CityName: watch.CityName, ServiceID: term.ServiceID, ServiceName: watch.ServiceName,
-						FacilityID: term.ClinicID, FacilityName: cmp.Or(term.Clinic, address), RoomID: term.RoomID, ScheduleID: term.ScheduleID,
-						DoctorID: term.Doctor.ID, Doctor: term.Doctor, Date: when.UTC(), TimeFrom: when.In(warsaw).Format("15:04"),
-						TimeTo: end.In(warsaw).Format("15:04"), CorrelationID: day.CorrelationID,
-					})
-				}
-			}
+			app.BookingDetails = term.bookingDetails(app, day.CorrelationID)
 			app.Fingerprint, app.LegacyFingerprint = appointmentFingerprints(app)
 			if app.ExternalID == "" {
 				app.ExternalID = app.Fingerprint

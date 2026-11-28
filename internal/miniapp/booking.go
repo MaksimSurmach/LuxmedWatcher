@@ -32,7 +32,7 @@ func (d *dashboard) book(w http.ResponseWriter, r *http.Request, user domain.Use
 	if !ok {
 		return
 	}
-	visit, err := d.runner.BookSlot(r.Context(), user, input.ID)
+	visit, _, err := d.runner.BookSlot(r.Context(), user, input.ID)
 	switch {
 	case errors.Is(err, luxmed.ErrSlotTaken):
 		reply(w, http.StatusOK, map[string]string{"Status": "taken"})

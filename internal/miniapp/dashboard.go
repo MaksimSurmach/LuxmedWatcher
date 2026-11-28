@@ -313,14 +313,24 @@ func (d *dashboard) history(w http.ResponseWriter, r *http.Request, user domain.
 			linked = &slot
 		}
 	}
+	var bookings *[]domain.Booking
+	if input.After == nil && d.runner != nil {
+		visits, err := d.db.UserBookings(r.Context(), user.ID, now)
+		if err != nil {
+			reply(w, http.StatusServiceUnavailable, nil)
+			return
+		}
+		bookings = &visits
+	}
 	reply(w, http.StatusOK, struct {
-		Days   []historyDay `json:",omitempty"`
-		Day    string       `json:",omitempty"`
-		Slots  []dashboardHistory
-		More   bool
-		Next   *dashboardHistoryCursor `json:",omitempty"`
-		Linked *dashboardHistory       `json:",omitempty"`
-	}{days, selected, slots, more, next, linked})
+		Bookings *[]domain.Booking `json:",omitempty"`
+		Days     []historyDay      `json:",omitempty"`
+		Day      string            `json:",omitempty"`
+		Slots    []dashboardHistory
+		More     bool
+		Next     *dashboardHistoryCursor `json:",omitempty"`
+		Linked   *dashboardHistory       `json:",omitempty"`
+	}{bookings, days, selected, slots, more, next, linked})
 }
 
 func historySlot(item domain.AppointmentHistory) dashboardHistory {
@@ -816,7 +826,7 @@ type watchInput struct {
 	NextDays     int
 	TimeWindows  []domain.TimeWindow
 	CheckMinutes int
-	AutoBook     bool
+	AutoBook     *bool
 }
 
 func (d *dashboard) saveWatch(w http.ResponseWriter, r *http.Request, user domain.User) {
@@ -854,7 +864,10 @@ func (d *dashboard) saveWatch(w http.ResponseWriter, r *http.Request, user domai
 		return
 	}
 	watch.ID, watch.UserID, watch.Name = input.ID, user.ID, service.Name+" · "+city.Name
-	watch.AutoBook = d.runner != nil && input.AutoBook
+	watch.AutoBook = previous.AutoBook
+	if d.runner != nil && input.AutoBook != nil {
+		watch.AutoBook = *input.AutoBook
+	}
 	watch.CityID, watch.CityName = city.ID, city.Name
 	watch.ServiceID, watch.ServiceName = service.ID, service.Name
 	watch.DoctorMode, watch.FacilityMode = domain.DoctorModeAny, domain.FacilityModeAll

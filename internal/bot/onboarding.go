@@ -82,7 +82,7 @@ func (b *Bot) SyncAppMenu(ctx context.Context, userID int64) {
 	if b.cfg.MenuClient != nil {
 		api.Client = b.cfg.MenuClient
 	}
-	client := &telegramStatusHTTP{HTTPClient: api.Client}
+	client := &reconnectHTTP{HTTPClient: api.Client, ctx: ctx}
 	api.Client = client
 	params := tgbotapi.Params{
 		"chat_id":     strconv.FormatInt(user.TelegramChatID, 10),
