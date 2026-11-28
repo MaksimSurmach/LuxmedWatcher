@@ -67,8 +67,7 @@ type bookingReply struct {
 	Warnings bool  `json:"hasWarnings"`
 	Issues   []struct {
 		Code int `json:"code"`
-	} `json:"errors"
-	"fmt"`
+	} `json:"errors"`
 	Value json.RawMessage `json:"value"`
 }
 
