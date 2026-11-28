@@ -8,7 +8,7 @@ web
 
 ## Users
 
-The owner plus a handful of invited family and friends who live in Poland and are LUX MED patients. They use the product on phones, inside Telegram: the bot sends a message when a slot opens, and the Mini App opens from that chat. Languages: Polish, English, Russian, Ukrainian, Belarusian.
+People in Poland who use LUX MED and have access to a self-hosted bot. They use the product on phones, inside Telegram: the bot sends a message when a slot opens, and the Mini App opens from that chat. Languages: Polish, English, Russian, Ukrainian, Belarusian.
 
 ## Product Purpose
 
@@ -25,7 +25,7 @@ A private watcher bound to the user's own LUX MED account, living in Telegram. I
 - Opened from a Telegram chat message, usually in a hurry, one-handed, on a phone; Telegram light or dark theme.
 - Times are in Europe/Warsaw.
 - LUX MED sign-in happens in a remote Chromium (MFA possible) or with an encrypted saved password; sessions expire and need re-sign-in.
-- Booking hands off to the LUX MED Patient Portal; referrals live in the portal's Skierowania section.
+- Bookings supported by the portal can be confirmed from the app. Visits that need extra steps continue in the LUX MED Patient Portal, where referrals are listed under Skierowania.
 
 ## Capabilities and Constraints
 
@@ -44,7 +44,6 @@ A private watcher bound to the user's own LUX MED account, living in Telegram. I
 ## Evidence on Hand
 
 - Preview server with canned data: `tools/miniapp/preview/server.py` (scenarios: default, empty, session, long, booking; five languages).
-- Earlier mockups: `design/mockups/`.
 - No testimonials, metrics, or public claims exist; none may be invented.
 
 ## Product Principles

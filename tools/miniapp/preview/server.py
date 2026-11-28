@@ -17,16 +17,18 @@ from urllib.parse import urlparse, parse_qs
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 WEB = ROOT / 'tools/miniapp/web'
+WARSAW = ZoneInfo('Europe/Warsaw')
 I18N = ROOT / 'internal/i18n/web'
 STUB = '<script>window.Telegram={WebApp:{initDataUnsafe:{user:{first_name:"Anna",last_name:"Kowalska"}},initData:%s,ready(){},expand(){},openLink(u){window.__opened=u}}}</script>'
 SCENARIOS = {'', 'empty', 'session', 'long', 'booking'}
 LANGS = {'pl', 'en', 'ru', 'uk', 'be'}
+DEFAULT_LOCALE = 'pl'
 RESTORED = set()  # scenarios whose LUX MED sign-in was restored through connect
 TYPES = {'.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.html': 'text/html', '.woff2': 'font/woff2'}
 
 def day(offset, hh, mm):
-    d = (datetime.now(timezone.utc) + timedelta(days=offset)).replace(hour=hh - 1, minute=mm, second=0, microsecond=0)
-    return d.isoformat().replace('+00:00', 'Z')
+    d = (datetime.now(WARSAW) + timedelta(days=offset)).replace(hour=hh, minute=mm, second=0, microsecond=0)
+    return d.astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')
 
 BOOKED = {}    # slot ID -> 'confirmed' | 'taken'
 VISITS = {}
@@ -58,7 +60,7 @@ def available_count(scenario):
 def history(scenario, body):
     groups = {}
     for row in slots(scenario):
-        day = datetime.fromisoformat(row['DateTime']).astimezone(ZoneInfo('Europe/Warsaw')).date().isoformat()
+        day = datetime.fromisoformat(row['DateTime']).astimezone(WARSAW).date().isoformat()
         groups.setdefault(day, []).append(row)
     params = json.loads(body)
     requested = params.get('Day', '')
@@ -68,9 +70,10 @@ def history(scenario, body):
                 Slots=groups.get(day, []) if requested else slots(scenario), More=False)
 
 def watches(scenario):
+    checked_at = (datetime.now(timezone.utc) - timedelta(minutes=3)).isoformat()
     base = dict(ID=1, Name='Echo serca', ServiceID=11, ServiceName='Echo serca (USG serca)', CityID=1, CityName='Warszawa', Status='active',
                 NextDays=14, DateFrom=None, DateTo=None, DoctorName='', TimeWindows=[], CheckIntervalSeconds=600,
-                LastCheckedAt=day(0, 12, 0), LastSuccessAt=day(0, 12, 0), LastError='')
+                LastCheckedAt=checked_at, LastSuccessAt=checked_at, LastError='')
     if scenario == 'long':
         base.update(ServiceName='Konsultacja kardiologiczna z zaleceniami po badaniu echokardiograficznym', CityName='Warszawa-Śródmieście',
                     DoctorName='dr hab. n. med. Małgorzata Wierzchowska-Przybyszewska')
@@ -142,7 +145,7 @@ class H(BaseHTTPRequestHandler):
             if locale not in LANGS: return self.send(b'', 'text/plain', 404)
             return self.send((I18N / f'{locale}.json').read_bytes(), 'application/json')
         if u.path == '/' and q.get('embedded') == ['1']:
-            locale = pick(q, 'lang', LANGS, 'pl')
+            locale = pick(q, 'lang', LANGS, DEFAULT_LOCALE)
             labels = json.loads((I18N / f'{locale}.json').read_bytes())
             html = ('<main><h1>LUX MED · Preview</h1><button>' + escape(labels['viewer.finish']) +
                     '</button></main><script>document.querySelector("button").onclick=async()=>{'
@@ -153,7 +156,7 @@ class H(BaseHTTPRequestHandler):
         if WEB not in f.parents or not f.is_file(): return self.send(b'', 'text/plain', 404)
         body = f.read_bytes()
         if name in ('dashboard.html', 'index.html'):
-            locale = pick(q, 'lang', LANGS, 'pl')
+            locale = pick(q, 'lang', LANGS, DEFAULT_LOCALE)
             labels = json.loads((I18N / f'{locale}.json').read_bytes())
             for field, value in {
                 'Locale': locale, 'JavaScript': labels['common.javascript_required'],
@@ -171,7 +174,7 @@ class H(BaseHTTPRequestHandler):
         action = self.path.rsplit('/', 1)[-1]
         raw = self.headers.get('X-Telegram-Init-Data') if action == 'auth' else self.headers.get('Authorization', '').removeprefix('Bearer ')
         params = parse_qs(raw or '')
-        scenario, lang = pick(params, 'scenario', SCENARIOS, ''), pick(params, 'lang', LANGS, 'ru')
+        scenario, lang = pick(params, 'scenario', SCENARIOS, ''), pick(params, 'lang', LANGS, DEFAULT_LOCALE)
         booking = scenario == 'booking'
         handler = {'auth': lambda: {'token': raw or ''},
                 'book': lambda: book(body),

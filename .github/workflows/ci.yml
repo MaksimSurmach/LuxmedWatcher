@@ -58,3 +58,49 @@ jobs:
           context: .
           push: false
           tags: luxmed-watcher:ci
+
+      - name: Build Mini App image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: tools/miniapp/Dockerfile
+          push: false
+          tags: luxmed-miniapp:ci
+
+  browser-tests:
+    name: Test browser worker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: tools/browser-session/package-lock.json
+
+      - run: npm ci
+        working-directory: tools/browser-session
+
+      - name: Prepare sandboxed Playwright Chromium
+        working-directory: tools/browser-session
+        run: |
+          npx playwright install --with-deps --only-shell chromium
+          browser=$(find "$HOME/.cache/ms-playwright" -type f -name chrome-headless-shell -print -quit)
+          test -x "$browser"
+          # Ubuntu allows user namespaces for packaged Chrome. Scope the same access to this test binary.
+          sudo apparmor_parser -r <<EOF
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile luxmed-ci-chromium "$browser" flags=(unconfined) {
+            userns,
+          }
+          EOF
+
+      - name: Run browser worker tests
+        run: |
+          google-chrome --version
+          npm test
+        working-directory: tools/browser-session
