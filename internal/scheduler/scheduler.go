@@ -17,7 +17,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
-	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
 )
 
@@ -68,7 +68,7 @@ type Runner struct {
 	// ObserveDoctors checks identities locally before the Telegram preview is truncated.
 	ObserveDoctors       func([]domain.Appointment)
 	browsers             map[int64]*luxmed.Browser
-	db                   *storage.DB
+	db                   store.Operations
 	cryptor              *security.Cryptor
 	notifier             Notifier
 	dispatcher           *delivery.Dispatcher
@@ -81,7 +81,7 @@ type Runner struct {
 	capacity             chan struct{}
 }
 
-func NewRunner(db *storage.DB, cryptor *security.Cryptor, notifier Notifier, minimumInterval, cooldown time.Duration, rawPayloads bool) *Runner {
+func NewRunner(db store.Operations, cryptor *security.Cryptor, notifier Notifier, minimumInterval, cooldown time.Duration, rawPayloads bool) *Runner {
 	return &Runner{
 		db: db, cryptor: cryptor, notifier: notifier,
 		newClient:       func(raw bool) luxmed.Client { return luxmed.NewHTTPClient(raw) },
@@ -181,11 +181,11 @@ func (r *Runner) ResumeLuxMedReconnectDelivery(ctx context.Context, userID int64
 	}
 	defer r.releaseAccount(state)
 	replayErr := r.db.ReplayReconnectRejection(ctx, userID)
-	if replayErr != nil && !errors.Is(replayErr, storage.ErrReconnectJournalUnreadable) {
+	if replayErr != nil && !errors.Is(replayErr, store.ErrReconnectJournalUnreadable) {
 		return replayErr
 	}
 	resumeErr := r.db.ResumeLuxMedReconnectDelivery(ctx, userID, time.Now())
-	if errors.Is(replayErr, storage.ErrReconnectJournalUnreadable) {
+	if errors.Is(replayErr, store.ErrReconnectJournalUnreadable) {
 		return resumeErr
 	}
 	return errors.Join(replayErr, resumeErr)
@@ -293,7 +293,7 @@ func (r *Runner) checkWithAccount(ctx context.Context, requested domain.Watch, m
 		state.failures = 0
 	}
 	r.mu.Unlock()
-	if errors.Is(err, storage.ErrCredentialsChanged) {
+	if errors.Is(err, store.ErrCredentialsChanged) {
 		return count, errors.Join(ErrInactive, err)
 	}
 	if errors.Is(err, ErrInactive) {
@@ -308,7 +308,7 @@ func (r *Runner) checkWithAccount(ctx context.Context, requested domain.Watch, m
 			err = errors.Join(err, r.deliverReconnect(notifyCtx, user, time.Now()))
 		}
 		cancel()
-		if errors.Is(beginErr, storage.ErrCredentialsChanged) {
+		if errors.Is(beginErr, store.ErrCredentialsChanged) {
 			return count, errors.Join(ErrInactive, beginErr)
 		}
 		if beginErr != nil {
@@ -317,7 +317,7 @@ func (r *Runner) checkWithAccount(ctx context.Context, requested domain.Watch, m
 	}
 	recordCtx, stop := context.WithTimeout(parent, 5*time.Second)
 	defer stop()
-	if writeErr := r.db.MarkWatchCheckedForMode(recordCtx, user, watch, err == nil, status); errors.Is(writeErr, sql.ErrNoRows) || errors.Is(writeErr, storage.ErrCredentialsChanged) {
+	if writeErr := r.db.MarkWatchCheckedForMode(recordCtx, user, watch, err == nil, status); errors.Is(writeErr, sql.ErrNoRows) || errors.Is(writeErr, store.ErrCredentialsChanged) {
 		err = errors.Join(err, ErrInactive)
 	} else if writeErr != nil {
 		err = errors.Join(err, fmt.Errorf("record watch result: %w", writeErr))
@@ -368,7 +368,7 @@ func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, 
 		seen[appointment.Fingerprint] = struct{}{}
 		distinct = append(distinct, appointment)
 	}
-	pending, err := r.db.SaveSearchHistory(ctx, user, storage.SearchHistoryUpdate{
+	pending, err := r.db.SaveSearchHistory(ctx, user, store.SearchHistoryUpdate{
 		WatchID: watch.ID, Appointments: distinct, Complete: searchErr == nil && result.Checked, CompleteDays: result.CompleteDays,
 		ConfigVersion: watch.ConfigVersion, Enqueue: r.dispatcher != nil,
 		StartedAt: started, RenotifyAt: started.Add(-r.notificationCooldown),
@@ -503,7 +503,7 @@ func (r *Runner) replayReconnect(ctx context.Context, userID int64) error {
 }
 
 func (r *Runner) deliverReconnectAfterReplay(ctx context.Context, user domain.User, now time.Time, replayErr error) error {
-	if replayErr != nil && !errors.Is(replayErr, storage.ErrReconnectJournalUnreadable) {
+	if replayErr != nil && !errors.Is(replayErr, store.ErrReconnectJournalUnreadable) {
 		return replayErr
 	}
 	notifier, ok := r.notifier.(reconnectNotifier)
@@ -542,7 +542,7 @@ func (r *Runner) deliverReconnectAfterReplay(ctx context.Context, user domain.Us
 	return errors.Join(replayErr, fmt.Errorf("send LuxMed reconnect warning: %w", sendErr))
 }
 
-func (r *Runner) recordReconnectRejection(ctx context.Context, userID int64, claim storage.ReconnectDeliveryClaim, retryAt time.Time, forbiddenLimit int) error {
+func (r *Runner) recordReconnectRejection(ctx context.Context, userID int64, claim store.ReconnectDeliveryClaim, retryAt time.Time, forbiddenLimit int) error {
 	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := r.db.JournalReconnectRejection(recordCtx, userID, claim, retryAt, forbiddenLimit); err != nil {
@@ -553,7 +553,7 @@ func (r *Runner) recordReconnectRejection(ctx context.Context, userID int64, cla
 
 func (r *Runner) confirmReconnectRecovery(ctx context.Context, user domain.User, state *accountCheck) error {
 	err := r.resolveReconnect(ctx, user, true)
-	state.recoveryPending = err != nil && !errors.Is(err, storage.ErrCredentialsChanged)
+	state.recoveryPending = err != nil && !errors.Is(err, store.ErrCredentialsChanged)
 	if err == nil {
 		state.rejectedReconnectWatch = nil
 		state.nextProbeFilter = 0
@@ -687,7 +687,7 @@ func (r *Runner) probeBrowserSession(
 			}
 			if !background {
 				// The existing reconciliation loop owns the protected search.
-				if err := r.db.SetLuxMedAccessForMode(ctx, user, storage.LuxMedAccessPending, true); err != nil {
+				if err := r.db.SetLuxMedAccessForMode(ctx, user, store.LuxMedAccessPending, true); err != nil {
 					return BrowserSessionCheck{}, err
 				}
 				return BrowserSessionCheck{EpisodeID: verification.EpisodeID, VerificationPending: true}, nil
@@ -708,7 +708,7 @@ func (r *Runner) probeBrowserSession(
 		if readErr != nil {
 			return BrowserSessionCheck{}, fmt.Errorf("read LuxMed reconnect status: %w", readErr)
 		}
-		if writeErr := r.db.SetLuxMedAccessForMode(ctx, user, storage.LuxMedAccessRejected, false); writeErr != nil {
+		if writeErr := r.db.SetLuxMedAccessForMode(ctx, user, store.LuxMedAccessRejected, false); writeErr != nil {
 			return BrowserSessionCheck{}, writeErr
 		}
 		return BrowserSessionCheck{EpisodeID: episodeID}, err
@@ -880,7 +880,7 @@ func (r *Runner) recordAccessRejection(ctx context.Context, user domain.User, st
 	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	if state.rejectedReconnectWatch == nil {
-		return errors.Join(rejection, r.db.SetLuxMedAccessForMode(recordCtx, user, storage.LuxMedAccessRejected, true))
+		return errors.Join(rejection, r.db.SetLuxMedAccessForMode(recordCtx, user, store.LuxMedAccessRejected, true))
 	}
 
 	if err := r.db.BeginLuxMedReconnectForMode(recordCtx, user); err != nil {
@@ -1023,14 +1023,14 @@ func maxTime(a, b time.Time) time.Time {
 }
 
 type Scheduler struct {
-	db        *storage.DB
+	db        store.Operations
 	runner    *Runner
 	interval  time.Duration
 	retention time.Duration
 	logger    *slog.Logger
 }
 
-func New(db *storage.DB, runner *Runner, interval, retention time.Duration, logger *slog.Logger) *Scheduler {
+func New(db store.Operations, runner *Runner, interval, retention time.Duration, logger *slog.Logger) *Scheduler {
 	return &Scheduler{db: db, runner: runner, interval: interval, retention: retention, logger: logger}
 }
 

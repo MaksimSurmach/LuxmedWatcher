@@ -9,6 +9,7 @@ import (
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 )
 
 const reconnectRequiredQuery = `SELECT EXISTS (SELECT 1 FROM luxmed_reconnect WHERE user_id=$1)`
@@ -28,27 +29,15 @@ func (db *DB) LuxMedReconnectEpisode(ctx context.Context, userID int64) (string,
 	return episodeID, err
 }
 
-type LuxMedAccessStatus string
+type LuxMedAccessStatus = store.LuxMedAccessStatus
+type LuxMedAccessSnapshot = store.LuxMedAccessSnapshot
 
-const (
-	LuxMedAccessUnchecked  LuxMedAccessStatus = "unchecked"
-	LuxMedAccessConnected  LuxMedAccessStatus = "connected"
-	LuxMedAccessPending    LuxMedAccessStatus = "verification_pending"
-	LuxMedAccessRejected   LuxMedAccessStatus = "needs_login"
-	LuxMedAccessPaused     LuxMedAccessStatus = "search_paused"
-	LuxMedAccessNoSearches LuxMedAccessStatus = "no_saved_searches"
-)
-
-type LuxMedAccessSnapshot struct {
-	ConfirmedUnix          *int64
-	Status                 LuxMedAccessStatus
-	EpisodeID              string
-	SavedLogin             bool
-	HasCredentials         bool
-	CredentialRevision     int64
-	CredentialSaveRevision int64
-}
-
+const LuxMedAccessUnchecked = store.LuxMedAccessUnchecked
+const LuxMedAccessConnected = store.LuxMedAccessConnected
+const LuxMedAccessPending = store.LuxMedAccessPending
+const LuxMedAccessRejected = store.LuxMedAccessRejected
+const LuxMedAccessPaused = store.LuxMedAccessPaused
+const LuxMedAccessNoSearches = store.LuxMedAccessNoSearches
 const accessStatusSQL = `COALESCE((SELECT status FROM luxmed_access WHERE user_id=$1), '')`
 
 func (db *DB) SetLuxMedAccessStatus(ctx context.Context, userID int64, status LuxMedAccessStatus, requiresTerms bool) error {
@@ -176,11 +165,7 @@ func hasWatchSignInError(active, paused string) string {
 		AND ` + watchSignInError + `)`
 }
 
-type LuxMedVerification struct {
-	EpisodeID       string
-	RequiresTerms   bool
-	HasSavedWatches bool
-}
+type LuxMedVerification = store.LuxMedVerification
 
 func (db *DB) LuxMedReconnectVerification(ctx context.Context, userID int64) (LuxMedVerification, error) {
 	return luxMedReconnectVerification(ctx, db.sql.DB, userID)
@@ -201,10 +186,7 @@ func luxMedReconnectVerification(ctx context.Context, reader interface {
 	return verification, err
 }
 
-type ReconnectDeliveryClaim struct {
-	ID      string
-	Attempt int
-}
+type ReconnectDeliveryClaim = store.ReconnectDeliveryClaim
 
 const blockedReconnectRetry = 7 * 24 * time.Hour
 
@@ -232,7 +214,8 @@ func (db *DB) claimLuxMedReconnectDelivery(ctx context.Context, userID int64, no
 		guard += `)`
 		args = append(args, owner.CredentialRevision, domain.UserStatusActive)
 	}
-	err := db.sql.QueryRowContext(ctx, `
+	guard += db.sql.claimFence(&args)
+	err := db.sql.DB.QueryRowContext(ctx, `
 		INSERT INTO luxmed_reconnect_delivery (user_id, attempts, claim_id)
 		SELECT user_id, 1, $3 FROM luxmed_reconnect WHERE user_id=$1 AND NOT notified
 		    AND `+db.hasCurrentReconnectSearch("$4", "$5", "$6")+guard+`

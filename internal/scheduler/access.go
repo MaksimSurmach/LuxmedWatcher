@@ -9,7 +9,7 @@ import (
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
-	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 )
 
 // WithLuxMedClient runs a catalog operation under the same account ownership and
@@ -54,7 +54,7 @@ func (r *Runner) SaveCredentials(ctx context.Context, user domain.User, creds lu
 
 func (r *Runner) SaveCredentialsForAttempt(ctx context.Context, user domain.User, creds luxmed.Credentials, id string) error {
 	attempt, err := r.db.StartCredentialAttempt(ctx, user, id)
-	if errors.Is(err, storage.ErrCredentialAttemptBusy) {
+	if errors.Is(err, store.ErrCredentialAttemptBusy) {
 		return luxmed.ErrBrowserBusy
 	}
 	if err != nil {
@@ -66,7 +66,7 @@ func (r *Runner) SaveCredentialsForAttempt(ctx context.Context, user domain.User
 // VerifyCredentialAttempt authenticates before saving. The scheduled search
 // verifies access to protected results.
 func (r *Runner) VerifyCredentialAttempt(
-	user domain.User, creds luxmed.Credentials, attempt *storage.CredentialAttempt,
+	user domain.User, creds luxmed.Credentials, attempt *store.CredentialAttempt,
 ) error {
 	defer attempt.Finish()
 	ctx, cancel := context.WithTimeout(attempt.Context(), 15*time.Second)
@@ -87,7 +87,7 @@ func (r *Runner) VerifyCredentialAttempt(
 	modeChanged := current.CredentialRevision != user.CredentialRevision
 	saveCanceled := current.CredentialSaveRevision != user.CredentialSaveRevision
 	if modeChanged || saveCanceled || !current.IsActive() {
-		return storage.ErrCredentialsChanged
+		return store.ErrCredentialsChanged
 	}
 	if err := r.db.PrepareCredentialAttempt(ctx, r.cryptor, user, creds, attempt); err != nil {
 		return err

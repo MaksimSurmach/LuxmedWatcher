@@ -8,7 +8,7 @@ import (
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
-	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 )
 
 var errAutoBooked = errors.New("watch completed by automatic booking")
@@ -145,12 +145,12 @@ func (r *Runner) bookSlot(ctx context.Context, user domain.User, watch domain.Wa
 		}
 		return booking, false, nil
 	default:
-		rejection := storage.BookingRetryable
+		rejection := store.BookingRetryable
 		switch {
 		case errors.Is(bookErr, luxmed.ErrSlotTaken):
-			rejection = storage.BookingSlotTaken
+			rejection = store.BookingSlotTaken
 		case errors.Is(bookErr, luxmed.ErrPortalOnlySlot):
-			rejection = storage.BookingRequiresPortal
+			rejection = store.BookingRequiresPortal
 		}
 		return domain.Booking{}, false, errors.Join(bookErr, r.db.RejectBooking(record, booking, rejection))
 	}
