@@ -119,7 +119,9 @@ func (db *DB) Migrate(ctx context.Context) error {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `
-			ALTER TABLE users ADD COLUMN IF NOT EXISTS credential_revision BIGINT NOT NULL DEFAULT 0,
+			ALTER TABLE users ADD COLUMN IF NOT EXISTS ratings_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+				ADD COLUMN IF NOT EXISTS ratings_znanylekarz BOOLEAN NOT NULL DEFAULT TRUE,
+				ADD COLUMN IF NOT EXISTS credential_revision BIGINT NOT NULL DEFAULT 0,
 				ADD COLUMN IF NOT EXISTS credential_save_revision BIGINT NOT NULL DEFAULT 0
 		`); err != nil {
 			return err
@@ -151,6 +153,8 @@ func (db *DB) Migrate(ctx context.Context) error {
 			{"watches", "auto_book", "BOOLEAN NOT NULL DEFAULT FALSE"},
 			{"luxmed_cities", "listed", "BOOLEAN NOT NULL DEFAULT TRUE"},
 			{"luxmed_access", "confirmed_unix", "BIGINT"},
+			{"users", "ratings_enabled", "BOOLEAN NOT NULL DEFAULT FALSE"},
+			{"users", "ratings_znanylekarz", "BOOLEAN NOT NULL DEFAULT TRUE"},
 			{"users", "preferred_city_id", "INTEGER"},
 			{"users", "preferred_city_name", "TEXT NOT NULL DEFAULT ''"},
 			{"users", "credential_revision", "BIGINT NOT NULL DEFAULT 0"},

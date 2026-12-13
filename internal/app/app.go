@@ -22,6 +22,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/miniapp"
 	"github.com/maksimsurmach/luxmed-watcher/internal/observability"
+	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
@@ -105,7 +106,9 @@ func (a *App) Run(ctx context.Context) error {
 			return err
 		}
 	}
+	profiles := ratings.New(ctx, db)
 	tgBot := bot.New(api, db, catalog, cryptor, bot.Config{
+		Ratings:          profiles,
 		DefaultLocale:    a.cfg.DefaultLocale,
 		AdminTelegramIDs: a.cfg.AdminTelegramIDs,
 		MinimumInterval:  a.cfg.MinimumInterval,
@@ -118,10 +121,12 @@ func (a *App) Run(ctx context.Context) error {
 	}, a.logger)
 	runner := scheduler.NewRunner(db, cryptor, tgBot, a.cfg.MinimumInterval, a.cfg.NotificationCooldown, a.cfg.EnableRawLuxMedPayload)
 	runner.UseBrowsers(browsers)
+	runner.ObserveDoctors = profiles.ObserveAppointments
 	tgBot.SetRunner(runner)
 	watcher := scheduler.New(db, runner, 15*time.Second, a.cfg.HistoryRetention, a.logger)
 
 	dashboardCfg := miniapp.DashboardConfig{
+		Ratings:         profiles,
 		MinimumInterval: a.cfg.MinimumInterval,
 		DefaultInterval: a.cfg.DefaultInterval,
 		SyncAppMenu:     tgBot.SyncAppMenu,

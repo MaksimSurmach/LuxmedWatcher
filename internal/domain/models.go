@@ -48,7 +48,30 @@ const (
 	NotificationStatusFailed NotificationStatus = "failed"
 )
 
+type RatingSettings struct {
+	Enabled     bool
+	ZnanyLekarz bool
+}
+
+// RatingChanges leaves omitted switches untouched across Telegram and the Mini App.
+type RatingChanges struct {
+	Enabled     *bool
+	ZnanyLekarz *bool
+}
+
+func (s RatingSettings) UsesZnanyLekarz() bool {
+	return s.Enabled && s.ZnanyLekarz
+}
+
+type DoctorRating struct {
+	Source  string
+	URL     string
+	Score   float64
+	Reviews int
+}
+
 type User struct {
+	Ratings                RatingSettings
 	CredentialRevision     int64 `json:"-"`
 	CredentialSaveRevision int64 `json:"-"`
 	ID                     int64
@@ -170,6 +193,7 @@ func NormalizeAppointmentAddress(address string) string {
 }
 
 type AppointmentHistory struct {
+	Rating  *DoctorRating `json:"-"` // presentation only, never persisted with the appointment
 	ID      int64
 	WatchID int64
 	Appointment

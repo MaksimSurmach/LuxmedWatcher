@@ -44,7 +44,7 @@ func (db *DB) UpsertTelegramUser(ctx context.Context, user domain.User) (domain.
 
 func (db *DB) UserByTelegramID(ctx context.Context, telegramID int64) (domain.User, error) {
 	row := db.sql.QueryRowContext(ctx, `
-		SELECT id, telegram_user_id, telegram_chat_id, telegram_username, display_name, locale, preferred_city_id, preferred_city_name, status, role, created_at, updated_at, last_seen_at, credential_revision, credential_save_revision
+		SELECT id, telegram_user_id, telegram_chat_id, telegram_username, display_name, locale, preferred_city_id, preferred_city_name, status, role, created_at, updated_at, last_seen_at, credential_revision, credential_save_revision, ratings_enabled, ratings_znanylekarz
 		FROM users WHERE telegram_user_id=$1
 	`, telegramID)
 	return scanUser(row)
@@ -52,7 +52,7 @@ func (db *DB) UserByTelegramID(ctx context.Context, telegramID int64) (domain.Us
 
 func (db *DB) UserByID(ctx context.Context, id int64) (domain.User, error) {
 	row := db.sql.QueryRowContext(ctx, `
-		SELECT id, telegram_user_id, telegram_chat_id, telegram_username, display_name, locale, preferred_city_id, preferred_city_name, status, role, created_at, updated_at, last_seen_at, credential_revision, credential_save_revision
+		SELECT id, telegram_user_id, telegram_chat_id, telegram_username, display_name, locale, preferred_city_id, preferred_city_name, status, role, created_at, updated_at, last_seen_at, credential_revision, credential_save_revision, ratings_enabled, ratings_znanylekarz
 		FROM users WHERE id=$1
 	`, id)
 	return scanUser(row)
@@ -74,11 +74,27 @@ func (db *DB) SetUserPreferredCity(ctx context.Context, userID int64, city domai
 }
 
 func (db *DB) SetUserPreferences(ctx context.Context, userID int64, locale string, city domain.City) error {
+	return db.SavePreferences(ctx, userID, locale, city, domain.RatingChanges{})
+}
+
+// An older client saving its city or language must leave rating settings alone.
+func (db *DB) SavePreferences(ctx context.Context, userID int64, locale string, city domain.City, ratings domain.RatingChanges) error {
 	res, err := db.sql.ExecContext(ctx, `
-		UPDATE users SET locale=$1, preferred_city_id=NULLIF($2, 0), preferred_city_name=$3, updated_at=$4
-		WHERE id=$5
-	`, locale, city.ID, city.Name, time.Now().UTC(), userID)
+		UPDATE users SET locale=$1, preferred_city_id=NULLIF($2, 0), preferred_city_name=$3, updated_at=$4,
+			ratings_enabled=COALESCE($5,ratings_enabled), ratings_znanylekarz=COALESCE($6,ratings_znanylekarz)
+		WHERE id=$7
+	`, locale, city.ID, city.Name, time.Now().UTC(), ratings.Enabled, ratings.ZnanyLekarz, userID)
 	return requireOneRow(res, err)
+}
+
+func (db *DB) UpdateRatings(ctx context.Context, userID int64, changes domain.RatingChanges) (domain.RatingSettings, error) {
+	var saved domain.RatingSettings
+	err := db.sql.QueryRowContext(ctx, `
+		UPDATE users SET ratings_enabled=COALESCE($1,ratings_enabled),
+			ratings_znanylekarz=COALESCE($2,ratings_znanylekarz), updated_at=$3
+		WHERE id=$4 RETURNING ratings_enabled,ratings_znanylekarz`,
+		changes.Enabled, changes.ZnanyLekarz, time.Now().UTC(), userID).Scan(&saved.Enabled, &saved.ZnanyLekarz)
+	return saved, err
 }
 
 func (db *DB) CreateInvite(ctx context.Context, code string, createdBy int64, maxUses int, expiresAt *time.Time) error {
@@ -852,6 +868,9 @@ func (db *DB) PurgeHistory(ctx context.Context, before time.Time) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM notification_history WHERE `+db.dateTimeSQL("sent_at")+` < `+cutoff, before.UTC()); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM doctor_profiles WHERE `+db.dateTimeSQL("expires_at")+` < `+cutoff, time.Now().UTC()); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM invite_codes WHERE `+db.dateTimeSQL("expires_at")+` < `+cutoff, before.UTC()); err != nil {
 		return err
 	}
@@ -1297,7 +1316,7 @@ type scanner interface {
 func scanUser(row scanner) (domain.User, error) {
 	var u domain.User
 	var preferredCityID sql.NullInt64
-	err := row.Scan(&u.ID, &u.TelegramUserID, &u.TelegramChatID, &u.Username, &u.DisplayName, &u.Locale, &preferredCityID, &u.PreferredCityName, &u.Status, &u.Role, &u.CreatedAt, &u.UpdatedAt, &u.LastSeenAt, &u.CredentialRevision, &u.CredentialSaveRevision)
+	err := row.Scan(&u.ID, &u.TelegramUserID, &u.TelegramChatID, &u.Username, &u.DisplayName, &u.Locale, &preferredCityID, &u.PreferredCityName, &u.Status, &u.Role, &u.CreatedAt, &u.UpdatedAt, &u.LastSeenAt, &u.CredentialRevision, &u.CredentialSaveRevision, &u.Ratings.Enabled, &u.Ratings.ZnanyLekarz)
 	if preferredCityID.Valid {
 		id := int(preferredCityID.Int64)
 		u.PreferredCityID = &id

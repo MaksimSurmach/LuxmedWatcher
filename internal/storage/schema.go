@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS users (
 	locale TEXT NOT NULL,
 	credential_revision BIGINT NOT NULL DEFAULT 0,
 	credential_save_revision BIGINT NOT NULL DEFAULT 0,
+	ratings_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+	ratings_znanylekarz BOOLEAN NOT NULL DEFAULT TRUE,
 	preferred_city_id INTEGER,
 	preferred_city_name TEXT NOT NULL DEFAULT '',
 	status TEXT NOT NULL,
@@ -17,6 +19,14 @@ CREATE TABLE IF NOT EXISTS users (
 	created_at %[6]s NOT NULL,
 	updated_at %[6]s NOT NULL,
 	last_seen_at %[6]s NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS doctor_profiles (
+	source TEXT NOT NULL,
+	slug TEXT NOT NULL,
+	profile TEXT NOT NULL,
+	expires_at %[6]s NOT NULL,
+	PRIMARY KEY (source, slug)
 );
 
 CREATE TABLE IF NOT EXISTS invite_codes (
