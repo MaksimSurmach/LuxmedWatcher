@@ -72,6 +72,8 @@ return engine.Run()
   Call Cities before saving a preferred city or favorite. CreateWatch starts
   disarmed. Read Watches again after every mutation. Pass ConfigVersion to
   UpdateFilters, SetStatus and SetAutoBook. A stale write requires a fresh view.
+  Use `errors.Is` with `watches.ErrRateLimited`, `watches.ErrInactive` and
+  `portal.ErrNoAccount` to distinguish failed checks.
   The dashboard returns 428 for missing versions and 412 for stale ones.
   Its short manual check reports availability. Scheduled checks handle automatic
   booking for armed searches. Control/MCP cannot arm or resume automatic booking.

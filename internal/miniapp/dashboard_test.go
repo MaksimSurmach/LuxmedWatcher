@@ -23,6 +23,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 )
@@ -79,9 +80,10 @@ func TestDashboardUsesTelegramIdentityAndExistingUserData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	browsers := map[int64]*luxmed.Browser{owner.TelegramUserID: browser, other.TelegramUserID: browser}
+	workers := map[int64]*luxmed.Browser{owner.TelegramUserID: browser, other.TelegramUserID: browser}
 	runner := scheduler.NewRunner(db, nil, nil, 2*time.Minute, time.Hour, false)
-	runner.UseBrowsers(portal.Profiles(browsers))
+	runner.UseBrowsers(portal.Profiles(workers))
+	browsers := viewer.Launchers(workers)
 	d := &dashboard{db: db, personal: db, key: pub, sessions: newSessions(),
 		browsers: browsers, runner: runner, checkAccount: runner.CheckBrowserSession,
 		cfg: DashboardConfig{Origin: origin, BotID: 12, MinimumInterval: 2 * time.Minute}}
@@ -624,7 +626,7 @@ func testDashboardHistoryPageOrder(t *testing.T, change string) {
 
 	const origin = "https://app.example"
 	d := &dashboard{db: db, personal: db, sessions: newSessions(), cfg: DashboardConfig{Origin: origin},
-		browsers: map[int64]*luxmed.Browser{user.TelegramUserID: {}}}
+		browsers: viewer.Profiles{user.TelegramUserID: &luxmed.Browser{}}}
 	handler := d.handler()
 	token := d.sessions.issue(user.TelegramUserID, now)
 	type page struct {
@@ -738,9 +740,10 @@ func TestDashboardProcedurePicksUseOwnSearchesAndBrowser(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 	const origin = "https://app.example"
 	d := &dashboard{db: db, personal: db, sessions: newSessions(), cfg: DashboardConfig{Origin: origin},
-		browsers: make(map[int64]*luxmed.Browser)}
+		browsers: make(viewer.Profiles)}
 	d.runner = scheduler.NewRunner(db, nil, nil, 0, 0, false)
 
+	profiles := make(map[int64]*luxmed.Browser)
 	addUser := func(id int64, serve http.HandlerFunc) domain.User {
 		t.Helper()
 		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: id, Status: domain.UserStatusActive, Locale: "pl"})
@@ -749,8 +752,9 @@ func TestDashboardProcedurePicksUseOwnSearchesAndBrowser(t *testing.T) {
 		}
 		worker := httptest.NewServer(serve)
 		t.Cleanup(worker.Close)
-		d.browsers[id], err = luxmed.NewBrowser(worker.URL, origin)
-		d.runner.(*scheduler.Runner).UseBrowsers(portal.Profiles(d.browsers))
+		profiles[id], err = luxmed.NewBrowser(worker.URL, origin)
+		d.browsers = viewer.Launchers(profiles)
+		d.runner.(*scheduler.Runner).UseBrowsers(portal.Profiles(profiles))
 		if err != nil {
 			t.Fatal(err)
 		}

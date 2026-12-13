@@ -129,6 +129,7 @@ func (a *App) Run(ctx context.Context) error {
 			browsers[id] = browser
 		}
 	}
+	launches := viewer.Launchers(browsers)
 	var miniApp *viewer.Client
 	if a.cfg.MiniAppURL != "" {
 		miniApp, err = viewer.New(a.cfg.MiniAppAgentURL, a.cfg.MiniAppURL, a.cfg.MiniAppTicketKey)
@@ -167,7 +168,7 @@ func (a *App) Run(ctx context.Context) error {
 			MinimumInterval:  a.cfg.MinimumInterval,
 			DefaultInterval:  a.cfg.DefaultInterval,
 			PollTimeout:      a.cfg.PollTimeout,
-			Browsers:         browsers,
+			Browsers:         launches,
 			MiniApp:          miniApp,
 			MiniAppLink:      a.cfg.MiniAppLink,
 			MenuClient:       telegramHTTP{ctx: ctx, client: &http.Client{Timeout: 3 * time.Second}},
@@ -228,7 +229,7 @@ func (a *App) Run(ctx context.Context) error {
 			dashboardCfg.ResolveIdentity = a.resolveWeb(db)
 		}
 		status.Set("dashboard", "ready")
-		dashboard = duringOwnership(host, miniapp.Dashboard(dashboardCfg, db, browsers, miniApp, runner))
+		dashboard = duringOwnership(host, miniapp.Dashboard(dashboardCfg, db, launches, miniApp, runner))
 	}
 	var workers sync.WaitGroup
 	if a.cfg.ControlKey != "" {
@@ -249,7 +250,7 @@ func (a *App) Run(ctx context.Context) error {
 			return fmt.Errorf("listen for private control API: %w", err)
 		}
 		server := &http.Server{
-			Handler:           duringOwnership(host, miniapp.Control(dashboardCfg, db, browsers, a.cfg.ControlTelegramID, a.cfg.ControlKey, runner)),
+			Handler:           duringOwnership(host, miniapp.Control(dashboardCfg, db, launches, a.cfg.ControlTelegramID, a.cfg.ControlKey, runner)),
 			ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout:       10 * time.Second,
 			WriteTimeout:      30 * time.Second,

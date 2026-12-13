@@ -13,7 +13,7 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed/links"
 )
 
 var registeredCommands = []struct{ name, descriptionKey string }{
@@ -156,7 +156,7 @@ func (b *Bot) showStart(ctx context.Context, user domain.User, invited bool) {
 }
 
 func (b *Bot) showBooking(user domain.User) {
-	button := tgbotapi.NewInlineKeyboardButtonURL(b.catalog.T(user.Locale, "button.book_portal"), luxmed.ReservationPageURL)
+	button := tgbotapi.NewInlineKeyboardButtonURL(b.catalog.T(user.Locale, "button.book_portal"), links.ReservationPageURL)
 	b.sendOnboarding(
 		user,
 		b.catalog.T(user.Locale, "button.book_portal"),

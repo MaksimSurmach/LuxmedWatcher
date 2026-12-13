@@ -132,7 +132,7 @@ func TestMultiSlotNotificationShowsCouponsAndHistoryListsAddresses(t *testing.T)
 		fmt.Fprint(w, `{"ok":true,"result":{"message_id":7}}`)
 	})
 	user := createUser(t, b, 101, domain.UserStatusActive)
-	b.cfg.Browsers = map[int64]*luxmed.Browser{101: {}}
+	b.cfg.Browsers = viewer.Profiles{101: &luxmed.Browser{}}
 	var err error
 	if b.cfg.MiniApp, err = viewer.New("http://localhost", "https://app.example", ""); err != nil {
 		t.Fatal(err)

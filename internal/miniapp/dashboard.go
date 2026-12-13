@@ -14,12 +14,11 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/core"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
-	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
 	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 	"github.com/maksimsurmach/luxmed-watcher/watcher"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
@@ -31,7 +30,7 @@ type Commands interface {
 	ManualCheck(context.Context, domain.Watch) (int, error)
 	BookSlot(context.Context, domain.User, int64) (domain.Booking, bool, error)
 	CheckWatchAccount(context.Context, domain.User) error
-	CheckBrowserSession(context.Context, domain.User) (scheduler.BrowserSessionCheck, error)
+	CheckBrowserSession(context.Context, domain.User) (access.BrowserSessionCheck, error)
 	SaveCredentialsForAttempt(context.Context, domain.User, portal.Credentials, string) error
 	WithLuxMedClient(context.Context, domain.User, func(portal.Client) error) error
 }
@@ -65,17 +64,17 @@ type dashboard struct {
 	directories  map[int64][]providerDirectory
 	db           ControlStore
 	personal     dashboardActions
-	browsers     map[int64]*luxmed.Browser
+	browsers     viewer.Profiles
 	connect      func(context.Context, int64) (string, error)
 	runner       Commands
-	checkAccount func(context.Context, domain.User) (scheduler.BrowserSessionCheck, error)
-	saveLogin    func(context.Context, domain.User, luxmed.Credentials, string) error
+	checkAccount func(context.Context, domain.User) (access.BrowserSessionCheck, error)
+	saveLogin    func(context.Context, domain.User, portal.Credentials, string) error
 }
 
 func Dashboard(
 	cfg DashboardConfig,
 	db DashboardStore,
-	browsers map[int64]*luxmed.Browser,
+	browsers viewer.Profiles,
 	app *viewer.Client,
 	runner Commands,
 ) http.Handler {
@@ -315,7 +314,7 @@ func (d *dashboard) history(w http.ResponseWriter, r *http.Request, user domain.
 			reply(w, http.StatusServiceUnavailable, nil)
 			return
 		}
-		if err == nil && item.DateTime.In(luxmed.Location()).Format(time.DateOnly) == selected {
+		if err == nil && item.DateTime.In(model.Location()).Format(time.DateOnly) == selected {
 			visible = append(visible, item)
 		}
 	}
@@ -461,7 +460,7 @@ func (d *dashboard) setStatus(w http.ResponseWriter, r *http.Request, user domai
 
 func (d *dashboard) saveCredentials(w http.ResponseWriter, r *http.Request, user domain.User) {
 	var input struct {
-		luxmed.Credentials
+		portal.Credentials
 		CredentialRevision     *int64
 		CredentialSaveRevision *int64
 	}
@@ -505,12 +504,12 @@ func (d *dashboard) account(w http.ResponseWriter, r *http.Request, user domain.
 		} else if check.VerificationPending {
 			result.State = "verification_pending"
 		}
-	case errors.Is(err, luxmed.ErrUnavailable):
+	case errors.Is(err, portal.ErrUnavailable):
 		reply(w, http.StatusServiceUnavailable, nil)
 		return
-	case errors.Is(err, luxmed.ErrAuthentication):
+	case errors.Is(err, portal.ErrAuthentication):
 		result.State = "needs_login"
-	case errors.Is(err, luxmed.ErrBrowserBusy):
+	case errors.Is(err, portal.ErrBrowserBusy):
 		reply(w, http.StatusTooManyRequests, nil)
 		return
 	default:
@@ -662,12 +661,12 @@ func dashboardResult(w http.ResponseWriter, value any, err error) {
 		reply(w, http.StatusPreconditionFailed, nil)
 	case errors.Is(err, sql.ErrNoRows), errors.Is(err, watches.ErrNotFound):
 		reply(w, http.StatusNotFound, nil)
-	case errors.Is(err, luxmed.ErrUnavailable):
+	case errors.Is(err, portal.ErrUnavailable):
 		reply(w, http.StatusServiceUnavailable, nil)
 		return
-	case errors.Is(err, luxmed.ErrAuthentication):
+	case errors.Is(err, portal.ErrAuthentication):
 		reply(w, http.StatusConflict, map[string]string{"error": "needs_login"})
-	case errors.Is(err, luxmed.ErrBrowserBusy):
+	case errors.Is(err, portal.ErrBrowserBusy):
 		reply(w, http.StatusTooManyRequests, nil)
 	case err != nil:
 		reply(w, http.StatusServiceUnavailable, nil)
@@ -825,8 +824,8 @@ func (input watchInput) schedule(minimum time.Duration, now time.Time) (domain.W
 	}
 	watch.CheckIntervalSeconds = input.CheckMinutes * 60
 	if input.DateFrom != "" || input.DateTo != "" {
-		from, e1 := time.ParseInLocation(time.DateOnly, input.DateFrom, luxmed.Location())
-		to, e2 := time.ParseInLocation(time.DateOnly, input.DateTo, luxmed.Location())
+		from, e1 := time.ParseInLocation(time.DateOnly, input.DateFrom, model.Location())
+		to, e2 := time.ParseInLocation(time.DateOnly, input.DateTo, model.Location())
 		if e1 != nil || e2 != nil {
 			return watch, false
 		}

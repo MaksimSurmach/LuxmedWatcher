@@ -17,6 +17,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/adapters/sqlite"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 )
 
 func TestLinkedTelegramViewerUsesOwnerProfileUntilRevocation(t *testing.T) {
@@ -35,7 +36,7 @@ func TestLinkedTelegramViewerUsesOwnerProfileUntilRevocation(t *testing.T) {
 	d := &dashboard{
 		db: db, key: pub, sessions: newSessions(),
 		cfg:      DashboardConfig{Origin: origin, BotID: botID, ProfileKey: func(u domain.User) int64 { return u.ProfileKey }},
-		browsers: map[int64]*luxmed.Browser{80: {}, 81: {}},
+		browsers: viewer.Profiles{80: &luxmed.Browser{}, 81: &luxmed.Browser{}},
 	}
 	core := httptest.NewServer(d.handler())
 	defer core.Close()

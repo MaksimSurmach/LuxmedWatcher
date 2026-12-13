@@ -21,13 +21,15 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/core"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed/links"
 	"github.com/maksimsurmach/luxmed-watcher/internal/procedures"
 	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
-	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
 	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 	"github.com/maksimsurmach/luxmed-watcher/watcher"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
 )
 
 type Config struct {
@@ -42,7 +44,7 @@ type Config struct {
 	MinimumInterval  time.Duration
 	DefaultInterval  time.Duration
 	PollTimeout      int
-	Browsers         map[int64]*luxmed.Browser
+	Browsers         viewer.Profiles
 	MiniApp          *viewer.Client
 	MiniAppLink      string // t.me direct link to the Mini App; enables opening one slot from a widget.
 	MenuClient       tgbotapi.HTTPClient
@@ -290,7 +292,7 @@ func (b *Bot) NotifyAppointments(ctx context.Context, user domain.User, watch do
 }
 
 func portalURL(raw string) string {
-	const portal = luxmed.ReservationPageURL
+	const portal = links.ReservationPageURL
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Host != "portalpacjenta.luxmed.pl" || u.User != nil || (u.Path != "/PatientPortal/NewPortal/Page/Reservation" && u.Path != "/PatientPortal/NewPortal/Page/Reservation/Search") || u.RawQuery != "" || u.Fragment != "" {
 		return portal
@@ -510,7 +512,7 @@ func (b *Bot) handleText(ctx context.Context, user domain.User, text string) {
 			b.send(user, b.catalog.T(user.Locale, "flow.account.password"), cancelKeyboard(b.catalog, user.Locale))
 			return
 		}
-		b.submitLogin(ctx, user, luxmed.Credentials{Login: state.Login, Password: text})
+		b.submitLogin(ctx, user, portal.Credentials{Login: state.Login, Password: text})
 	case flowAccountCheck:
 		return
 	case flowWatchCity:
@@ -1769,19 +1771,19 @@ func (b *Bot) checkWatchNow(ctx context.Context, user domain.User, watch domain.
 		switch {
 		case err == nil:
 			key = "watch.checked"
-		case errors.Is(err, scheduler.ErrRateLimited):
+		case errors.Is(err, watches.ErrRateLimited):
 			key = "watch.check_rate_limited"
-		case errors.Is(err, scheduler.ErrInactive):
+		case errors.Is(err, watches.ErrInactive):
 			key = "watch.check_inactive"
-		case errors.Is(err, scheduler.ErrNoAccount):
+		case errors.Is(err, portal.ErrNoAccount):
 			key = "errors.no_account"
-		case errors.Is(err, luxmed.ErrAuthentication):
+		case errors.Is(err, portal.ErrAuthentication):
 			key = "errors.needs_login"
-		case errors.Is(err, luxmed.ErrPartialResults):
+		case errors.Is(err, portal.ErrPartialResults):
 			key = "watch.check_partial"
-		case errors.Is(err, luxmed.ErrBrowserBusy):
+		case errors.Is(err, portal.ErrBrowserBusy):
 			key = "watch.browser_busy"
-		case errors.Is(err, luxmed.ErrUnavailable):
+		case errors.Is(err, portal.ErrUnavailable):
 			key = "errors.luxmed_unavailable"
 		}
 	}
@@ -1846,7 +1848,7 @@ func (b *Bot) renderWatch(ctx context.Context, user domain.User, watch domain.Wa
 		Unit:   b.catalog.T(user.Locale, "watch.days_unit"),
 	}
 	if watch.DateFrom != nil {
-		from := watch.DateFrom.In(luxmed.Location())
+		from := watch.DateFrom.In(model.Location())
 		pass.Figure, pass.Unit = strconv.Itoa(from.Day()), strings.Split(b.catalog.T(user.Locale, "slot.months"), ",")[from.Month()-1]
 	}
 	if watch.LastError != "" {

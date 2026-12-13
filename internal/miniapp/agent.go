@@ -20,8 +20,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 )
 
 type Config struct {
@@ -29,7 +29,7 @@ type Config struct {
 	TicketKey, WorkerKey               string
 	BotID                              int64
 	// Workers are keyed by browser profile (the Telegram ID for Telegram-only installs).
-	Workers map[int64]luxmed.BrowserRoute
+	Workers map[int64]viewer.Route
 	// WebAuth forwards the web session cookie to the dashboard and accepts
 	// viewer exchanges without Telegram init data. BotID becomes optional.
 	WebAuth bool

@@ -13,6 +13,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 )
 
 func TestRatingsForSelectedDoctorAndAvailableSlots(t *testing.T) {
@@ -41,7 +42,7 @@ func TestRatingsForSelectedDoctorAndAvailableSlots(t *testing.T) {
 	if err := db.SaveDoctorProfile(ctx, "ZnanyLekarz", "anna-zuk", `{"Name":"anna żuk","City":"łódź","Specialty":"kardiolog","Score":4.8,"Reviews":57}`, time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	d := &dashboard{db: db, personal: db, cfg: DashboardConfig{Ratings: ratings.New(ctx, db)}, browsers: map[int64]*luxmed.Browser{10: {}}, sessions: newSessions()}
+	d := &dashboard{db: db, personal: db, cfg: DashboardConfig{Ratings: ratings.New(ctx, db)}, browsers: viewer.Profiles{10: &luxmed.Browser{}}, sessions: newSessions()}
 	handler := d.handler()
 	request := func(action, body string, status int) string {
 		t.Helper()

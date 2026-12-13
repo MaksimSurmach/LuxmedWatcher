@@ -16,6 +16,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/adapters/sqlite"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 	"github.com/maksimsurmach/luxmed-watcher/internal/webauth"
 )
 
@@ -54,7 +55,7 @@ func TestDashboardWebSessionUsesResolvedIdentityAndProfile(t *testing.T) {
 	const profile = 777
 	ticket := strings.Repeat("ab", 32)
 	var connected []int64
-	d := &dashboard{db: db, personal: db, sessions: newSessions(), browsers: map[int64]*luxmed.Browser{profile: {}},
+	d := &dashboard{db: db, personal: db, sessions: newSessions(), browsers: viewer.Profiles{profile: &luxmed.Browser{}},
 		cfg: DashboardConfig{
 			Origin: origin, MinimumInterval: 2 * time.Minute, WebAuth: fakeWeb{},
 			ResolveIdentity: func(_ context.Context, issuer, subject string) (domain.User, error) {

@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
-	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
 )
 
@@ -27,19 +27,19 @@ func (d *dashboard) check(w http.ResponseWriter, r *http.Request, user domain.Us
 	case input.ConfigVersion <= 0:
 		dashboardResult(w, nil, watches.ErrVersionRequired)
 		return
-	case input.ConfigVersion != watch.ConfigVersion || watch.Status != domain.WatchStatusActive || !luxmed.SearchWindowOpen(watch, time.Now()):
+	case input.ConfigVersion != watch.ConfigVersion || watch.Status != domain.WatchStatusActive || !model.SearchWindowOpen(watch, time.Now()):
 		dashboardResult(w, nil, watches.ErrStale)
 		return
 	}
 	count, err := d.runner.ManualCheck(r.Context(), watch)
 	switch {
-	case errors.Is(err, scheduler.ErrRateLimited):
+	case errors.Is(err, watches.ErrRateLimited):
 		reply(w, http.StatusTooManyRequests, map[string]string{"error": "cooldown"})
-	case errors.Is(err, scheduler.ErrInactive):
+	case errors.Is(err, watches.ErrInactive):
 		dashboardResult(w, nil, watches.ErrStale)
-	case errors.Is(err, scheduler.ErrNoAccount):
-		dashboardResult(w, nil, luxmed.ErrAuthentication)
-	case errors.Is(err, luxmed.ErrPartialResults) && !errors.Is(err, luxmed.ErrAuthentication) && !errors.Is(err, watches.ErrStale), err == nil:
+	case errors.Is(err, portal.ErrNoAccount):
+		dashboardResult(w, nil, portal.ErrAuthentication)
+	case errors.Is(err, portal.ErrPartialResults) && !errors.Is(err, portal.ErrAuthentication) && !errors.Is(err, watches.ErrStale), err == nil:
 		reply(w, http.StatusOK, struct {
 			Count   int
 			Partial bool

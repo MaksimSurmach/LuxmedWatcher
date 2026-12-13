@@ -13,11 +13,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed/links"
 )
 
 const (
-	portalURL          = "https://portalpacjenta.luxmed.pl"
-	ReservationPageURL = portalURL + "/PatientPortal/NewPortal/Page/Reservation"
+	portalURL          = links.Origin
+	ReservationPageURL = links.ReservationPageURL
 	LoginURL           = "/PatientPortal/Account/LogIn"
 	XsrfTokenURL       = "/PatientPortal/NewPortal/security/getforgerytoken"
 	maxResponseSize    = 8 << 20

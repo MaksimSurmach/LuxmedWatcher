@@ -10,7 +10,7 @@ import (
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
 )
 
@@ -139,7 +139,7 @@ func parseWatchDates(input string, now time.Time) (time.Time, time.Time, bool) {
 	if len(fields) != 2 {
 		return time.Time{}, time.Time{}, false
 	}
-	location := luxmed.Location()
+	location := model.Location()
 	start, startErr := time.ParseInLocation(time.DateOnly, fields[0], location)
 	end, endErr := time.ParseInLocation(time.DateOnly, fields[1], location)
 	now = now.In(location)

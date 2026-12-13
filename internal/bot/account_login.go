@@ -9,8 +9,8 @@ import (
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 )
 
 func loginExitCommand(command string) bool {
@@ -296,7 +296,7 @@ type loginVerification struct {
 	retry      *flow
 }
 
-func (b *Bot) submitLogin(parent context.Context, user domain.User, creds luxmed.Credentials) {
+func (b *Bot) submitLogin(parent context.Context, user domain.User, creds portal.Credentials) {
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	attempt, err := b.db.StartCredentialAttempt(ctx, user, "")
 	if err != nil {
@@ -333,11 +333,11 @@ func (b *Bot) submitLogin(parent context.Context, user domain.User, creds luxmed
 		if err != nil {
 			key := "errors.generic"
 			switch {
-			case errors.Is(err, luxmed.ErrUnavailable), errors.Is(err, context.DeadlineExceeded):
+			case errors.Is(err, portal.ErrUnavailable), errors.Is(err, context.DeadlineExceeded):
 				key = "errors.luxmed_unavailable"
-			case errors.Is(err, luxmed.ErrAuthentication):
+			case errors.Is(err, portal.ErrAuthentication):
 				key = "errors.auth_failed"
-			case errors.Is(err, luxmed.ErrBrowserBusy):
+			case errors.Is(err, portal.ErrBrowserBusy):
 				key = "watch.browser_busy"
 			}
 			retry = b.deliverLoginNotice(&loginNotice{

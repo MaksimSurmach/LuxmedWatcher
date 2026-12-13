@@ -15,6 +15,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 )
 
@@ -88,9 +89,10 @@ func testControlScope(t *testing.T, bySubject bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	browsers := map[int64]*luxmed.Browser{10: browser, 20: {}, 30: {}}
+	workers := map[int64]*luxmed.Browser{10: browser, 20: &luxmed.Browser{}, 30: &luxmed.Browser{}}
 	runner := scheduler.NewRunner(db, nil, nil, 0, 0, false)
-	runner.UseBrowsers(portal.Profiles(browsers))
+	runner.UseBrowsers(portal.Profiles(workers))
+	browsers := viewer.Launchers(workers)
 	// Restrict the fixture to the same capabilities as a control-only adapter.
 	controlDB := struct{ ControlStore }{db}
 	handler := Control(cfg, controlDB, browsers, owner.TelegramUserID, key, runner)

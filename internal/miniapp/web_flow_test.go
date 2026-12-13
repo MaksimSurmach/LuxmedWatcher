@@ -3,12 +3,19 @@ package miniapp
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -20,6 +27,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/engine"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 	"github.com/maksimsurmach/luxmed-watcher/internal/webauth"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
@@ -57,7 +65,7 @@ func (p *webFlowPortal) BookAppointment(ctx context.Context, slot model.Appointm
 }
 
 // Exercise both clients against the same dashboard, gateway, engine, and
-// SQLite database. Only the identity signatures and provider are fixtures.
+// SQLite database. The identity and medical providers both run locally.
 func TestWebOwnerBooksThenLinksAndRevokesTelegram(t *testing.T) {
 	ctx := t.Context()
 	must := func(err error) {
@@ -72,7 +80,8 @@ func TestWebOwnerBooksThenLinksAndRevokesTelegram(t *testing.T) {
 	const origin = "https://app.example"
 	const profile = 901
 	const botID = 21
-	owner, err := db.ProvisionIdentity(ctx, webIssuer, "owner", profile, "en")
+	issuer, auth, loginThroughGateway := webFlowIdentity(t, origin)
+	owner, err := db.ProvisionIdentity(ctx, issuer, "owner", profile, "en")
 	must(err)
 	if owner.TelegramUserID != 0 {
 		t.Fatal("web owner already has Telegram")
@@ -93,8 +102,8 @@ func TestWebOwnerBooksThenLinksAndRevokesTelegram(t *testing.T) {
 	d := &dashboard{
 		db: db, personal: db, key: pub, sessions: newSessions(), runner: host.Runner,
 		saveLogin: host.Runner.SaveCredentialsForAttempt, checkAccount: host.Runner.CheckBrowserSession,
-		browsers: map[int64]*luxmed.Browser{profile: {}},
-		cfg: DashboardConfig{Origin: origin, BotID: botID, WebAuth: fakeWeb{}, MinimumInterval: time.Minute, DefaultInterval: 5 * time.Minute,
+		browsers: viewer.Profiles{profile: &luxmed.Browser{}},
+		cfg: DashboardConfig{Origin: origin, BotID: botID, WebAuth: auth, MinimumInterval: time.Minute, DefaultInterval: 5 * time.Minute,
 			Engine: e, IsPrimary: db.IsPrimaryIdentity, ResolveIdentity: db.ResolveIdentity,
 			ProfileKey: func(u model.User) int64 { return u.ProfileKey }},
 	}
@@ -105,6 +114,7 @@ func TestWebOwnerBooksThenLinksAndRevokesTelegram(t *testing.T) {
 	must(err)
 	gateway := httptest.NewServer(app.public(fstest.MapFS{}, fstest.MapFS{}))
 	defer gateway.Close()
+	sessionCookie := loginThroughGateway(gateway.URL)
 	var login struct {
 		Binding  string
 		Telegram bool
@@ -123,7 +133,7 @@ func TestWebOwnerBooksThenLinksAndRevokesTelegram(t *testing.T) {
 		req.Header.Set("Origin", origin)
 		req.Header.Set("Sec-Fetch-Site", "same-origin")
 		if web {
-			req.AddCookie(&http.Cookie{Name: webauth.SessionCookie, Value: "owner"})
+			req.AddCookie(sessionCookie)
 			if login.Binding != "" {
 				req.Header.Set(webBindingHeader, login.Binding)
 			}
@@ -262,5 +272,93 @@ func TestWebOwnerBooksThenLinksAndRevokesTelegram(t *testing.T) {
 	assertAccount(true)
 	if provider.bookings.Load() != 1 {
 		t.Fatal("wrong number of provider writes")
+	}
+}
+
+// webFlowIdentity runs discovery, JWKS and a PKCE token exchange on loopback.
+// The browser follows the login and callback through the real gateway.
+func webFlowIdentity(t *testing.T, origin string) (string, *webauth.Service, func(string) *http.Cookie) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b64 := base64.RawURLEncoding.EncodeToString
+	challenge := make(chan url.Values, 1)
+	mux := http.NewServeMux()
+	idp := httptest.NewTLSServer(mux)
+	t.Cleanup(idp.Close)
+	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"issuer":%q,"authorization_endpoint":%q,"token_endpoint":%q,"jwks_uri":%q,"code_challenge_methods_supported":["S256"]}`,
+			idp.URL, idp.URL+"/authorize", idp.URL+"/token", idp.URL+"/jwks")
+	})
+	mux.HandleFunc("GET /jwks", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"keys":[{"kid":"k","kty":"RSA","alg":"RS256","use":"sig","n":%q,"e":%q}]}`, b64(key.N.Bytes()), b64(big.NewInt(int64(key.E)).Bytes()))
+	})
+	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
+		var params url.Values
+		select {
+		case params = <-challenge:
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		hash := sha256.Sum256([]byte(r.PostFormValue("code_verifier")))
+		if r.PostFormValue("code") != "fixture" || r.PostFormValue("client_id") != "test" || params.Get("code_challenge") != b64(hash[:]) || params.Get("nonce") == "" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		now := time.Now()
+		claims, _ := json.Marshal(map[string]any{"iss": idp.URL, "sub": "owner", "aud": "test", "iat": now.Unix(), "exp": now.Add(time.Minute).Unix(), "nonce": params.Get("nonce")})
+		body := b64([]byte(`{"alg":"RS256","kid":"k"}`)) + "." + b64(claims)
+		sum := sha256.Sum256([]byte(body))
+		sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(500)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]string{"id_token": body + "." + b64(sig), "token_type": "Bearer", "access_token": "fixture"})
+	})
+	auth, err := webauth.New(webauth.Config{Issuer: idp.URL, ClientID: "test", Origin: origin, SessionKey: []byte(rand.Text() + rand.Text()), HTTPClient: idp.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return idp.URL, auth, func(gateway string) *http.Cookie {
+		t.Helper()
+		client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		redirect := func(path string, status int, cookies []*http.Cookie) *http.Response {
+			t.Helper()
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, gateway+dashboardPrefix+"web/"+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, cookie := range cookies {
+				req.AddCookie(cookie)
+			}
+			res, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != status {
+				t.Fatalf("OIDC redirect status %d, want %d", res.StatusCode, status)
+			}
+			return res
+		}
+		start := redirect("login", http.StatusFound, nil)
+		loc, err := start.Location()
+		if err != nil {
+			t.Fatal(err)
+		}
+		challenge <- loc.Query()
+		done := redirect("callback?code=fixture&state="+url.QueryEscape(loc.Query().Get("state")), http.StatusSeeOther, start.Cookies())
+		for _, c := range done.Cookies() {
+			if c.Name == webauth.SessionCookie && c.Value != "" {
+				return c
+			}
+		}
+		t.Fatal("no session after OIDC callback")
+		return nil
 	}
 }

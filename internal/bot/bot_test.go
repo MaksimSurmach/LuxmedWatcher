@@ -26,7 +26,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
-	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
+	views "github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 )
 
@@ -685,7 +685,7 @@ func TestBrowserBotAdmitsOnlyInvitedUsersWithAnAssignedWorker(t *testing.T) {
 	b := testBot(t)
 	const ownerID, assignedID, unassignedID = 101, 202, 303
 	b.cfg.AdminTelegramIDs = map[int64]bool{ownerID: true}
-	b.cfg.Browsers = map[int64]*luxmed.Browser{ownerID: {}, assignedID: {}}
+	b.cfg.Browsers = views.Profiles{ownerID: &luxmed.Browser{}, assignedID: &luxmed.Browser{}}
 	owner := createUser(t, b, ownerID, domain.UserStatusActive)
 	if err := b.db.CreateInvite(ctx, "invite-example", owner.ID, 1, nil); err != nil {
 		t.Fatal(err)
@@ -750,7 +750,7 @@ func TestStandaloneConnectLinkUsesSavedLanguage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			b.cfg.Browsers = map[int64]*luxmed.Browser{user.TelegramUserID: browser}
+			b.cfg.Browsers = views.Profiles{user.TelegramUserID: browser}
 			action := credentialAction("chrome", user.CredentialRevisions())
 			b.handleAction(t.Context(), user.TelegramUserID, action, b.selectChrome(t.Context(), user.TelegramUserID, action))
 			select {
@@ -792,7 +792,7 @@ func TestTelegramChromeOpeningKeepsMigratedCredentialsUntilExplicitRemoval(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.cfg.Browsers = map[int64]*luxmed.Browser{user.TelegramUserID: browser}
+	b.cfg.Browsers = views.Profiles{user.TelegramUserID: browser}
 	sealed, err := testCryptor(t).SealCredentials(user.ID, luxmed.Credentials{Login: "legacy", Password: "fixture"})
 	if err != nil {
 		t.Fatal(err)
@@ -872,9 +872,10 @@ func TestTelegramBrowserAccountCheckLeavesSearchVerificationPending(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.cfg.Browsers = map[int64]*luxmed.Browser{user.TelegramUserID: browser}
+	workers := map[int64]*luxmed.Browser{user.TelegramUserID: browser}
+	b.cfg.Browsers = views.Launchers(workers)
 	runner := scheduler.NewRunner(b.testDB(), testCryptor(t), nil, time.Minute, time.Hour, false)
-	runner.UseBrowsers(portal.Profiles(b.cfg.Browsers))
+	runner.UseBrowsers(portal.Profiles(workers))
 	b.SetRunner(runner)
 
 	if err := b.checkWatchAccount(ctx, user); err != nil {
@@ -924,7 +925,7 @@ func TestTelegramChromeCancelsInFlightPasswordVerification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.cfg.Browsers = map[int64]*luxmed.Browser{user.TelegramUserID: browser}
+	b.cfg.Browsers = views.Profiles{user.TelegramUserID: browser}
 	defer func() {
 		releaseLogin()
 		b.workers.Wait()
@@ -1058,7 +1059,7 @@ func TestTelegramChromeRollsBackMiniAppSaveDuringAcknowledgment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.cfg.Browsers = map[int64]*luxmed.Browser{user.TelegramUserID: browser}
+	b.cfg.Browsers = views.Profiles{user.TelegramUserID: browser}
 	attempt, err := b.db.StartCredentialAttempt(ctx, user, "mini-app-fixture")
 	if err != nil {
 		t.Fatal(err)
@@ -1134,7 +1135,7 @@ func TestTelegramRoutesCommandsDuringPasswordVerification(t *testing.T) {
 		fmt.Fprint(w, `{"ok":true,"result":{"message_id":99}}`)
 	})
 	user := createUser(t, b, 42, domain.UserStatusActive)
-	b.cfg.Browsers = map[int64]*luxmed.Browser{user.TelegramUserID: {}}
+	b.cfg.Browsers = views.Profiles{user.TelegramUserID: &luxmed.Browser{}}
 	started, release := make(chan struct{}), make(chan struct{})
 	releaseLogin := sync.OnceFunc(func() { close(release) })
 	defer func() {
@@ -1195,7 +1196,7 @@ func TestChromeWidgetUsesBothRevisionsAndAppliesChoiceWhenAcknowledgmentFails(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.cfg.Browsers = map[int64]*luxmed.Browser{user.TelegramUserID: browser}
+	b.cfg.Browsers = views.Profiles{user.TelegramUserID: browser}
 	if err := b.testDB().ConfirmBrowserLogin(ctx, user); err != nil {
 		t.Fatal(err)
 	}
@@ -1259,7 +1260,7 @@ func TestTelegramChromeLinkFailureShowsCurrentChoice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.cfg.Browsers = map[int64]*luxmed.Browser{user.TelegramUserID: browser}
+	b.cfg.Browsers = views.Profiles{user.TelegramUserID: browser}
 
 	click := func(action string) {
 		b.handleAction(ctx, user.TelegramUserID, action, b.selectChrome(t.Context(), user.TelegramUserID, action))
@@ -1284,9 +1285,10 @@ func TestResumeWatchUsesSavedLoginWithChromeConfigured(t *testing.T) {
 	ctx := t.Context()
 	b := testBot(t)
 	user := createUser(t, b, 42, domain.UserStatusActive)
-	b.cfg.Browsers = map[int64]*luxmed.Browser{user.TelegramUserID: {}}
+	workers := map[int64]*luxmed.Browser{user.TelegramUserID: {}}
+	b.cfg.Browsers = views.Launchers(workers)
 	runner := scheduler.NewRunner(b.testDB(), testCryptor(t), nil, time.Minute, time.Hour, false)
-	runner.UseBrowsers(portal.Profiles(b.cfg.Browsers))
+	runner.UseBrowsers(portal.Profiles(workers))
 	b.SetRunner(runner)
 	if err := b.testDB().UpsertLuxMedAccount(ctx, domain.LuxMedAccount{
 		UserID: user.ID, UseSavedLogin: true, EncryptedPassword: "unreadable portal fixture",
@@ -1525,13 +1527,14 @@ func TestChromeReconnectPreservesPendingWatchConfirmation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.cfg.Browsers = map[int64]*luxmed.Browser{user.TelegramUserID: browser}
-	b.cfg.MiniApp, err = viewer.New(worker.URL, "https://app.example", "")
+	workers := map[int64]*luxmed.Browser{user.TelegramUserID: browser}
+	b.cfg.Browsers = views.Launchers(workers)
+	b.cfg.MiniApp, err = views.New(worker.URL, "https://app.example", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	runner := scheduler.NewRunner(b.testDB(), testCryptor(t), nil, time.Minute, time.Hour, false)
-	runner.UseBrowsers(portal.Profiles(b.cfg.Browsers))
+	runner.UseBrowsers(portal.Profiles(workers))
 	b.SetRunner(runner)
 	watch := domain.Watch{UserID: user.ID, CityID: 5, ServiceID: 6, NextDays: 7, CheckIntervalSeconds: 600}
 	b.setFlow(user.TelegramUserID, &flow{Kind: flowWatchConfirm, Watch: watch, Confirmation: "draft"})
@@ -1576,9 +1579,10 @@ func TestNewWatchUsesSavedLoginAndLocalCities(t *testing.T) {
 			ctx := t.Context()
 			b := testBot(t)
 			user := createUser(t, b, 42, domain.UserStatusActive)
-			b.cfg.Browsers = map[int64]*luxmed.Browser{user.TelegramUserID: {}}
+			workers := map[int64]*luxmed.Browser{user.TelegramUserID: {}}
+			b.cfg.Browsers = views.Launchers(workers)
 			runner := scheduler.NewRunner(b.testDB(), testCryptor(t), nil, time.Minute, time.Hour, false)
-			runner.UseBrowsers(portal.Profiles(b.cfg.Browsers))
+			runner.UseBrowsers(portal.Profiles(workers))
 			b.SetRunner(runner)
 			if err := b.testDB().UpsertLuxMedAccount(ctx, domain.LuxMedAccount{
 				UserID: user.ID, UseSavedLogin: true, EncryptedPassword: "offline fixture",
@@ -1659,7 +1663,7 @@ func TestConnectMenuDoesNotCancelMiniAppCredentialAttempt(t *testing.T) {
 	ctx := t.Context()
 	b := testBot(t)
 	user := createUser(t, b, 42, domain.UserStatusActive)
-	b.cfg.Browsers = map[int64]*luxmed.Browser{user.TelegramUserID: {}}
+	b.cfg.Browsers = views.Profiles{user.TelegramUserID: &luxmed.Browser{}}
 	attempt, err := b.db.StartCredentialAttempt(ctx, user, "mini-app")
 	if err != nil {
 		t.Fatal(err)
@@ -1764,7 +1768,7 @@ func TestTelegramPasswordReconnectPreservesPendingWatchConfirmation(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.cfg.Browsers = map[int64]*luxmed.Browser{user.TelegramUserID: browser}
+	b.cfg.Browsers = views.Profiles{user.TelegramUserID: browser}
 	b.runner.(*scheduler.Runner).UsePortal(func(bool) luxmed.Client { return authClient{} })
 	watch := domain.Watch{UserID: user.ID, CityID: 5, ServiceID: 6, NextDays: 7, CheckIntervalSeconds: 600}
 	b.setFlow(user.TelegramUserID, &flow{Kind: flowWatchConfirm, Watch: watch, Confirmation: "draft"})
@@ -1954,7 +1958,7 @@ func TestDelayedLoginRetryCannotReopenAfterLeaving(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			b.cfg.Browsers = map[int64]*luxmed.Browser{user.TelegramUserID: browser}
+			b.cfg.Browsers = views.Profiles{user.TelegramUserID: browser}
 			if err := b.testDB().UpsertCities(ctx, []domain.City{{ID: 7, Name: "Fixture"}}); err != nil {
 				t.Fatal(err)
 			}
@@ -2017,7 +2021,7 @@ func TestChromeSelectionDoesNotCancelAnotherOwnersLogin(t *testing.T) {
 	if owner.TelegramUserID != other.ID {
 		t.Fatal("fixture requires overlapping ID namespaces")
 	}
-	b.cfg.Browsers = map[int64]*luxmed.Browser{owner.ProfileKey: {}}
+	b.cfg.Browsers = views.Profiles{owner.ProfileKey: &luxmed.Browser{}}
 	first, err := b.db.StartCredentialAttempt(ctx, owner, "one")
 	if err != nil {
 		t.Fatal(err)

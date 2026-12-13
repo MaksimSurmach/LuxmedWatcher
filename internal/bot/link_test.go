@@ -10,6 +10,7 @@ import (
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 	"github.com/maksimsurmach/luxmed-watcher/watcher"
 )
 
@@ -45,7 +46,7 @@ func TestPrivateChatLinkBeforeOnboarding(t *testing.T) {
 	must(err)
 	defer e.Close()
 	b.cfg.Engine = e
-	b.cfg.Browsers = map[int64]*luxmed.Browser{901: {}}
+	b.cfg.Browsers = viewer.Profiles{901: &luxmed.Browser{}}
 	web, err := e.Session(ctx, "site", "a")
 	must(err)
 	send := func(id int64, chat, command string) {

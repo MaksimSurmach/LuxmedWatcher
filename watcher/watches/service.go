@@ -11,6 +11,8 @@ import (
 )
 
 var (
+	ErrRateLimited     = errors.New("watch check is cooling down")
+	ErrInactive        = errors.New("watch or user is inactive")
 	ErrInvalid         = errors.New("invalid search configuration")
 	ErrNotFound        = errors.New("search not found")
 	ErrForbidden       = errors.New("operation not permitted")

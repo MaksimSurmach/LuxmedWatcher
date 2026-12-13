@@ -15,8 +15,8 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 )
 
 type telegramUpdate struct {
@@ -149,7 +149,7 @@ func (b *Bot) newWidgetCard(locale string, actions [][]miniAppButton) widgetCard
 
 func (b *Bot) newWidgetSlot(user domain.User, item domain.AppointmentHistory) widgetSlot {
 	locale := user.Locale
-	local := item.DateTime.In(luxmed.Location())
+	local := item.DateTime.In(model.Location())
 	place := item.Address
 	if place == "" {
 		place = slotPlace(item).facility

@@ -13,8 +13,8 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/maksimsurmach/luxmed-watcher/internal/core"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
-	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
+	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed/links"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 )
 
 func bookingCallback(data string) (string, int64) {
@@ -77,15 +77,15 @@ func (b *Bot) handleBookingAction(ctx context.Context, user domain.User, action 
 		case err == nil:
 			// The scheduler sends the durable confirmation or unknown outcome.
 			return
-		case errors.Is(err, luxmed.ErrSlotTaken) || errors.Is(err, sql.ErrNoRows):
+		case errors.Is(err, portal.ErrSlotTaken) || errors.Is(err, sql.ErrNoRows):
 			key = "booking.unavailable"
-		case errors.Is(err, luxmed.ErrBookingInPortal):
+		case errors.Is(err, portal.ErrBookingInPortal):
 			key = "booking.portal"
-		case errors.Is(err, luxmed.ErrBookingUnknown):
+		case errors.Is(err, portal.ErrBookingUnknown):
 			key = "booking.unknown"
-		case errors.Is(err, luxmed.ErrBrowserBusy):
+		case errors.Is(err, portal.ErrBrowserBusy):
 			key = "booking.busy"
-		case errors.Is(err, luxmed.ErrAuthentication) || errors.Is(err, scheduler.ErrNoAccount):
+		case errors.Is(err, portal.ErrAuthentication) || errors.Is(err, portal.ErrNoAccount):
 			key = "booking.sign_in"
 		default:
 			key = "errors.generic"
@@ -93,7 +93,7 @@ func (b *Bot) handleBookingAction(ctx context.Context, user domain.User, action 
 		var markup any
 		if key == "booking.portal" || key == "booking.unknown" {
 			markup = tgbotapi.NewInlineKeyboardMarkup(tgbotapi.NewInlineKeyboardRow(
-				tgbotapi.NewInlineKeyboardButtonURL(b.catalog.T(user.Locale, "button.book_portal"), luxmed.ReservationPageURL),
+				tgbotapi.NewInlineKeyboardButtonURL(b.catalog.T(user.Locale, "button.book_portal"), links.ReservationPageURL),
 			))
 		}
 		b.send(user, b.catalog.T(user.Locale, key), markup)
@@ -144,7 +144,7 @@ func (b *Bot) notifyBooking(ctx context.Context, user domain.User, visit domain.
 		}
 	case "unknown":
 		actions = [][]miniAppButton{{{InlineKeyboardButton: tgbotapi.NewInlineKeyboardButtonURL(
-			b.catalog.T(user.Locale, "button.book_portal"), luxmed.ReservationPageURL)}}}
+			b.catalog.T(user.Locale, "button.book_portal"), links.ReservationPageURL)}}}
 	}
 	if len(actions) > 0 {
 		msg.ReplyMarkup = map[string][][]miniAppButton{"inline_keyboard": actions}

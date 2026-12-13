@@ -16,16 +16,18 @@ import (
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
 )
 
 var (
-	ErrRateLimited = errors.New("watch check is cooling down")
-	ErrInactive    = errors.New("watch or user is inactive")
-	ErrNoAccount   = errors.New("LuxMed account is not connected")
+	ErrRateLimited = watches.ErrRateLimited
+	ErrInactive    = watches.ErrInactive
+	ErrNoAccount   = portal.ErrNoAccount
 )
 
 // Notifier is the legacy reconnect channel that owns a crash-safe rejection journal.
@@ -33,20 +35,7 @@ type Notifier interface {
 	NotifyLuxMedReconnect(context.Context, domain.User) error
 }
 
-// ReconnectDeliveryRejected marks a retryable attempt known to have failed.
-type ReconnectDeliveryRejected struct {
-	RetryAfter time.Duration
-	BeforeSend bool
-	// A nonzero limit counts explicit blocked responses in this episode.
-	ForbiddenLimit int
-}
-
-func (err *ReconnectDeliveryRejected) Error() string {
-	if err.BeforeSend {
-		return "reconnect warning could not be sent"
-	}
-	return "channel temporarily rejected reconnect warning"
-}
+type ReconnectDeliveryRejected = delivery.ReconnectDeliveryRejected
 
 type accountCheck struct {
 	credentialRevision     int64
@@ -518,11 +507,7 @@ func (r *Runner) resolveReconnect(ctx context.Context, user domain.User, requeue
 	return nil
 }
 
-type BrowserSessionCheck struct {
-	EpisodeID           string
-	VerificationPending bool
-	NoSavedSearches     bool
-}
+type BrowserSessionCheck = access.BrowserSessionCheck
 
 type sessionProbePurpose int
 

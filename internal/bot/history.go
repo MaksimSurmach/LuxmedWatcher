@@ -12,7 +12,7 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/maksimsurmach/luxmed-watcher/internal/core"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 )
 
 const historyPageSize = 5
@@ -101,7 +101,7 @@ func (b *Bot) sendHistoryPage(
 	var hide []tgbotapi.InlineKeyboardButton
 	for i, item := range items {
 		when := b.slotDateTime(user.Locale, item.DateTime)
-		if item.DateTime.Before(now) && item.DateTime.In(luxmed.Location()).Year() != now.In(luxmed.Location()).Year() {
+		if item.DateTime.Before(now) && item.DateTime.In(model.Location()).Year() != now.In(model.Location()).Year() {
 			when = appointmentDateTime(user.Locale, item.DateTime)
 		}
 		var details []string

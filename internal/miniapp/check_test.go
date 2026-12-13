@@ -15,6 +15,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 )
@@ -66,7 +67,7 @@ func TestDashboardManualCheck(t *testing.T) {
 			id, foreign := create(user.ID), create(other.ID)
 			w, err := db.Watch(ctx, id)
 			must(err)
-			d := &dashboard{db: db, personal: db, runner: runner, sessions: newSessions(), browsers: map[int64]*luxmed.Browser{10: {}}}
+			d := &dashboard{db: db, personal: db, runner: runner, sessions: newSessions(), browsers: viewer.Profiles{10: &luxmed.Browser{}}}
 			handler := d.handler()
 			token := d.sessions.issue(10, time.Now())
 			request := func(id, version int64, status int, contains string) {

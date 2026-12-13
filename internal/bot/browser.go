@@ -16,8 +16,8 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
-	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 )
 
 const reconnectForbiddenLimit = 4
@@ -30,7 +30,7 @@ func (b *Bot) handleTelegramUnblock(ctx context.Context, update *tgbotapi.ChatMe
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if err := b.resumeAfterTelegramUnblock(ctx, update.From.ID); err != nil && !errors.Is(err, luxmed.ErrBrowserBusy) {
+	if err := b.resumeAfterTelegramUnblock(ctx, update.From.ID); err != nil && !errors.Is(err, portal.ErrBrowserBusy) {
 		b.logger.Warn("accelerate reconnect warning after Telegram unblock", "err", err)
 	}
 }
@@ -59,7 +59,7 @@ func (b *Bot) NotifyLuxMedReconnect(ctx context.Context, user domain.User) error
 	msg.ParseMode = tgbotapi.ModeHTML
 	msg.ReplyMarkup = map[string][][]miniAppButton{"inline_keyboard": {{button}}}
 	if ctx.Err() != nil {
-		return &scheduler.ReconnectDeliveryRejected{BeforeSend: true}
+		return &delivery.ReconnectDeliveryRejected{BeforeSend: true}
 	}
 	api := *b.api
 	client := &reconnectHTTP{HTTPClient: api.Client, ctx: ctx}
@@ -81,19 +81,19 @@ func (b *Bot) NotifyLuxMedReconnect(ctx context.Context, user domain.User) error
 	}
 	switch {
 	case code == http.StatusTooManyRequests:
-		return &scheduler.ReconnectDeliveryRejected{RetryAfter: delay}
+		return &delivery.ReconnectDeliveryRejected{RetryAfter: delay}
 	case code == http.StatusUnauthorized || code == http.StatusBadRequest:
-		return &scheduler.ReconnectDeliveryRejected{RetryAfter: max(time.Hour, delay)}
+		return &delivery.ReconnectDeliveryRejected{RetryAfter: max(time.Hour, delay)}
 	case code == http.StatusForbidden:
 		// The user may unblock the bot while the reconnect episode is still open.
-		return &scheduler.ReconnectDeliveryRejected{RetryAfter: max(6*time.Hour, delay), ForbiddenLimit: reconnectForbiddenLimit}
+		return &delivery.ReconnectDeliveryRejected{RetryAfter: max(6*time.Hour, delay), ForbiddenLimit: reconnectForbiddenLimit}
 	case code >= http.StatusBadRequest && code < http.StatusInternalServerError:
 		return errors.New("telegram permanently rejected reconnect warning")
 	case apiRejected && code >= http.StatusInternalServerError:
-		return &scheduler.ReconnectDeliveryRejected{RetryAfter: delay}
+		return &delivery.ReconnectDeliveryRejected{RetryAfter: delay}
 	}
 	if client.failedBeforeConnection {
-		return &scheduler.ReconnectDeliveryRejected{BeforeSend: true}
+		return &delivery.ReconnectDeliveryRejected{BeforeSend: true}
 	}
 	return errors.New("telegram reconnect delivery outcome unknown")
 }
@@ -137,11 +137,11 @@ func accountCheckMessage(err error) string {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return "errors.no_account"
-	case errors.Is(err, luxmed.ErrAuthentication):
+	case errors.Is(err, portal.ErrAuthentication):
 		return "errors.needs_login"
-	case errors.Is(err, luxmed.ErrBrowserBusy):
+	case errors.Is(err, portal.ErrBrowserBusy):
 		return "watch.browser_busy"
-	case errors.Is(err, luxmed.ErrUnavailable):
+	case errors.Is(err, portal.ErrUnavailable):
 		return "errors.luxmed_unavailable"
 	default:
 		return "errors.generic"

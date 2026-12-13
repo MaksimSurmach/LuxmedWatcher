@@ -6,13 +6,13 @@ import (
 	"net/http"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 )
 
 // Control serves the private configuration API for one assigned account.
 // Resolve it on every request after authenticating the private control key.
-func Control(cfg DashboardConfig, db ControlStore, browsers map[int64]*luxmed.Browser, telegramID int64, key string, runner Commands) http.Handler {
+func Control(cfg DashboardConfig, db ControlStore, browsers viewer.Profiles, telegramID int64, key string, runner Commands) http.Handler {
 	resolve := cfg.ControlUser
 	configured := security.ValidTicketKey(key) && ((resolve != nil && telegramID == 0) || (resolve == nil && telegramID > 0))
 	if resolve == nil {

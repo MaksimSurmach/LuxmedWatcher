@@ -89,7 +89,7 @@ func TestAppointmentWidgetDelivery(t *testing.T) {
 				}
 			})
 			user := createUser(t, b, 101, domain.UserStatusActive)
-			b.cfg.Browsers = map[int64]*luxmed.Browser{101: {}}
+			b.cfg.Browsers = viewer.Profiles{101: &luxmed.Browser{}}
 			var err error
 			b.cfg.MiniApp, err = viewer.New("http://localhost", "https://app.example", "")
 			if err != nil {
@@ -436,7 +436,7 @@ func TestCouponOpensSlotInMiniAppAndBooksOnPortal(t *testing.T) {
 	if strings.Contains(render(), "?startapp=") {
 		t.Fatal("unassigned user got a Mini App link")
 	}
-	b.cfg.Browsers = map[int64]*luxmed.Browser{77: {}}
+	b.cfg.Browsers = viewer.Profiles{77: &luxmed.Browser{}}
 	markup := render()
 	for _, want := range []string{`href="https://t.me/watcher_bot/app?startapp=slot-77-1970-01-01" data-app`, `<a class="book" href="` + luxmed.ReservationPageURL + `"`, ">Book</a>"} {
 		if !strings.Contains(markup, want) {

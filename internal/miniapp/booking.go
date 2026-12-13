@@ -6,8 +6,7 @@ import (
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/core"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
-	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 )
 
 type bookingInput struct {
@@ -35,14 +34,14 @@ func (d *dashboard) book(w http.ResponseWriter, r *http.Request, user domain.Use
 	}
 	visit, _, err := core.BookSlot(r.Context(), d.runner, user, input.ID)
 	switch {
-	case errors.Is(err, luxmed.ErrSlotTaken):
+	case errors.Is(err, portal.ErrSlotTaken):
 		reply(w, http.StatusOK, map[string]string{"Status": "taken"})
-	case errors.Is(err, luxmed.ErrBookingInPortal):
+	case errors.Is(err, portal.ErrBookingInPortal):
 		reply(w, http.StatusOK, map[string]string{"Status": "portal"})
-	case errors.Is(err, luxmed.ErrBookingUnknown):
+	case errors.Is(err, portal.ErrBookingUnknown):
 		reply(w, http.StatusOK, map[string]string{"Status": "unknown"})
-	case errors.Is(err, scheduler.ErrNoAccount):
-		dashboardResult(w, nil, luxmed.ErrAuthentication)
+	case errors.Is(err, portal.ErrNoAccount):
+		dashboardResult(w, nil, portal.ErrAuthentication)
 	default:
 		dashboardResult(w, visit, err)
 	}
