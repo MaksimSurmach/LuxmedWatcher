@@ -28,6 +28,24 @@ func (db *DB) BookingByFingerprint(ctx context.Context, userID int64, fingerprin
 	return scanBooking(db.sql.QueryRowContext(ctx, "SELECT "+bookingColumns+" FROM bookings WHERE user_id=$1 AND fingerprint=$2", userID, fingerprint))
 }
 
+// A user may hide a slot while the portal is being queried. Check the
+// authoritative row after locking the watch and before persisting the intent.
+func (db *DB) lockBookingSlot(ctx context.Context, tx *sql.Tx, watchID int64, slot *domain.AppointmentHistory) error {
+	query := `SELECT fingerprint,date_time,service_name,doctor_name,address,facility_name
+		FROM appointment_history WHERE id=$1 AND watch_id=$2 AND status NOT IN ('hidden','expired')`
+	if db.postgres {
+		query += " FOR UPDATE"
+	}
+	var saved string
+	if err := tx.QueryRowContext(ctx, query, slot.ID, watchID).Scan(&saved, &slot.DateTime, &slot.ServiceName, &slot.DoctorName, &slot.Address, &slot.FacilityName); err != nil {
+		return err
+	}
+	if slot.Fingerprint == "" || saved == "" || (saved != slot.Fingerprint && saved != slot.LegacyFingerprint) || !slot.DateTime.After(time.Now()) {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 // ClaimBooking commits the intent before the external request. A restarted or concurrent
 // worker can see that a confirmation may already have been sent.
 func (db *DB) ClaimBooking(ctx context.Context, user domain.User, watch domain.Watch, slot domain.AppointmentHistory, automatic bool) (domain.Booking, error) {
@@ -46,13 +64,17 @@ func (db *DB) ClaimBooking(ctx context.Context, user domain.User, watch domain.W
 		if revision != watch.ConfigVersion {
 			return sql.ErrNoRows
 		}
+		if err := db.lockBookingSlot(ctx, tx, watch.ID, &slot); err != nil {
+			return err
+		}
 		place := cmp.Or(slot.Address, slot.FacilityName)
 		key := rand.Text()
 		var err error
 		booking, err = scanBooking(tx.QueryRowContext(ctx, `
 			INSERT INTO bookings(user_id,watch_id,slot_id,fingerprint,date_time,service,doctor,place,automatic,status,attempt_key,watch_version)
 			SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$11,$12 WHERE
-			(NOT $9 OR NOT EXISTS (SELECT 1 FROM bookings WHERE watch_id=$2 AND status IN ('pending','unknown')
+			NOT EXISTS (SELECT 1 FROM bookings WHERE user_id=$1 AND slot_id=$3)
+			AND (NOT $9 OR NOT EXISTS (SELECT 1 FROM bookings WHERE watch_id=$2 AND status IN ('pending','unknown')
 				AND date_time > $10))
 			ON CONFLICT(user_id,fingerprint) DO NOTHING RETURNING `+bookingColumns,
 			user.ID, watch.ID, slot.ID, slot.Fingerprint, slot.DateTime.UTC(), slot.ServiceName, slot.DoctorName, place, automatic, time.Now().UTC(), key, revision))

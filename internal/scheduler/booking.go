@@ -83,8 +83,7 @@ func (r *Runner) BookSlot(ctx context.Context, user domain.User, slotID int64) (
 		return domain.Booking{}, false, r.recordPasswordAccessFailure(ctx, state, account, err)
 	}
 	for _, fresh := range result.Appointments {
-		if fresh.Fingerprint == slot.Fingerprint || fresh.LegacyFingerprint == slot.Fingerprint &&
-			domain.NormalizeAppointmentAddress(fresh.Address) == domain.NormalizeAppointmentAddress(slot.Address) {
+		if matchesBookingSlot(slot, fresh) {
 			visit, existing, err := r.bookSlot(ctx, user, watch, slot, fresh, client, state, false)
 			return visit, existing, r.recordPasswordAccessFailure(ctx, state, account, err)
 		}
@@ -100,12 +99,20 @@ func (r *Runner) BookSlot(ctx context.Context, user domain.User, slotID int64) (
 	return domain.Booking{}, false, luxmed.ErrSlotTaken
 }
 
+// A legacy fingerprint may identify the same provider at multiple
+// addresses. Match it only for the location the user actually saw.
+func matchesBookingSlot(slot domain.AppointmentHistory, fresh domain.Appointment) bool {
+	return fresh.Fingerprint != "" && (fresh.Fingerprint == slot.Fingerprint ||
+		fresh.LegacyFingerprint != "" && fresh.LegacyFingerprint == slot.Fingerprint &&
+			domain.NormalizeAppointmentAddress(fresh.Address) == domain.NormalizeAppointmentAddress(slot.Address))
+}
+
 func (r *Runner) bookSlot(ctx context.Context, user domain.User, watch domain.Watch, slot domain.AppointmentHistory, fresh domain.Appointment, client luxmed.Client, state *accountCheck, automatic bool) (domain.Booking, bool, error) {
 	booker, ok := client.(portal.Booker)
 	if !ok || len(fresh.BookingDetails) == 0 {
 		return domain.Booking{}, false, luxmed.ErrBookingInPortal
 	}
-	slot.Fingerprint = fresh.Fingerprint
+	slot.Fingerprint, slot.LegacyFingerprint = fresh.Fingerprint, fresh.LegacyFingerprint
 	if !automatic {
 		portal, err := r.db.BookingNeedsPortal(ctx, user.ID, slot.Fingerprint)
 		if err != nil {
@@ -179,6 +186,9 @@ func (r *Runner) autoBook(ctx context.Context, user domain.User, watch domain.Wa
 		}
 		if err != nil {
 			return err
+		}
+		if !matchesBookingSlot(slot, fresh) {
+			continue
 		}
 		attempts++
 		booking, existing, err := r.bookSlot(ctx, user, watch, slot, fresh, client, state, true)

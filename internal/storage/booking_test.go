@@ -170,3 +170,55 @@ func TestBookingWithEditedSearchAndMissedReminder(t *testing.T) {
 		}
 	})
 }
+
+func TestClaimBookingRechecksSlotAfterPortalLookup(t *testing.T) {
+	testStores(t, func(t *testing.T, ctx context.Context, db *DB) {
+		must := func(err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		user, err := db.ProvisionIdentity(ctx, "site", "subject", 0, "en")
+		must(err)
+		watchFor := func() domain.Watch {
+			id, err := db.CreateWatch(ctx, domain.Watch{UserID: user.ID, AutoBook: true})
+			must(err)
+			w, err := db.Watch(ctx, id)
+			must(err)
+			return w
+		}
+		w := watchFor()
+		other := watchFor()
+		add := func(fp string, delta time.Duration) domain.AppointmentHistory {
+			slot, _, err := db.UpsertAppointmentHistory(ctx, w.ID, domain.Appointment{Fingerprint: fp, DateTime: time.Now().UTC().Add(delta)})
+			must(err)
+			return slot
+		}
+		unavailable := func(watch domain.Watch, slot domain.AppointmentHistory) {
+			t.Helper()
+			for _, auto := range []bool{false, true} {
+				if _, err := db.ClaimBooking(ctx, user, watch, slot, auto); !errors.Is(err, sql.ErrNoRows) {
+					t.Fatalf("claimed unavailable slot %d for watch %d (auto=%t): %v", slot.ID, watch.ID, auto, err)
+				}
+			}
+		}
+		slot := add("current", time.Hour)
+		unavailable(other, slot)
+		stale := slot
+		stale.Fingerprint = "changed"
+		unavailable(w, stale)
+		must(db.HideAppointmentHistory(ctx, user.ID, slot.ID))
+		unavailable(w, slot)
+		unavailable(w, add("past", -time.Hour))
+		legacy := add("legacy", time.Hour)
+		legacy.LegacyFingerprint, legacy.Fingerprint = legacy.Fingerprint, "canonical"
+		booking, err := db.ClaimBooking(ctx, user, w, legacy, false)
+		must(err)
+		if !booking.DateTime.Equal(legacy.DateTime) {
+			t.Fatal("booking changed slot time")
+		}
+		legacy.Fingerprint = "legacy"
+		unavailable(w, legacy)
+	})
+}
