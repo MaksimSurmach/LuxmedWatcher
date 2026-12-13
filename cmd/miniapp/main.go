@@ -15,6 +15,7 @@ import (
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/miniapp"
+	"github.com/maksimsurmach/luxmed-watcher/internal/webauth"
 )
 
 func main() {
@@ -47,6 +48,7 @@ func main() {
 		DashboardAPI: os.Getenv("LUXMED_DASHBOARD_API_URL"),
 		TicketKey:    strings.TrimSpace(os.Getenv("LUXMED_INTERNAL_KEY")),
 		WorkerKey:    strings.TrimSpace(os.Getenv("LUXMED_WORKER_KEY")),
+		WebAuth:      webauth.EnabledFromEnv(),
 	}, os.DirFS("/app/web"), os.DirFS("/app/vendor"))
 	if err != nil {
 		log.Fatal(err)

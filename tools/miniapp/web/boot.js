@@ -1,7 +1,19 @@
 const boot = document.querySelector('#boot');
-window.Telegram?.WebApp?.ready();
 
 try {
+  // A standalone session never fetches a messenger SDK. An embedded viewer
+  // obtains its verified transport from the parent dashboard.
+  const launch = new URLSearchParams(location.hash.slice(1));
+  if (launch.has('tgWebAppData') && !window.Telegram?.WebApp && !window.frameElement?.loginSession) {
+    await new Promise((resolve, reject) => {
+      const sdk = document.createElement('script');
+      sdk.src = 'https://telegram.org/js/telegram-web-app.js?65';
+      sdk.onload = resolve;
+      sdk.onerror = reject;
+      document.head.append(sdk);
+    });
+  }
+  window.Telegram?.WebApp?.ready();
   if (boot.dataset.entry === 'dashboard') {
     const { ready } = await import('/dashboard.js');
     await ready;

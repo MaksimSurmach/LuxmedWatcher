@@ -31,6 +31,13 @@ type DashboardConfig struct {
 	MinimumInterval time.Duration
 	DefaultInterval time.Duration
 	SyncAppMenu     func(context.Context, int64)
+	// WebAuth enables Telegram-independent sign-in. Leave nil to keep Telegram only.
+	WebAuth WebAuthenticator
+	// ResolveIdentity maps a verified web identity to an account. Return
+	// ErrUnknownIdentity or sql.ErrNoRows for identities without an account.
+	ResolveIdentity func(ctx context.Context, issuer, subject string) (domain.User, error)
+	// ProfileKey selects the user's browser profile. Nil uses the Telegram user ID.
+	ProfileKey func(user domain.User) int64
 }
 
 type dashboard struct {
@@ -55,6 +62,7 @@ func Dashboard(
 	app *luxmed.MiniApp,
 	runner *scheduler.Runner,
 ) http.Handler {
+	normalizeWebAuth(&cfg)
 	d := &dashboard{
 		cfg: cfg, key: productionKey(), sessions: newSessions(), db: db, browsers: browsers,
 		connect: app.Link, runner: runner, saveLogin: runner.SaveCredentialsForAttempt, checkAccount: runner.CheckBrowserSession,
@@ -87,20 +95,8 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("POST "+dashboardPrefix+"account", dashboardDeadline(d.authorize(d.account)))
 	mux.HandleFunc("POST "+dashboardPrefix+"connect", d.browserLogin)
 	mux.HandleFunc("POST "+dashboardPrefix+"resume-viewer", d.authorize(d.resumeViewer))
-	mux.HandleFunc("POST "+dashboardPrefix+"viewer-access", func(w http.ResponseWriter, r *http.Request) {
-		access := func(w http.ResponseWriter, _ *http.Request, _ domain.User) { reply(w, http.StatusNoContent, nil) }
-		if r.Header.Get("Authorization") == "" {
-			d.authorizeTelegram(access)(w, r)
-			return
-		}
-		d.authorize(func(w http.ResponseWriter, r *http.Request, u domain.User) {
-			if !authorizedUserWithMaxAge(r.Header.Get("X-Telegram-Init-Data"), d.cfg.BotID, u.TelegramUserID, time.Now(), dashboardSessionLifetime+5*time.Minute, d.key) {
-				reply(w, http.StatusUnauthorized, nil)
-				return
-			}
-			access(w, r, u)
-		})(w, r)
-	})
+	mux.HandleFunc("POST "+dashboardPrefix+"viewer-access", d.viewerAccess)
+	d.webRoutes(mux)
 	return mux
 }
 
@@ -116,9 +112,24 @@ func dashboardDeadline(next http.HandlerFunc) http.HandlerFunc {
 type dashboardAction func(http.ResponseWriter, *http.Request, domain.User)
 
 func (d *dashboard) authorize(action dashboardAction) http.HandlerFunc {
-	return d.withUser(action, func(r *http.Request) (int64, bool) {
+	bearer := d.withUser(action, func(r *http.Request) (int64, bool) {
 		return d.sessions.verify(r.Header.Get("Authorization"), time.Now())
 	})
+	web := d.authorizeWeb(action)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if d.usesWebSession(r) {
+			web(w, r)
+			return
+		}
+		bearer(w, r)
+	}
+}
+
+// recentTelegram requires fresh Telegram init data for viewer operations. Web
+// sessions already proved themselves with the session cookie.
+func (d *dashboard) recentTelegram(r *http.Request, user domain.User) bool {
+	return isWebRequest(r) || user.TelegramUserID != 0 &&
+		authorizedUserWithMaxAge(r.Header.Get("X-Telegram-Init-Data"), d.cfg.BotID, user.TelegramUserID, time.Now(), dashboardSessionLifetime+5*time.Minute, d.key)
 }
 
 func (d *dashboard) authorizeTelegram(action dashboardAction) http.HandlerFunc {
@@ -138,12 +149,8 @@ func (d *dashboard) withUser(action dashboardAction, identity func(*http.Request
 			reply(w, http.StatusUnauthorized, nil)
 			return
 		}
-		if d.browsers[id] == nil {
-			reply(w, http.StatusForbidden, nil)
-			return
-		}
 		user, err := d.db.UserByTelegramID(r.Context(), id)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && !user.IsActive() {
+		if errors.Is(err, sql.ErrNoRows) || err == nil && (!user.IsActive() || d.browsers[d.profileKey(user)] == nil) {
 			reply(w, http.StatusForbidden, nil)
 			return
 		}
@@ -595,7 +602,7 @@ func (d *dashboard) settings(w http.ResponseWriter, r *http.Request, user domain
 	}
 	if err == nil {
 		d.cfg.Ratings.SettingsChanged(user.ID, input.Ratings)
-		if d.cfg.SyncAppMenu != nil {
+		if d.cfg.SyncAppMenu != nil && user.TelegramUserID != 0 {
 			d.cfg.SyncAppMenu(r.Context(), user.ID)
 		}
 	}
@@ -747,29 +754,31 @@ func (d *dashboard) forgetCredentials(w http.ResponseWriter, r *http.Request, us
 }
 
 func (d *dashboard) browserLogin(w http.ResponseWriter, r *http.Request) {
+	if d.usesWebSession(r) {
+		d.authorizeWeb(d.selectBrowserLogin)(w, r)
+		return
+	}
 	id, ok := d.sessions.verify(r.Header.Get("Authorization"), time.Now())
 	if !ok || r.Header.Get("Origin") != d.cfg.Origin ||
 		!authorizedUserWithMaxAge(r.Header.Get("X-Telegram-Init-Data"), d.cfg.BotID, id, time.Now(), dashboardSessionLifetime+5*time.Minute, d.key) {
 		reply(w, http.StatusUnauthorized, nil)
 		return
 	}
+	d.withUser(d.selectBrowserLogin, func(*http.Request) (int64, bool) { return id, true })(w, r)
+}
+
+func (d *dashboard) selectBrowserLogin(w http.ResponseWriter, r *http.Request, user domain.User) {
 	token, ok := credentialAttemptID(r)
 	if !ok {
 		reply(w, http.StatusBadRequest, nil)
-		return
-	}
-	if d.browsers[id] == nil {
-		reply(w, http.StatusForbidden, nil)
 		return
 	}
 	revisions, ok := dashboardCredentialRevisions(w, r)
 	if !ok {
 		return
 	}
-	attempt := d.db.SelectBrowserLogin(id, token, revisions, false)
-	d.withUser(func(w http.ResponseWriter, r *http.Request, user domain.User) {
-		d.openBrowser(w, r, user, attempt)
-	}, func(*http.Request) (int64, bool) { return id, true })(w, r)
+	attempt := d.db.SelectBrowserLogin(user.TelegramUserID, token, revisions, false)
+	d.openBrowser(w, r, user, attempt)
 }
 
 func (d *dashboard) openBrowser(w http.ResponseWriter, r *http.Request, user domain.User, attempt *storage.ChromeChoice) {
@@ -782,7 +791,7 @@ func (d *dashboard) openBrowser(w http.ResponseWriter, r *http.Request, user dom
 
 // Reattach the transport without selecting a login mode or changing the credential revisions.
 func (d *dashboard) resumeViewer(w http.ResponseWriter, r *http.Request, user domain.User) {
-	if !authorizedUserWithMaxAge(r.Header.Get("X-Telegram-Init-Data"), d.cfg.BotID, user.TelegramUserID, time.Now(), dashboardSessionLifetime+5*time.Minute, d.key) {
+	if !d.recentTelegram(r, user) {
 		reply(w, http.StatusUnauthorized, nil)
 		return
 	}
@@ -799,9 +808,16 @@ func (d *dashboard) resumeViewer(w http.ResponseWriter, r *http.Request, user do
 }
 
 func (d *dashboard) issueViewerLink(w http.ResponseWriter, r *http.Request, user domain.User) {
-	link, err := d.connect(r.Context(), user.TelegramUserID)
+	link, err := d.connect(r.Context(), d.profileKey(user))
+	locale := i18n.Normalize(user.Locale, "pl")
+	if err == nil && isWebRequest(r) {
+		var body map[string]string
+		body, err = webViewerLink(link, locale)
+		dashboardResult(w, body, err)
+		return
+	}
 	if err == nil {
-		link += "&lang=" + i18n.Normalize(user.Locale, "pl")
+		link += "&lang=" + locale
 	}
 	dashboardResult(w, map[string]string{"url": link}, err)
 }

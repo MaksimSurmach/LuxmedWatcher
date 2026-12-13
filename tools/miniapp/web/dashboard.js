@@ -55,6 +55,16 @@ let months;
 let weekdays;
 let state;
 let apiToken;
+// Browser sign-in (OIDC) uses an HttpOnly same-site cookie instead of Telegram init data.
+let webSession = false;
+let webBinding = '';
+let webEvents;
+const webHeader = 'X-Watcher-Web-Session';
+const webLabels = {
+  sign_in: { pl: 'Zaloguj się', en: 'Sign in', ru: 'Войти', be: 'Увайсці', uk: 'Увійти' },
+  sign_out: { pl: 'Wyloguj się', en: 'Sign out', ru: 'Выйти', be: 'Выйсці', uk: 'Вийти' },
+};
+const webText = (key) => t(`web.${key}`) || webLabels[key][language] || webLabels[key].en;
 let cities;
 let cityRequest;
 let tab = 'history';
@@ -72,6 +82,8 @@ for (const target of document.querySelectorAll('[data-icon]')) target.innerHTML 
 function renderLanguage() {
   months = t('calendar.months').split(',');
   weekdays = [t('editor.every_day'), ...t('calendar.weekdays').split(',')];
+  const signOut = navigation.querySelector('[data-sign-out]');
+  if (signOut) signOut.textContent = webText('sign_out');
   navigation.setAttribute('aria-label', t('dashboard.navigation'));
   for (const button of navigation.querySelectorAll('.switch button')) {
     button.firstElementChild.textContent = titleFor(button.dataset.tab);
@@ -100,7 +112,11 @@ function flash(message) {
 async function api(action, data = {}, attemptID = '') {
   let response;
   const headers = { 'Content-Type': 'application/json' };
-  if (['auth', 'connect', 'resume-viewer'].includes(action)) headers['X-Telegram-Init-Data'] = telegram.initData;
+  if (webSession) {
+    if (!webBinding) throw new DashboardError('error.reopen');
+    headers[webHeader] = webBinding;
+  }
+  if (!webSession && ['auth', 'connect', 'resume-viewer'].includes(action)) headers['X-Telegram-Init-Data'] = telegram.initData;
   if (apiToken) headers.Authorization = `Bearer ${apiToken}`;
   if (attemptID) headers['X-LuxMed-Login-Attempt'] = attemptID;
   try {
@@ -114,7 +130,10 @@ async function api(action, data = {}, attemptID = '') {
   } catch {
     throw new DashboardError('error.unavailable');
   }
-  if (response.status === 401) throw new DashboardError('error.reopen');
+  if (response.status === 401) {
+    if (webSession) endWebTab();
+    throw new DashboardError('error.reopen');
+  }
   if (response.status === 403) throw new DashboardError('error.access_denied');
   if (response.status === 429) throw new DashboardError('error.browser_busy');
   if (response.status === 409 && action === 'credentials') throw new DashboardError('account.login_failed');
@@ -190,8 +209,8 @@ function openLoginViewer(issueTicket, finished) {
   dialog.setAttribute('aria-label', t('viewer.title'));
   const frame = document.createElement('iframe');
   frame.title = t('viewer.title');
-  frame.loginSession = { initData: telegram.initData, authorization: `Bearer ${apiToken}`,
-    issueTicket, finish: () => dialog.close() };
+  frame.loginSession = webSession ? { web: true, binding: webBinding, issueTicket, finish: () => dialog.close() } :
+    { initData: telegram.initData, authorization: `Bearer ${apiToken}`, issueTicket, finish: () => dialog.close() };
   frame.src = `/?embedded=1&lang=${language}`;
   dialog.append(frame);
   document.body.append(dialog);
@@ -316,6 +335,11 @@ function bindAccount() {
           }
           throw error;
         }
+      }
+      // Web sessions receive the launch ticket in the response body, never in a URL.
+      if (webSession) {
+        if (typeof link?.ticket !== 'string' || !/^[0-9a-f]{64}$/.test(link.ticket)) throw new DashboardError('error.link');
+        return link.ticket;
       }
       const { url } = link;
       const target = new URL(url);
@@ -1622,14 +1646,11 @@ async function start() {
   const params = new URLSearchParams(location.search);
   setLanguage(initialLanguage(telegram, params.get('lang')));
   renderLanguage();
-  if (!telegram?.initData) {
-    screenError('Luxmed Watcher', new DashboardError('error.open_from_bot'));
-    return;
-  }
+  if (!telegram?.initData && !await startWebSession()) return;
   // Older bot links still say tab=home; Found is the home now.
   const initial = params.get('tab') === 'home' ? 'history' : params.get('tab');
   try {
-    ({ token: apiToken } = await api('auth'));
+    if (!webSession) ({ token: apiToken } = await api('auth'));
     void getCities(true).catch(() => {});
     await update(tabs.includes(initial) ? initial : 'history');
   } catch (error) {
@@ -1638,6 +1659,109 @@ async function start() {
       void start();
     });
   }
+}
+
+// Keep the proof in this document only. Never silently adopt a later login.
+function endWebTab() {
+  webBinding = '';
+  navigation.hidden = true;
+  document.querySelectorAll('dialog[open]').forEach(dialog => dialog.remove());
+  main.replaceChildren();
+  location.replace('/app?session=changed');
+}
+
+function webLogin(denied = false) {
+  navigation.hidden = true;
+  show('Luxmed Watcher', `<div class="card stack">
+    ${denied ? `<p role="alert">${text('error.access_denied')}</p>` : ''}
+    <a class="primary button" href="/api/dashboard/web/login">${escape(webText('sign_in'))}</a></div>`);
+  if (denied && webBinding) addSignOut(main.querySelector('.card'));
+}
+
+async function startWebSession() {
+  if (new URLSearchParams(location.search).get('session') === 'changed') {
+    screenError('Luxmed Watcher', new DashboardError('error.reopen'), () => location.replace('/app'));
+    return false;
+  }
+  try {
+    const response = await fetch('/api/dashboard/web/session', {
+      method: 'POST', redirect: 'error', cache: 'no-store', headers: {
+        'Content-Type': 'application/json', ...(webBinding && { [webHeader]: webBinding }),
+      },
+      body: '{}', signal: AbortSignal.timeout(19_000),
+    });
+    if (response.status === 401) {
+      if (webBinding) endWebTab();
+      else webLogin();
+      return false;
+    }
+    if (response.status === 404 || response.status === 405) {
+      screenError('Luxmed Watcher', new DashboardError('error.open_from_bot'));
+      return false;
+    }
+    if (response.status !== 200 && response.status !== 403) throw new Error();
+    const data = await response.json();
+    if (typeof data.binding !== 'string' || !/^[0-9a-f]{64}$/.test(data.binding) ||
+        (webBinding && webBinding !== data.binding)) throw new Error();
+    webBinding = data.binding;
+    if (!webEvents && typeof BroadcastChannel !== 'undefined') {
+      webEvents = new BroadcastChannel('watcher-web-login');
+      webEvents.onmessage = checkWebTab;
+      webEvents.postMessage('check');
+    }
+    if (response.status === 403) {
+      webLogin(true);
+      return false;
+    }
+    if (data.authenticated !== true || data.telegram !== false) throw new Error();
+    webSession = true;
+    addSignOut(navigation);
+    return true;
+  } catch {
+    screenError('Luxmed Watcher', new DashboardError('error.unavailable'), () => void start());
+    return false;
+  }
+}
+
+async function checkWebTab() {
+  if (!webSession || !webBinding) return;
+  try {
+    const response = await fetch('/api/dashboard/web/session', {
+      method: 'POST', redirect: 'error', cache: 'no-store', headers: { [webHeader]: webBinding },
+      signal: AbortSignal.timeout(19_000),
+    });
+    if (!response.ok || (await response.json()).binding !== webBinding) endWebTab();
+  } catch {
+    endWebTab();
+  }
+}
+
+window.addEventListener('pageshow', event => { if (event.persisted) void checkWebTab(); });
+
+function addSignOut(parent) {
+  if (parent.querySelector('[data-sign-out]')) return;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'settings-tab';
+  button.dataset.signOut = '';
+  button.textContent = webText('sign_out');
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      const response = await fetch('/api/dashboard/web/logout', {
+        method: 'POST', redirect: 'error', cache: 'no-store', headers: { [webHeader]: webBinding },
+        signal: AbortSignal.timeout(19_000),
+      });
+      if (response.status === 401) return endWebTab();
+      if (response.status !== 204) throw new Error();
+      webEvents?.postMessage('check');
+      location.replace('/app');
+    } catch {
+      button.disabled = false;
+      flash(t('error.unavailable'));
+    }
+  };
+  parent.append(button);
 }
 
 telegram?.expand();

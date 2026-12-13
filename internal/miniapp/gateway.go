@@ -46,15 +46,25 @@ func (a *app) public(web, vendor fs.FS) http.Handler {
 		mux.Handle("GET /vendor/"+folder+"/", http.StripPrefix("/vendor/", http.FileServerFS(vendor)))
 	}
 	upstream, _ := url.Parse(a.config.DashboardAPI)
-	mux.Handle("POST "+dashboardPrefix, &httputil.ReverseProxy{
+	dashboardAPI := &httputil.ReverseProxy{
 		Rewrite: func(request *httputil.ProxyRequest) {
 			request.SetURL(upstream)
 			request.Out.Header.Del("Cookie")
+			if a.config.WebAuth {
+				if cookie := webCookieHeader(request.In); cookie != "" {
+					request.Out.Header.Set("Cookie", cookie)
+				}
+			}
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
 			reply(w, http.StatusServiceUnavailable, nil)
 		},
-	})
+	}
+	mux.Handle("POST "+dashboardPrefix, dashboardAPI)
+	if a.config.WebAuth {
+		mux.Handle("GET "+dashboardPrefix+"web/login", dashboardAPI)
+		mux.Handle("GET "+dashboardPrefix+"web/callback", dashboardAPI)
+	}
 	mux.HandleFunc("POST /api/session", a.session)
 	mux.HandleFunc("GET /vnc", a.viewer)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
