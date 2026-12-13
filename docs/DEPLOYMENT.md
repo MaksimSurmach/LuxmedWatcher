@@ -1,0 +1,168 @@
+# Deployment
+
+The watcher ships as one Docker image that runs the Go watcher and, by default,
+a headless Chromium worker for LuxMed browser sessions in the same container.
+A separate browser container remains available.
+
+| Image target | Contents | Default `LUXMED_BROWSER_MODE` |
+| --- | --- | --- |
+| default (last stage) | `luxmed-watcher`, `luxmed-mcp`, Node 24, Playwright Chromium headless shell, worker | `builtin` |
+| `slim` (`--target slim`, release tags `*-slim`) | `luxmed-watcher`, `luxmed-mcp` on Alpine | `external` |
+
+Both run as uid/gid `10001` under `tini`, with `/app/data` as the data volume
+and `luxmed-entrypoint` (`deploy/container/entrypoint.sh`) as the entrypoint.
+
+## Modes
+
+### Built-in browser (default)
+
+```sh
+cp .env.example .env   # fill in APP_MASTER_KEY etc.
+docker compose up -d --build
+```
+
+The entrypoint starts the worker (`node /opt/luxmed-browser/shared-server.mjs`)
+on `127.0.0.1:8091` (API) and `127.0.0.1:8092` (viewer), waits up to
+`LUXMED_BROWSER_READY_TIMEOUT` seconds for its `/healthz`, then starts the
+watcher. The worker is reachable only inside the container. Without a fixed
+`LUXMED_WORKER_KEY` the entrypoint generates a random key per container start.
+
+The watcher routes accounts to the shared worker (`LUXMED_BROWSER_SHARED=1`,
+`LUXMED_BROWSER_API_URL=http://127.0.0.1:8091`,
+`LUXMED_BROWSER_VIEWER_URL=http://127.0.0.1:8092/vnc`) automatically when
+`LUXMED_MINIAPP_URL` is set and `LUXMED_BROWSER_ROUTES` is not, because the
+watcher currently accepts shared routing only together with the Mini App. Set
+`LUXMED_BROWSER_SHARED` explicitly to override this. Browser accounts are the
+numeric profile keys in `LUXMED_BROWSER_ACCOUNT_IDS` (falls back to
+`ADMIN_TELEGRAM_IDS`).
+
+### With the Mini App / web gateway
+
+```sh
+docker compose -f docker-compose.yml -f compose.miniapp.yml up -d --build
+```
+
+The gateway (`miniapp-agent`) reaches the built-in worker at
+`http://luxmed-watcher:8091` and `http://luxmed-watcher:8092/vnc`. For that the
+watcher sets `LUXMED_BROWSER_LISTEN_HOST=0.0.0.0` inside its container; ports
+8091/8092 are never published. A non-loopback listener requires a fixed
+`LUXMED_WORKER_KEY` (32-byte hex, e.g. `openssl rand -hex 32`) shared by both
+services; the entrypoint and Compose refuse to start without it.
+
+`LUXMED_BOT_ID` and `ADMIN_TELEGRAM_IDS` are optional for the gateway. Optional
+OIDC web sign-in settings (`LUXMED_WEB_OIDC_*`, `LUXMED_WEB_SESSION_*`,
+`WATCHER_IDENTITIES`) are passed through when set.
+
+### External browser container
+
+```sh
+docker compose -f docker-compose.yml -f compose.miniapp.yml -f compose.browser.shared.yml up -d --build
+```
+
+Keep `compose.browser.shared.yml` last. The watcher runs the `slim` target with
+`LUXMED_BROWSER_MODE=external` and talks to the `browser` service
+(`tools/browser-session/Dockerfile.shared`) at `http://browser:8091`. Profiles
+live in the `browser-profiles` volume, the watcher's data in `watcher-data`.
+
+### Legacy single-account VNC browser
+
+```sh
+docker compose -f compose.browser.yml up -d --build
+```
+
+Unchanged apart from the watcher using the `slim` target in external mode. To
+add the gateway, append `-f compose.miniapp.yml` and set
+`LUXMED_GATEWAY_BROWSER_SHARED=0`,
+`LUXMED_GATEWAY_BROWSER_API_URL=http://browser:8091` and
+`LUXMED_GATEWAY_BROWSER_VIEWER_URL=http://browser:8092/vnc`.
+
+### No browser
+
+`LUXMED_BROWSER_MODE=off` runs only the watcher and clears
+`LUXMED_BROWSER_SHARED`, `LUXMED_BROWSER_API_URL` and
+`LUXMED_BROWSER_VIEWER_URL`.
+
+## Commands
+
+The default command is `luxmed-watcher`; arguments starting with `-` are passed
+to it. Any other command runs directly without the browser, for example
+`docker compose run --rm luxmed-watcher luxmed-mcp`.
+
+## Environment
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `LUXMED_BROWSER_MODE` | `builtin` (full), `external` (slim) | `builtin`, `external` or `off` |
+| `LUXMED_BROWSER_SHARED` | `1` with the Mini App, otherwise unset | Route accounts to the shared worker |
+| `LUXMED_BROWSER_ACCOUNT_IDS` | `ADMIN_TELEGRAM_IDS` | Numeric browser profile keys served by the worker |
+| `LUXMED_WORKER_KEY` | random per container (loopback only) | 32-byte hex worker bearer key; required for non-loopback listeners and the gateway |
+| `LUXMED_BROWSER_LISTEN_HOST` | `127.0.0.1` (`0.0.0.0` in `compose.miniapp.yml`) | Worker listen address |
+| `LUXMED_BROWSER_API_PORT` / `LUXMED_BROWSER_VIEWER_PORT` | `8091` / `8092` | Worker ports |
+| `LUXMED_BROWSER_API_URL` / `LUXMED_BROWSER_VIEWER_URL` | loopback worker URLs when shared | Watcher's worker endpoints |
+| `LUXMED_VIEWER_URL` | `http://localhost:18769` | Viewer origin accepted by the worker |
+| `LUXMED_PROFILE_DIR` | `/app/data/browser-profiles` | Browser profiles, created with mode 700 |
+| `LUXMED_BROWSER_READY_TIMEOUT` | `60` | Seconds to wait for the worker before failing |
+| `LUXMED_STOP_GRACE_SECONDS` | `30` | Seconds between SIGTERM and SIGKILL for the children |
+| `LUXMED_ALLOW_ROOT` | `0` | Set `1` to allow running the watcher as uid 0 |
+| `HEALTH_ADDR` | `:8080` | Watcher health listener, also used by the healthcheck |
+| `LUXMED_GATEWAY_BROWSER_SHARED` / `_API_URL` / `_VIEWER_URL` | `1` / `http://luxmed-watcher:8091` / `http://luxmed-watcher:8092/vnc` | Gateway worker endpoints (`compose.miniapp.yml`) |
+| `LUXMED_HEALTH_PORT` | `8080` | Host port for the health endpoint (bound to 127.0.0.1) |
+
+The worker process does not receive `TELEGRAM_BOT_TOKEN`, `APP_MASTER_KEY`,
+`DATABASE_URL`, `LUXMED_INTERNAL_KEY`, `LUXMED_CONTROL_KEY`,
+`LUXMED_WEB_OIDC_CLIENT_SECRET` or `LUXMED_WEB_SESSION_KEY`.
+
+## Volumes and profile persistence
+
+Everything persistent lives in `/app/data` (`luxmed-watcher-data` volume): the
+SQLite database (unless `DATABASE_URL` is set) and the browser profiles in
+`/app/data/browser-profiles`. Back up the whole volume; deleting the profiles
+directory signs every account out of LuxMed. The Chromium binaries live
+read-only in `/ms-playwright` inside the image and are not persisted.
+
+## Security
+
+- Non-root uid 10001; the entrypoint refuses uid 0 unless `LUXMED_ALLOW_ROOT=1`.
+- Chromium keeps its sandbox: Compose applies `no-new-privileges`, Playwright's
+  seccomp profile (`deploy/homelab/chromium-seccomp.json`), drops all
+  capabilities and adds only `SYS_CHROOT`. `shm_size: 512mb` avoids renderer crashes.
+- The worker listens on loopback unless the gateway needs it, and is never
+  published. Only the health port is published, on `127.0.0.1`.
+- Profiles are created with mode 700 under a 077 umask.
+
+## Health and shutdown
+
+`luxmed-healthcheck` (Docker `HEALTHCHECK` and Compose `healthcheck`) checks the
+watcher's `/healthz` on the `HEALTH_ADDR` port and, in builtin mode, the
+worker's `/healthz`. It uses curl, wget or Node, whichever exists.
+
+SIGTERM/SIGINT stop both processes; if either exits, the entrypoint stops the
+other (SIGTERM, then SIGKILL after `LUXMED_STOP_GRACE_SECONDS`) and exits with
+the first process's status. The worker saves open profiles within 25 seconds;
+Compose's `stop_grace_period: 35s` leaves room for it.
+
+## Migrating from the separate browser container
+
+The image now runs as uid 10001 (previously 1000 for the watcher and the
+`node` user for the worker). Stop the stack, then copy and re-own the data.
+Replace `luxmedwatcher` with your Compose project name (`docker volume ls`).
+
+```sh
+docker compose -f compose.browser.shared.yml -f compose.miniapp.yml down
+docker volume create luxmedwatcher_luxmed-watcher-data
+docker run --rm \
+  -v luxmedwatcher_watcher-data:/old-data:ro \
+  -v luxmedwatcher_browser-profiles:/old-profiles:ro \
+  -v luxmedwatcher_luxmed-watcher-data:/app/data \
+  alpine sh -c 'cp -a /old-data/. /app/data/ &&
+    mkdir -p /app/data/browser-profiles &&
+    cp -a /old-profiles/. /app/data/browser-profiles/ &&
+    chown -R 10001:10001 /app/data &&
+    chmod 700 /app/data/browser-profiles'
+docker compose -f docker-compose.yml -f compose.miniapp.yml up -d --build
+```
+
+If you already used `docker-compose.yml` (volume `luxmed-watcher-data`), only
+re-own it: `docker run --rm -v luxmedwatcher_luxmed-watcher-data:/app/data alpine chown -R 10001:10001 /app/data`.
+Keep the old volumes until the new deployment has signed in successfully, then
+remove `browser-profiles` and `chromium-cache`.

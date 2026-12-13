@@ -27,7 +27,11 @@ type Config struct {
 	Origin, ViewerOrigin, DashboardAPI string
 	TicketKey, WorkerKey               string
 	BotID                              int64
-	Workers                            map[int64]luxmed.BrowserRoute
+	// Workers are keyed by browser profile (the Telegram ID for Telegram-only installs).
+	Workers map[int64]luxmed.BrowserRoute
+	// WebAuth forwards the web session cookie to the dashboard and accepts
+	// viewer exchanges without Telegram init data. BotID becomes optional.
+	WebAuth bool
 }
 
 type ticket struct {
@@ -47,12 +51,13 @@ func newTicket(ttl time.Duration) ticket {
 }
 
 type worker struct {
-	api    string
-	shared bool
-	proxy  *httputil.ReverseProxy
-	launch ticket
-	view   ticket
-	active bool
+	api         string
+	shared      bool
+	proxy       *httputil.ReverseProxy
+	launch      ticket
+	view        ticket
+	viewBinding string
+	active      bool
 }
 
 type app struct {
@@ -70,13 +75,13 @@ func New(cfg Config, web, vendor fs.FS) (public, private http.Handler, err error
 		return nil, nil, err
 	}
 	local := http.NewServeMux()
-	local.HandleFunc("POST /ticket/{telegramID}", a.issue)
+	local.HandleFunc("POST /ticket/{profile}", a.issue)
 	return a.public(web, vendor), local, nil
 }
 
 func newApp(cfg Config) (*app, error) {
 	if !validURL(cfg.Origin, "https", "") || !validURL(cfg.ViewerOrigin, "http", "") ||
-		!validURL(cfg.DashboardAPI, "http", "") || cfg.BotID <= 0 || len(cfg.Workers) == 0 ||
+		!validURL(cfg.DashboardAPI, "http", "") || cfg.BotID < 0 || cfg.BotID == 0 && !cfg.WebAuth || len(cfg.Workers) == 0 ||
 		((len(cfg.Workers) > 1 || cfg.TicketKey != "") && !luxmed.ValidTicketKey(cfg.TicketKey)) {
 		return nil, errors.New("invalid Mini App settings")
 	}
@@ -127,7 +132,7 @@ func (a *app) issue(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	id, err := strconv.ParseInt(r.PathValue("telegramID"), 10, 64)
+	id, err := strconv.ParseInt(r.PathValue("profile"), 10, 64)
 	browser := a.workers[id]
 	if err != nil || browser == nil {
 		reply(w, http.StatusNotFound, nil)
@@ -141,6 +146,7 @@ func (a *app) issue(w http.ResponseWriter, r *http.Request) {
 	}
 	delete(a.views, browser.view.token)
 	browser.view = ticket{}
+	browser.viewBinding = ""
 	browser.launch = newTicket(5 * time.Minute)
 	token := browser.launch.token
 	a.mu.Unlock()
@@ -161,6 +167,22 @@ func (a *app) session(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusBadRequest, nil)
 		return
 	}
+	if input.InitData == "" && a.config.WebAuth {
+		cookie := webCookieHeader(r)
+		binding := r.Header.Get(webBindingHeader)
+		if cookie == "" || len(binding) != 64 || !sameOrigin(r, a.config.Origin) || r.Header.Get("Authorization") != "" || r.Header.Get("X-Telegram-Init-Data") != "" {
+			reply(w, http.StatusUnauthorized, nil)
+			return
+		}
+		// The dashboard resolves the session to a browser profile first.
+		id, status := a.webAccess(r.Context(), cookie, binding)
+		if status != http.StatusOK {
+			reply(w, status, nil)
+			return
+		}
+		a.exchange(w, r, id, input.Ticket, func() int { return http.StatusNoContent })
+		return
+	}
 	maxAge := 5 * time.Minute
 	if r.Header.Get("Authorization") != "" {
 		maxAge += dashboardSessionLifetime
@@ -170,10 +192,12 @@ func (a *app) session(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusUnauthorized, nil)
 		return
 	}
-	a.exchange(w, r, id, input.Ticket, input.InitData)
+	a.exchange(w, r, id, input.Ticket, func() int {
+		return a.access(r.Context(), input.InitData, r.Header.Get("Authorization"))
+	})
 }
 
-func (a *app) exchange(w http.ResponseWriter, r *http.Request, id int64, launch, initData string) {
+func (a *app) exchange(w http.ResponseWriter, r *http.Request, id int64, launch string, access func() int) {
 	browser := a.workers[id]
 	a.mu.Lock()
 	valid := browser != nil && !browser.active && browser.launch.valid(launch)
@@ -182,7 +206,7 @@ func (a *app) exchange(w http.ResponseWriter, r *http.Request, id int64, launch,
 		reply(w, http.StatusUnauthorized, nil)
 		return
 	}
-	if status := a.access(r.Context(), initData, r.Header.Get("Authorization")); status != http.StatusNoContent {
+	if status := access(); status != http.StatusNoContent {
 		reply(w, status, nil)
 		return
 	}
@@ -196,6 +220,7 @@ func (a *app) exchange(w http.ResponseWriter, r *http.Request, id int64, launch,
 	browser.launch = ticket{}
 	delete(a.views, browser.view.token)
 	browser.view = newTicket(45 * time.Second)
+	browser.viewBinding = r.Header.Get(webBindingHeader)
 	token := browser.view.token
 	a.views[token] = browser
 	a.mu.Unlock()
@@ -222,9 +247,51 @@ func (a *app) access(ctx context.Context, initData, authorization string) int {
 	switch res.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNoContent:
 		return res.StatusCode
+	case http.StatusOK:
+		return http.StatusNoContent
 	default:
 		return http.StatusServiceUnavailable
 	}
+}
+
+// webAccess asks the dashboard which browser profile a web session may open.
+func (a *app) webAccess(ctx context.Context, cookie, binding string) (int64, int) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.config.DashboardAPI+dashboardPrefix+"viewer-access", nil)
+	if err != nil {
+		return 0, http.StatusServiceUnavailable
+	}
+	req.Header.Set("Origin", a.config.Origin)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("Cookie", cookie)
+	req.Header.Set(webBindingHeader, binding)
+	res, err := a.client.Do(req)
+	if err != nil {
+		return 0, http.StatusServiceUnavailable
+	}
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case http.StatusOK:
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return 0, res.StatusCode
+	default:
+		return 0, http.StatusServiceUnavailable
+	}
+	var body struct{ Profile int64 }
+	if err := json.NewDecoder(io.LimitReader(res.Body, 512)).Decode(&body); err != nil || body.Profile <= 0 {
+		return 0, http.StatusServiceUnavailable
+	}
+	return body.Profile, http.StatusOK
+}
+
+// webCookieHeader keeps only the web sign-in cookies of an incoming request.
+func webCookieHeader(r *http.Request) string {
+	var kept []string
+	for _, cookie := range r.Cookies() {
+		if slices.Contains(webCookies, cookie.Name) {
+			kept = append(kept, cookie.Name+"="+cookie.Value)
+		}
+	}
+	return strings.Join(kept, "; ")
 }
 
 func (a *app) viewer(w http.ResponseWriter, r *http.Request) {
@@ -254,6 +321,8 @@ func (a *app) viewer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	delete(a.views, token)
+	binding := browser.viewBinding
+	browser.viewBinding = ""
 	browser.view = ticket{}
 	browser.active = true
 	a.mu.Unlock()
@@ -263,6 +332,15 @@ func (a *app) viewer(w http.ResponseWriter, r *http.Request) {
 		a.mu.Unlock()
 	}()
 
+	// A logout, expiry or account change between ticket exchange and the
+	// WebSocket handshake must not open the former patient's browser.
+	if binding != "" {
+		id, status := a.webAccess(r.Context(), webCookieHeader(r), binding)
+		if status != http.StatusOK || a.workers[id] != browser {
+			reply(w, http.StatusForbidden, nil)
+			return
+		}
+	}
 	workerToken, err := a.workerTicket(r.Context(), browser)
 	if err != nil {
 		reply(w, http.StatusServiceUnavailable, nil)
@@ -273,6 +351,7 @@ func (a *app) viewer(w http.ResponseWriter, r *http.Request) {
 	r.Header.Del("Cookie")
 	r.Header.Del("Authorization")
 	r.Header.Del("X-Telegram-Init-Data")
+	r.Header.Del(webBindingHeader)
 	if browser.shared {
 		r.Header.Set("Authorization", "Bearer "+a.config.WorkerKey)
 	}

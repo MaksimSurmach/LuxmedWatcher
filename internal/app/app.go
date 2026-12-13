@@ -31,7 +31,9 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+	"github.com/maksimsurmach/luxmed-watcher/internal/webauth"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 )
 
 type App struct {
@@ -175,6 +177,15 @@ func (a *App) Run(ctx context.Context) error {
 	var dashboard http.Handler
 	if miniApp != nil {
 		dashboardCfg.Origin = miniApp.Origin()
+		dashboardCfg.ProfileKey = func(u model.User) int64 { return u.ProfileKey }
+		web, err := webauth.FromEnv(dashboardCfg.Origin)
+		if err != nil {
+			return err
+		}
+		if web != nil {
+			dashboardCfg.WebAuth = web
+			dashboardCfg.ResolveIdentity = a.resolveWeb(db)
+		}
 		dashboard = duringOwnership(host, miniapp.Dashboard(dashboardCfg, db, browsers, miniApp, runner))
 	}
 	var workers sync.WaitGroup

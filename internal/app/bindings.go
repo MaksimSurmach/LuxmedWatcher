@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -84,11 +85,14 @@ func (a *App) resolveWeb(db *storage.DB) func(context.Context, string, string) (
 				continue
 			}
 			u, err := db.ResolveIdentity(ctx, issuer, subject)
-			if err == nil && u.IsActive() && u.ProfileKey == b.Profile && u.TelegramUserID == b.TelegramID {
+			if err != nil {
+				return model.User{}, err
+			}
+			if u.IsActive() && u.ProfileKey == b.Profile && u.TelegramUserID == b.TelegramID {
 				return u, nil
 			}
 			break
 		}
-		return model.User{}, errors.New("web identity not authorized")
+		return model.User{}, sql.ErrNoRows
 	}
 }

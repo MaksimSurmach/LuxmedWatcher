@@ -41,9 +41,9 @@ export function observeSession(context, {
   };
 }
 
-export function openProfile(profileDir, { headless = false } = {}) {
+export function openProfile(profileDir, { headless = false, channel = 'chrome' } = {}) {
   return chromium.launchPersistentContext(profileDir, {
-    channel: 'chrome',
+    channel: channel || undefined,
     chromiumSandbox: true,
     ignoreDefaultArgs: ['--password-store=basic', '--use-mock-keychain'],
     headless,

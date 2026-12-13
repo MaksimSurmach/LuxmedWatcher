@@ -5,28 +5,27 @@ import { allowedPortalResources, isBookingRequest, readBookingBody } from './por
 import { requestPortalResource } from './direct-session.mjs';
 import { checkPortal, observeSession, portalOrigin } from './session.mjs';
 import { startScreencast } from './screencast-server.mjs';
+import { loadWorkerConfig } from './worker-config.mjs';
 
 const idleTime = { chromium: 15 * 60_000, steel: 15_000 };
-const viewerOrigin = new URL(process.env.LUXMED_VIEWER_URL).origin;
-const key = process.env.LUXMED_WORKER_KEY ?? '';
-if (!/^[a-f0-9]{64}$/i.test(key)) throw new Error('LUXMED_WORKER_KEY must be a 32-byte lowercase hex secret');
-const authorization = Buffer.from(`Bearer ${key}`);
-const mode = process.env.LUXMED_BROWSER_BACKEND ?? 'chromium';
-const profileDir = process.env.LUXMED_PROFILE_DIR ?? '/profiles';
+// Stay below the supervisor's and Compose's stop grace periods.
+const stopTimeout = 25_000;
+let config;
+try {
+  config = loadWorkerConfig();
+} catch (error) {
+  console.error(`browser worker: ${error.message}`);
+  process.exit(78);
+}
+const { viewerOrigin, profileDir, backend: mode } = config;
+const authorization = Buffer.from(`Bearer ${config.key}`);
 let provider;
-switch (mode) {
-case 'chromium': {
+if (mode === 'chromium') {
   const { createChromiumProvider } = await import('./chromium-provider.mjs');
-  provider = await createChromiumProvider({ profileDir, executablePath: process.env.LUXMED_CHROMIUM_PATH || undefined });
-  break;
-}
-case 'steel': {
+  provider = await createChromiumProvider({ profileDir, executablePath: config.chromiumPath });
+} else {
   const { createSteelProvider } = await import('./steel-provider.mjs');
-  provider = await createSteelProvider({ profileDir, baseURL: process.env.STEEL_BASE_URL, cdpURL: process.env.STEEL_CDP_URL || undefined });
-  break;
-}
-default:
-  throw new Error('LUXMED_BROWSER_BACKEND must be chromium or steel');
+  provider = await createSteelProvider({ profileDir, baseURL: config.steelBaseURL, cdpURL: config.steelCdpURL });
 }
 
 const profiles = new Map();
@@ -73,8 +72,18 @@ function deferCleanup(id, entry) {
   entry.idle.unref();
 }
 
-const api = createServer(async (req, res) => {
-  if (req.method === 'GET' && req.url === '/healthz') return reply(res, 200);
+// Shutdown waits for portal and booking requests that already reached LuxMed.
+const inflight = new Set();
+const api = createServer((req, res) => {
+  const task = handleApi(req, res).catch(() => {
+    if (!res.headersSent) reply(res, 503);
+  });
+  inflight.add(task);
+  void task.finally(() => inflight.delete(task));
+});
+
+async function handleApi(req, res) {
+  if (req.method === 'GET' && req.url === '/healthz') return reply(res, stopping ? 503 : 200);
   const address = target(req);
   if (!address) return reply(res, 403);
   const { id, route, search } = address;
@@ -104,7 +113,7 @@ const api = createServer(async (req, res) => {
     entry.busy = false;
     if (!stopping) deferCleanup(id, entry);
   }
-});
+}
 
 const web = createServer((_req, res) => reply(res, 404));
 web.on('upgrade', (req, socket, head) => {
@@ -195,11 +204,41 @@ async function release(entry, handle) {
   }
 }
 
-api.listen(8091, '0.0.0.0');
-web.listen(8092, '0.0.0.0');
-async function stop() {
-  if (stopping) return;
+function listen(server, name, port) {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, config.host, () => {
+      server.off('error', reject);
+      const { address, port: bound } = server.address();
+      console.log(`browser worker ${name} listening on ${address.includes(':') ? `[${address}]` : address}:${bound}`);
+      resolve();
+    });
+  });
+}
+
+try {
+  await listen(api, 'api', config.apiPort);
+  await listen(web, 'viewer', config.viewerPort);
+} catch (error) {
+  console.error(`browser worker: cannot listen: ${error.message}`);
+  api.close();
+  web.close();
+  await provider.close().catch(() => {});
+  process.exit(1);
+}
+
+async function stop(signal) {
+  if (stopping) {
+    // A second signal means the operator does not want to wait for profile saves.
+    console.warn(`browser worker: ${signal} during shutdown, exiting now`);
+    process.exit(1);
+  }
   stopping = true;
+  console.log(`browser worker: ${signal} received, saving profiles and stopping`);
+  setTimeout(() => {
+    console.warn('browser worker: shutdown timed out');
+    process.exit(1);
+  }, stopTimeout).unref();
   for (const entry of profiles.values()) {
     clearTimeout(entry.idle);
     clearTimeout(entry.parkTimer);
@@ -208,10 +247,15 @@ async function stop() {
   }
   api.close();
   web.close();
-  await Promise.allSettled(views);
+  api.closeIdleConnections();
+  await Promise.allSettled([...views, ...inflight]);
   await provider.close().catch(() => {
     console.warn('Could not close the browser provider cleanly');
   });
+  api.closeAllConnections();
+  web.closeAllConnections();
+  console.log('browser worker: stopped');
+  process.exit(0);
 }
-process.on('SIGTERM', () => void stop());
-process.on('SIGINT', () => void stop());
+process.on('SIGTERM', () => void stop('SIGTERM'));
+process.on('SIGINT', () => void stop('SIGINT'));

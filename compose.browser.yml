@@ -1,10 +1,19 @@
+# Legacy single-account VNC browser (tools/browser-session/Dockerfile).
+# Standalone: docker compose -f compose.browser.yml up -d
+# With the Mini App gateway, also set LUXMED_GATEWAY_BROWSER_SHARED=0,
+# LUXMED_GATEWAY_BROWSER_API_URL=http://browser:8091 and
+# LUXMED_GATEWAY_BROWSER_VIEWER_URL=http://browser:8092/vnc (see docs/DEPLOYMENT.md).
 services:
   luxmed-watcher:
-    build: .
-    init: true
+    build:
+      context: .
+      target: slim
     restart: unless-stopped
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
+      LUXMED_BROWSER_MODE: external
       LUXMED_BROWSER_API_URL: http://browser:8091
       LUXMED_VIEWER_URL: ${LUXMED_VIEWER_URL:-http://localhost:18769}
     volumes:
