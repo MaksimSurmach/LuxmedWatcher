@@ -114,6 +114,23 @@ func (b *Bot) SetRunner(runner *scheduler.Runner) {
 
 func (b *Bot) Run(ctx context.Context) error {
 	defer b.workers.Wait()
+	for ctx.Err() == nil {
+		self, err := b.api.GetMe()
+		if err == nil && self.ID == b.api.Self.ID {
+			// Username is read only by the update handlers started below.
+			b.api.Self.UserName = self.UserName
+			break
+		}
+		b.logger.Warn("Telegram identity unavailable, retrying")
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(15 * time.Second):
+		}
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	b.registerCommands()
 	config := tgbotapi.NewUpdate(0)
 	config.Timeout = b.cfg.PollTimeout

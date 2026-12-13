@@ -16,6 +16,8 @@ import (
 )
 
 type Config struct {
+	Bindings               []Binding
+	RecoverEpoch           int64
 	TelegramToken          string
 	DatabasePath           string
 	DatabaseURL            string
@@ -73,6 +75,16 @@ func LoadConfig() (Config, error) {
 		return Config{}, err
 	}
 	cfg.MasterKey = key
+	cfg.Bindings, err = parseBindings(os.Getenv("WATCHER_IDENTITIES"))
+	if err != nil {
+		return Config{}, err
+	}
+	if raw := os.Getenv("WATCHER_RECOVER_OWNER_EPOCH"); raw != "" {
+		cfg.RecoverEpoch, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || cfg.RecoverEpoch <= 0 {
+			return Config{}, fmt.Errorf("expected a positive WATCHER_RECOVER_OWNER_EPOCH")
+		}
+	}
 
 	cfg.BrowserRoutes, err = luxmed.ParseBrowserRoutes(os.Getenv("LUXMED_BROWSER_ROUTES"))
 	if err != nil {
@@ -100,6 +112,15 @@ func LoadConfig() (Config, error) {
 	}
 	if cfg.BrowserRoutes != nil {
 		adminAssigned := false
+		for _, b := range cfg.Bindings {
+			if b.Profile == 0 {
+				continue
+			}
+			if _, ok := cfg.BrowserRoutes[b.Profile]; !ok || cfg.AdminTelegramIDs[b.Profile] {
+				return Config{}, fmt.Errorf("profile requires a distinct browser route")
+			}
+			adminAssigned = true
+		}
 		for id := range cfg.AdminTelegramIDs {
 			_, assigned := cfg.BrowserRoutes[id]
 			adminAssigned = adminAssigned || assigned
@@ -125,9 +146,7 @@ func LoadConfig() (Config, error) {
 			return Config{}, fmt.Errorf("set LUXMED_CONTROL_TELEGRAM_ID to the assigned account")
 		}
 	}
-	if cfg.TelegramToken == "" {
-		return Config{}, fmt.Errorf("TELEGRAM_BOT_TOKEN is required")
-	}
+
 	if !slices.Contains(i18n.SupportedLocales, cfg.DefaultLocale) {
 		return Config{}, fmt.Errorf("DEFAULT_LOCALE must be one of %s", strings.Join(i18n.SupportedLocales, ", "))
 	}

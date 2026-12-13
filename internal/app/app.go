@@ -12,20 +12,26 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/maksimsurmach/luxmed-watcher/adapters/postgres"
+	"github.com/maksimsurmach/luxmed-watcher/adapters/sqlite"
+	"github.com/maksimsurmach/luxmed-watcher/adapters/webhook"
 	"github.com/maksimsurmach/luxmed-watcher/internal/bot"
+	"github.com/maksimsurmach/luxmed-watcher/internal/engine"
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/miniapp"
 	"github.com/maksimsurmach/luxmed-watcher/internal/observability"
 	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
-	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
 )
 
 type App struct {
@@ -46,9 +52,9 @@ func (a *App) Run(ctx context.Context) error {
 	backend := "sqlite"
 	if a.cfg.DatabaseURL != "" {
 		backend = "postgres"
-		db, err = storage.OpenPostgres(ctx, a.cfg.DatabaseURL)
+		db, err = postgres.Open(ctx, a.cfg.DatabaseURL)
 	} else {
-		db, err = storage.Open(ctx, a.cfg.DatabasePath)
+		db, err = sqlite.Open(ctx, a.cfg.DatabasePath)
 	}
 	if err != nil {
 		return err
@@ -66,19 +72,23 @@ func (a *App) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := db.EncryptLegacyLogins(ctx, cryptor); err != nil {
-		return fmt.Errorf("encrypt legacy LuxMed credentials: %w", err)
-	}
-	httpClient := &http.Client{
-		Timeout: time.Duration(a.cfg.PollTimeout+10) * time.Second,
-		// Keep delivery tracing scoped to a single Telegram request.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	api, err := tgbotapi.NewBotAPIWithClient(a.cfg.TelegramToken, tgbotapi.APIEndpoint, telegramHTTP{
-		ctx: ctx, client: httpClient,
-	})
-	if err != nil {
-		return errors.New("connect to Telegram Bot API: check the token and network")
+	var api *tgbotapi.BotAPI
+	if a.cfg.TelegramToken != "" {
+		httpClient := &http.Client{
+			Timeout: time.Duration(a.cfg.PollTimeout+10) * time.Second,
+			// Keep delivery tracing scoped to a single Telegram request.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
+		// Connecting to Telegram must not block opening the engine. Bot.Run
+		// verifies the bot identity and retries getMe before it polls.
+		prefix, secret, ok := strings.Cut(a.cfg.TelegramToken, ":")
+		id, parseErr := strconv.ParseInt(prefix, 10, 64)
+		if !ok || secret == "" || parseErr != nil || id <= 0 {
+			return errors.New("invalid TELEGRAM_BOT_TOKEN")
+		}
+		api = &tgbotapi.BotAPI{Token: a.cfg.TelegramToken, Self: tgbotapi.User{ID: id},
+			Client: telegramHTTP{ctx: ctx, client: httpClient}}
+		api.SetAPIEndpoint(tgbotapi.APIEndpoint)
 	}
 
 	var browsers map[int64]*luxmed.Browser
@@ -107,33 +117,64 @@ func (a *App) Run(ctx context.Context) error {
 		}
 	}
 	profiles := ratings.New(ctx, db)
-	tgBot := bot.New(api, db, catalog, cryptor, bot.Config{
-		Ratings:          profiles,
-		DefaultLocale:    a.cfg.DefaultLocale,
-		AdminTelegramIDs: a.cfg.AdminTelegramIDs,
-		MinimumInterval:  a.cfg.MinimumInterval,
-		DefaultInterval:  a.cfg.DefaultInterval,
-		PollTimeout:      a.cfg.PollTimeout,
-		Browsers:         browsers,
-		MiniApp:          miniApp,
-		MiniAppLink:      a.cfg.MiniAppLink,
-		MenuClient:       telegramHTTP{ctx: ctx, client: &http.Client{Timeout: 3 * time.Second}},
-	}, a.logger)
-	runner := scheduler.NewRunner(db, cryptor, tgBot, a.cfg.MinimumInterval, a.cfg.NotificationCooldown, a.cfg.EnableRawLuxMedPayload)
-	runner.UseBrowsers(browsers)
-	runner.ObserveDoctors = profiles.ObserveAppointments
-	tgBot.SetRunner(runner)
-	watcher := scheduler.New(db, runner, 15*time.Second, a.cfg.HistoryRetention, a.logger)
-
+	opts := engine.Options{
+		Config: engine.Config{
+			MinimumInterval: a.cfg.MinimumInterval, NotificationCooldown: a.cfg.NotificationCooldown,
+			HistoryRetention: a.cfg.HistoryRetention, Logger: a.logger, RecoverEpoch: a.cfg.RecoverEpoch,
+			Senders: map[delivery.Route]delivery.Sender{},
+		},
+		Browsers: browsers, RawPayloads: a.cfg.EnableRawLuxMedPayload,
+		ObserveDoctors: profiles.ObserveAppointments,
+	}
+	if err = webhook.RegisterFromEnv(opts.Senders); err != nil {
+		return err
+	}
+	var tgBot *bot.Bot
+	if api != nil {
+		tgBot = bot.New(api, db, catalog, cryptor, bot.Config{
+			Ratings:          profiles,
+			DefaultLocale:    a.cfg.DefaultLocale,
+			AdminTelegramIDs: a.cfg.AdminTelegramIDs,
+			MinimumInterval:  a.cfg.MinimumInterval,
+			DefaultInterval:  a.cfg.DefaultInterval,
+			PollTimeout:      a.cfg.PollTimeout,
+			Browsers:         browsers,
+			MiniApp:          miniApp,
+			MiniAppLink:      a.cfg.MiniAppLink,
+			MenuClient:       telegramHTTP{ctx: ctx, client: &http.Client{Timeout: 3 * time.Second}},
+		}, a.logger)
+		opts.Notifier = tgBot
+		opts.Senders[delivery.Route{Channel: "telegram", Instance: "default"}] = tgBot
+	}
+	host, err := engine.Open(ctx, db, cryptor, opts)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := host.Close(); err != nil {
+			a.logger.Error("release engine ownership", "err", err)
+		}
+	}()
+	ctx = host.Context()
+	if err = a.provision(ctx, db); err != nil {
+		return err
+	}
+	runner := host.Runner
+	if tgBot != nil {
+		tgBot.SetRunner(runner)
+	}
 	dashboardCfg := miniapp.DashboardConfig{
 		Ratings:         profiles,
 		MinimumInterval: a.cfg.MinimumInterval,
 		DefaultInterval: a.cfg.DefaultInterval,
-		SyncAppMenu:     tgBot.SyncAppMenu,
+	}
+	if tgBot != nil {
+		dashboardCfg.SyncAppMenu = tgBot.SyncAppMenu
+		dashboardCfg.BotID = api.Self.ID
 	}
 	var dashboard http.Handler
 	if miniApp != nil {
-		dashboardCfg.Origin, dashboardCfg.BotID = miniApp.Origin(), api.Self.ID
+		dashboardCfg.Origin = miniApp.Origin()
 		dashboard = miniapp.Dashboard(dashboardCfg, db, browsers, miniApp, runner)
 	}
 	var workers sync.WaitGroup
@@ -162,18 +203,16 @@ func (a *App) Run(ctx context.Context) error {
 			}
 		})
 	}
-	workers.Add(2)
-	go func() {
-		defer workers.Done()
-		observability.RunHealth(ctx, a.cfg.HealthAddr, db.Ping, dashboard, a.logger)
-	}()
-	go func() {
-		defer workers.Done()
-		watcher.Run(ctx)
-	}()
-
-	a.logger.Info("luxmed watcher started", "bot", api.Self.UserName, "db", backend)
-	err = tgBot.Run(ctx)
+	workers.Go(func() { observability.RunHealth(ctx, a.cfg.HealthAddr, db.Ping, dashboard, a.logger) })
+	if tgBot != nil {
+		workers.Go(func() {
+			if err := tgBot.Run(ctx); err != nil {
+				a.logger.Warn("Telegram polling stopped", "err", err)
+			}
+		})
+	}
+	a.logger.Info("watcher started", "telegram", tgBot != nil, "db", backend)
+	err = host.Run()
 	stop()
 	workers.Wait()
 	return err
