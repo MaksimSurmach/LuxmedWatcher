@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS watches (
 	user_id %[5]s NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	name TEXT NOT NULL,
 	auto_book BOOLEAN NOT NULL DEFAULT FALSE,
+	config_version BIGINT NOT NULL DEFAULT 1 CHECK (config_version > 0),
 	status TEXT NOT NULL CHECK (status IN ('%[1]s','%[2]s','%[3]s')),
 	city_id INTEGER NOT NULL,
 	city_name TEXT NOT NULL,
@@ -141,6 +142,7 @@ CREATE TABLE IF NOT EXISTS appointment_history (
 
 CREATE TABLE IF NOT EXISTS bookings (
 	id %[4]s,
+	attempt_key TEXT NOT NULL UNIQUE,
 	user_id %[5]s NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	watch_id %[5]s NOT NULL REFERENCES watches(id),
 	slot_id %[5]s NOT NULL,

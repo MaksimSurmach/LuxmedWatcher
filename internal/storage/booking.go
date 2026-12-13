@@ -32,16 +32,16 @@ func (db *DB) ClaimBooking(ctx context.Context, user domain.User, watch domain.W
 	var booking domain.Booking
 	err := db.withCredentialRevision(ctx, user, func(tx *sql.Tx) error {
 		// Serialize mutations with search edits, including on PostgreSQL.
-		query := `SELECT updated_at FROM watches WHERE id=$1 AND user_id=$2 AND status='active'
+		query := `SELECT config_version FROM watches WHERE id=$1 AND user_id=$2 AND status='active'
 			AND (NOT $3 OR auto_book)`
 		if db.postgres {
 			query += " FOR UPDATE"
 		}
-		var revision time.Time
+		var revision int64
 		if err := tx.QueryRowContext(ctx, query, watch.ID, user.ID, automatic).Scan(&revision); err != nil {
 			return err
 		}
-		if !revision.Equal(watch.UpdatedAt) {
+		if revision != watch.ConfigVersion {
 			return sql.ErrNoRows
 		}
 		place := cmp.Or(slot.Address, slot.FacilityName)
@@ -63,18 +63,13 @@ func (db *DB) ClaimBooking(ctx context.Context, user domain.User, watch domain.W
 }
 
 func (db *DB) WithdrawSlot(ctx context.Context, user domain.User, watch domain.Watch, slot domain.AppointmentHistory, searchedAt time.Time) error {
-	revision := "updated_at=$5"
-	args := []any{watch.ID, user.ID, slot.Fingerprint, searchedAt.UTC(), watch.UpdatedAt}
-	if !db.postgres {
-		revision = "updated_at IN ($5,$6)"
-		args = append(args, watch.UpdatedAt.UTC().String())
-	}
+	args := []any{watch.ID, user.ID, slot.Fingerprint, searchedAt.UTC(), watch.ConfigVersion}
 	return db.withCredentialRevision(ctx, user, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE appointment_history SET status='expired'
 			WHERE fingerprint=$3 AND status NOT IN ('hidden','expired')
 			AND watch_id IN (SELECT id FROM watches WHERE user_id=$2)
 			AND `+db.dateTimeSQL("last_seen_at")+` <= `+db.dateTimeSQL("$4")+`
-			AND EXISTS (SELECT 1 FROM watches WHERE id=$1 AND user_id=$2 AND `+revision+`)`, args...)
+			AND EXISTS (SELECT 1 FROM watches WHERE id=$1 AND user_id=$2 AND config_version=$5)`, args...)
 		return err
 	})
 }
@@ -138,7 +133,7 @@ func (db *DB) FinishBooking(ctx context.Context, booking domain.Booking, watch d
 	kind := "confirmed"
 	if watch.AutoBook {
 		// Watch writers lock the watch before invalidating its slots.
-		stopped, err := db.stopBookedWatch(ctx, tx, booking, watch.UpdatedAt, now)
+		stopped, err := db.stopBookedWatch(ctx, tx, booking, watch.ConfigVersion, now)
 		if err != nil {
 			return err
 		}
@@ -179,17 +174,11 @@ func (db *DB) lockBookingOwner(ctx context.Context, tx *sql.Tx, userID int64) er
 	return tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&id)
 }
 
-func (db *DB) stopBookedWatch(ctx context.Context, tx *sql.Tx, booking domain.Booking, revision, now time.Time) (bool, error) {
-	query := `UPDATE watches SET status='paused',auto_book=FALSE,updated_at=$1,last_checked_at=$1,last_success_at=$1,last_error=''
-		WHERE id=$2 AND user_id=$3 AND status='active' AND auto_book AND `
-	args := []any{now.UTC(), booking.WatchID, booking.UserID, revision}
-	if db.postgres {
-		query += "updated_at=$4"
-	} else {
-		query += "updated_at IN ($4,$5)"
-		args = append(args, revision.UTC().String())
-	}
-	err := requireOneRow(tx.ExecContext(ctx, query, args...))
+func (db *DB) stopBookedWatch(ctx context.Context, tx *sql.Tx, booking domain.Booking, version int64, now time.Time) (bool, error) {
+	err := requireOneRow(tx.ExecContext(ctx, `UPDATE watches SET status='paused',auto_book=FALSE,updated_at=$1,
+		config_version=config_version+1,last_checked_at=$1,last_success_at=$1,last_error=''
+		WHERE id=$2 AND user_id=$3 AND status='active' AND auto_book AND config_version=$4`,
+		now.UTC(), booking.WatchID, booking.UserID, version))
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -259,9 +248,12 @@ func (db *DB) UserBookings(ctx context.Context, userID int64, now time.Time) ([]
 	return bookings, rows.Err()
 }
 
-func (db *DB) SetWatchAutoBook(ctx context.Context, userID, id int64, enabled bool) error {
-	return requireOneRow(db.sql.ExecContext(ctx, `UPDATE watches SET auto_book=$3,updated_at=CASE WHEN auto_book <> $3 THEN $4 ELSE updated_at END
-		WHERE user_id=$1 AND id=$2 AND status <> 'deleted'`, userID, id, enabled, time.Now().UTC()))
+func (db *DB) SetWatchAutoBook(ctx context.Context, userID, id, version int64, enabled bool) error {
+	return requireOneRow(db.sql.ExecContext(ctx, `UPDATE watches SET auto_book=$3,
+		updated_at=CASE WHEN auto_book <> $3 THEN $4 ELSE updated_at END,
+		config_version=CASE WHEN auto_book <> $3 THEN config_version+1 ELSE config_version END
+		WHERE user_id=$1 AND id=$2 AND status <> 'deleted' AND config_version=$5`,
+		userID, id, enabled, time.Now().UTC(), version))
 }
 
 type BookingMessage struct {
