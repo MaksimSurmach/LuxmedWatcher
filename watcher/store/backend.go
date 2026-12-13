@@ -1,0 +1,21 @@
+package store
+
+import (
+	"context"
+
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
+)
+
+// EngineBackend supplies all operations required by a running engine and its
+// authenticated sessions. The host retains responsibility for closing the store.
+type EngineBackend interface {
+	Operations
+	watches.Store
+	ResolveIdentity(context.Context, string, string) (model.User, error)
+	ForgetCredentials(context.Context, model.User) error
+	RecentHistory(context.Context, int64, int, int) ([]model.AppointmentHistory, error)
+	HideAppointmentHistory(context.Context, int64, int64) error
+	SavePreferences(context.Context, int64, string, model.City, model.RatingChanges) error
+	City(context.Context, int) (model.City, error)
+}

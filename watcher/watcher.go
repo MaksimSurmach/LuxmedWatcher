@@ -19,16 +19,10 @@ import (
 
 // Backend is composed of the transactional ports and user-scoped queries.
 // Hosts close their own backend after Close.
-type Backend interface {
-	store.Operations
-	watches.Store
-	ResolveIdentity(context.Context, string, string) (model.User, error)
-	ForgetCredentials(context.Context, model.User) error
-	RecentHistory(context.Context, int64, int, int) ([]model.AppointmentHistory, error)
-	HideAppointmentHistory(context.Context, int64, int64) error
-	SavePreferences(context.Context, int64, string, model.City, model.RatingChanges) error
-	City(context.Context, int) (model.City, error)
-}
+type Backend = store.EngineBackend
+
+// ErrAlreadyRun signals a duplicate call to Engine.Run.
+var ErrAlreadyRun = engine.ErrAlreadyRun
 
 type Config struct {
 	MasterKey                                               []byte
@@ -59,7 +53,10 @@ func Open(parent context.Context, db Backend, cfg Config) (*Engine, error) {
 	return &Engine{host: h}, nil
 }
 
-func (e *Engine) Run() error   { return e.host.Run() }
+func (e *Engine) Run() error { return e.host.Run() }
+
+// Close cancels and drains workers and session operations before releasing
+// ownership. Call from the host, outside engine callbacks.
 func (e *Engine) Close() error { return e.host.Close() }
 
 // Session carries a verified external identity, never an owner ID from input.
@@ -72,79 +69,100 @@ type Session struct {
 
 func (e *Engine) Session(ctx context.Context, issuer, subject string) (*Session, error) {
 	s := &Session{h: e.host, issuer: issuer, subject: subject}
-	u, err := s.user(ctx)
+	_, u, done, err := s.begin(ctx)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	s.owner = u.ID
 	return s, nil
 }
 
-func (s *Session) user(ctx context.Context) (model.User, error) {
-	if err := s.h.Context().Err(); err != nil {
-		return model.User{}, err
+// begin keeps identity resolution and the whole operation in one admission.
+// Every successful caller must defer done and pass the linked context onward.
+func (s *Session) begin(ctx context.Context) (context.Context, model.User, func(), error) {
+	ctx, done, err := s.h.Begin(ctx)
+	if err != nil {
+		return nil, model.User{}, nil, err
 	}
 	u, err := s.h.DB.ResolveIdentity(ctx, s.issuer, s.subject)
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil && (!u.IsActive() || s.owner != 0 && u.ID != s.owner) {
+		err = watches.ErrForbidden
+	}
 	if err != nil {
-		return model.User{}, err
+		done()
+		return nil, model.User{}, nil, err
 	}
-	if !u.IsActive() || s.owner != 0 && u.ID != s.owner {
-		return model.User{}, watches.ErrForbidden
-	}
-	return u, nil
+	return ctx, u, done, nil
 }
 
 func (s *Session) Watches(ctx context.Context) ([]model.Watch, error) {
-	u, err := s.user(ctx)
+	ctx, u, done, err := s.begin(ctx)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	return s.h.DB.WatchesByUser(ctx, u.ID)
 }
+
 func (s *Session) CreateWatch(ctx context.Context, w model.Watch) (int64, error) {
-	u, err := s.user(ctx)
+	ctx, u, done, err := s.begin(ctx)
 	if err != nil {
 		return 0, err
 	}
+	defer done()
 	return s.h.Watches.Create(ctx, u, w)
 }
+
 func (s *Session) UpdateFilters(ctx context.Context, w model.Watch) error {
-	u, err := s.user(ctx)
+	ctx, u, done, err := s.begin(ctx)
 	if err != nil {
 		return err
 	}
+	defer done()
 	return s.h.Watches.UpdateFilters(ctx, u, w)
 }
+
 func (s *Session) SetAutoBook(ctx context.Context, id, version int64, enabled bool) error {
-	u, err := s.user(ctx)
+	ctx, u, done, err := s.begin(ctx)
 	if err != nil {
 		return err
 	}
+	defer done()
 	return s.h.Watches.SetAutoBook(ctx, u, id, version, enabled)
 }
+
 func (s *Session) SetStatus(ctx context.Context, id, version int64, status model.WatchStatus) error {
-	u, err := s.user(ctx)
+	ctx, u, done, err := s.begin(ctx)
 	if err != nil {
 		return err
 	}
+	defer done()
 	return s.h.Watches.SetStatus(ctx, u, id, version, status)
 }
+
 func (s *Session) CheckNow(ctx context.Context, id int64) (int, error) {
-	u, err := s.user(ctx)
+	ctx, u, done, err := s.begin(ctx)
 	if err != nil {
 		return 0, err
 	}
+	defer done()
 	w, err := s.h.Watches.Get(ctx, u, id)
 	if err != nil {
 		return 0, err
 	}
 	return s.h.Runner.ManualCheck(ctx, w)
 }
+
 func (s *Session) Slots(ctx context.Context, limit, offset int) ([]model.AppointmentHistory, error) {
-	u, err := s.user(ctx)
+	ctx, u, done, err := s.begin(ctx)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	if limit < 1 || limit > 100 || offset < 0 {
 		return nil, watches.ErrInvalid
 	}
@@ -155,67 +173,83 @@ func (s *Session) Slots(ctx context.Context, limit, offset int) ([]model.Appoint
 	}
 	return items, err
 }
+
 func (s *Session) HideSlot(ctx context.Context, id int64) error {
-	u, err := s.user(ctx)
+	ctx, u, done, err := s.begin(ctx)
 	if err != nil {
 		return err
 	}
+	defer done()
 	return s.h.DB.HideAppointmentHistory(ctx, u.ID, id)
 }
+
 func (s *Session) BookSlot(ctx context.Context, id int64) (model.Booking, error) {
-	u, err := s.user(ctx)
+	ctx, u, done, err := s.begin(ctx)
 	if err != nil {
 		return model.Booking{}, err
 	}
+	defer done()
 	b, _, err := s.h.Runner.BookSlot(ctx, u, id)
 	b.AttemptKey = ""
 	return b, err
 }
+
 func (s *Session) Bookings(ctx context.Context) ([]model.Booking, error) {
-	u, err := s.user(ctx)
+	ctx, u, done, err := s.begin(ctx)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	bs, err := s.h.DB.UserBookings(ctx, u.ID, time.Now())
 	for i := range bs {
 		bs[i].AttemptKey = ""
 	}
 	return bs, err
 }
+
 func (s *Session) SetReminders(ctx context.Context, id int64, enabled bool) error {
-	u, err := s.user(ctx)
+	ctx, u, done, err := s.begin(ctx)
 	if err != nil {
 		return err
 	}
+	defer done()
 	_, err = s.h.DB.SetBookingReminders(ctx, u.ID, id, enabled, time.Now())
 	return err
 }
+
 func (s *Session) SignIn(ctx context.Context, creds portal.Credentials) error {
-	u, err := s.user(ctx)
+	ctx, u, done, err := s.begin(ctx)
 	if err != nil {
 		return err
 	}
+	defer done()
 	return s.h.Runner.SaveCredentials(ctx, u, creds)
 }
+
 func (s *Session) CheckAccess(ctx context.Context) error {
-	u, err := s.user(ctx)
+	ctx, u, done, err := s.begin(ctx)
 	if err != nil {
 		return err
 	}
+	defer done()
 	return s.h.Runner.CheckWatchAccount(ctx, u)
 }
+
 func (s *Session) ForgetCredentials(ctx context.Context) error {
-	u, err := s.user(ctx)
+	ctx, u, done, err := s.begin(ctx)
 	if err != nil {
 		return err
 	}
+	defer done()
 	return s.h.DB.ForgetCredentials(ctx, u)
 }
+
 func (s *Session) Preferences(ctx context.Context, locale string, cityID int, changes model.RatingChanges) error {
-	u, err := s.user(ctx)
+	ctx, u, done, err := s.begin(ctx)
 	if err != nil {
 		return err
 	}
+	defer done()
 	switch locale {
 	case "en", "pl", "ru", "be", "uk":
 	default:
@@ -231,27 +265,31 @@ func (s *Session) Preferences(ctx context.Context, locale string, cityID int, ch
 	return s.h.DB.SavePreferences(ctx, u.ID, locale, city, changes)
 }
 
-func catalog[T any](ctx context.Context, s *Session, lookup func(portal.Client) (T, error)) (T, error) {
+func catalog[T any](ctx context.Context, s *Session, lookup func(context.Context, portal.Client) (T, error)) (T, error) {
 	var value T
-	u, err := s.user(ctx)
+	ctx, u, done, err := s.begin(ctx)
 	if err != nil {
 		return value, err
 	}
+	defer done()
 	err = s.h.Runner.WithLuxMedClient(ctx, u, func(c portal.Client) error {
 		var e error
-		value, e = lookup(c)
+		value, e = lookup(ctx, c)
 		return e
 	})
 	return value, err
 }
+
 func (s *Session) Cities(ctx context.Context) ([]model.City, error) {
-	return catalog(ctx, s, func(c portal.Client) ([]model.City, error) { return c.GetCities(ctx) })
+	return catalog(ctx, s, func(ctx context.Context, c portal.Client) ([]model.City, error) { return c.GetCities(ctx) })
 }
+
 func (s *Session) Services(ctx context.Context) ([]model.Service, error) {
-	return catalog(ctx, s, func(c portal.Client) ([]model.Service, error) { return c.GetServices(ctx) })
+	return catalog(ctx, s, func(ctx context.Context, c portal.Client) ([]model.Service, error) { return c.GetServices(ctx) })
 }
+
 func (s *Session) Providers(ctx context.Context, cityID, serviceID int) (model.DoctorsAndFacilities, error) {
-	return catalog(ctx, s, func(c portal.Client) (model.DoctorsAndFacilities, error) {
+	return catalog(ctx, s, func(ctx context.Context, c portal.Client) (model.DoctorsAndFacilities, error) {
 		return c.GetDoctorsAndFacilities(ctx, cityID, serviceID)
 	})
 }

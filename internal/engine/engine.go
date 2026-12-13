@@ -19,16 +19,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
 )
 
-type Backend interface {
-	store.Operations
-	watches.Store
-	ResolveIdentity(context.Context, string, string) (model.User, error)
-	ForgetCredentials(context.Context, model.User) error
-	RecentHistory(context.Context, int64, int, int) ([]model.AppointmentHistory, error)
-	HideAppointmentHistory(context.Context, int64, int64) error
-	SavePreferences(context.Context, int64, string, model.City, model.RatingChanges) error
-	City(context.Context, int) (model.City, error)
-}
+var ErrAlreadyRun = errors.New("watcher engine already started")
 
 type Config struct {
 	MinimumInterval, NotificationCooldown, HistoryRetention time.Duration
@@ -49,18 +40,21 @@ type Options struct {
 type Host struct {
 	Runner       *scheduler.Runner
 	Watches      watches.Service
-	DB           Backend
+	DB           store.EngineBackend
 	scheduler    *scheduler.Scheduler
 	owner        store.Owner
 	ctx          context.Context
 	cancel       context.CancelFunc
 	done         chan struct{}
 	heartbeatErr error
+	gate         sync.Mutex
+	started      bool
+	active       sync.WaitGroup
 	closeOnce    sync.Once
 	closeErr     error
 }
 
-func Open(ctx context.Context, db Backend, key *security.Cryptor, cfg Options) (*Host, error) {
+func Open(ctx context.Context, db store.EngineBackend, key *security.Cryptor, cfg Options) (*Host, error) {
 	if db == nil || key == nil || cfg.MinimumInterval <= 0 || cfg.NotificationCooldown < 0 || cfg.HistoryRetention < 0 || cfg.RecoverEpoch < 0 {
 		return nil, errors.New("invalid engine configuration")
 	}
@@ -101,7 +95,47 @@ func Open(ctx context.Context, db Backend, key *security.Cryptor, cfg Options) (
 }
 
 func (h *Host) Context() context.Context { return h.ctx }
+
+// Begin links a request lifetime to the owner without losing the caller's
+// values or deadline. Admission and Close share a gate so Wait never races with
+// a positive Add on an empty group.
+func (h *Host) Begin(ctx context.Context) (context.Context, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	h.gate.Lock()
+	defer h.gate.Unlock()
+	if err := h.ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	h.active.Add(1)
+	request, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(h.ctx, cancel)
+	return request, func() {
+		stop()
+		cancel()
+		h.active.Done()
+	}, nil
+}
+
 func (h *Host) Run() error {
+	h.gate.Lock()
+	if h.started {
+		h.gate.Unlock()
+		return ErrAlreadyRun
+	}
+	if err := h.ctx.Err(); err != nil {
+		h.gate.Unlock()
+		<-h.done
+		if h.heartbeatErr != nil {
+			return h.heartbeatErr
+		}
+		return err
+	}
+	h.started = true
+	h.active.Add(1)
+	h.gate.Unlock()
+	defer h.active.Done()
 	h.scheduler.Run(h.ctx)
 	<-h.done
 	return h.heartbeatErr
@@ -110,7 +144,10 @@ func (h *Host) Run() error {
 // Close releases the epoch after all work has stopped. The caller owns the database.
 func (h *Host) Close() error {
 	h.closeOnce.Do(func() {
+		h.gate.Lock()
 		h.cancel()
+		h.gate.Unlock()
+		h.active.Wait()
 		<-h.done
 		ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()
