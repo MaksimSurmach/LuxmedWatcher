@@ -22,10 +22,24 @@ func mainKeyboard(c *i18n.Catalog, locale string) tgbotapi.InlineKeyboardMarkup 
 	)
 }
 
-func settingsKeyboard(c *i18n.Catalog, locale string) tgbotapi.InlineKeyboardMarkup {
+func (b *Bot) showSettings(user domain.User) {
+	b.send(user, b.catalog.T(user.Locale, "settings.title")+"\n\n"+b.catalog.T(user.Locale, "settings.ratings_note"), settingsKeyboard(b.catalog, user))
+}
+
+func settingsKeyboard(c *i18n.Catalog, user domain.User) tgbotapi.InlineKeyboardMarkup {
+	locale := user.Locale
+	toggle := func(label, prefix string, on bool) []tgbotapi.InlineKeyboardButton {
+		mark, next := "○ ", "on"
+		if on {
+			mark, next = "✓ ", "off"
+		}
+		return tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData(mark+label, prefix+":"+next))
+	}
 	return tgbotapi.NewInlineKeyboardMarkup(
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData(c.T(locale, "button.language"), "settings:language")),
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData(c.T(locale, "button.city"), "settings:city")),
+		toggle(c.T(locale, "settings.ratings"), "ratings", user.Ratings.Enabled),
+		toggle(c.T(locale, "settings.source")+" · ZnanyLekarz", "znany", user.Ratings.ZnanyLekarz),
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData(c.T(locale, "button.menu"), "menu")),
 	)
 }

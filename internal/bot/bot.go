@@ -23,12 +23,14 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/procedures"
+	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
 )
 
 type Config struct {
+	Ratings          *ratings.Service
 	DefaultLocale    string
 	AdminTelegramIDs map[int64]bool
 	MinimumInterval  time.Duration
@@ -173,11 +175,19 @@ func (b *Bot) NotifyAppointments(ctx context.Context, user domain.User, watch do
 	if len(histories) == 0 {
 		return 0, nil
 	}
-	text, shown := b.appointmentNotification(user.Locale, watch, histories, total, maxNotificationSlots)
+	count := max(total, len(histories))
+	if user.Ratings.Enabled && user.Ratings.ZnanyLekarz {
+		histories = slices.Clone(histories)
+		limit := maxNotificationSlots
+		if count > maxNotificationSlots {
+			limit = previewNotificationSlots
+		}
+		b.cfg.Ratings.Enrich(ctx, user.Ratings, histories[:min(limit, len(histories))])
+	}
+	text, shown := b.appointmentNotification(user.Locale, watch, histories, count, maxNotificationSlots)
 	msg := tgbotapi.NewMessage(user.TelegramChatID, text)
 	msg.ParseMode = tgbotapi.ModeHTML
 	msg.DisableWebPagePreview = true
-	count := max(total, len(histories))
 	booking := miniAppButton{InlineKeyboardButton: tgbotapi.NewInlineKeyboardButtonURL(
 		b.catalog.T(user.Locale, "button.book_portal"), portalURL(histories[0].BookingURL),
 	)}
@@ -397,7 +407,7 @@ func (b *Bot) handleCommand(ctx context.Context, user domain.User, msg *tgbotapi
 	case "book":
 		b.showBooking(user)
 	case "settings":
-		b.send(user, b.catalog.T(user.Locale, "settings.title"), settingsKeyboard(b.catalog, user.Locale))
+		b.showSettings(user)
 	case "language":
 		b.showLanguage(user)
 	case "help":
@@ -473,7 +483,7 @@ func (b *Bot) handleText(ctx context.Context, user domain.User, text string) {
 			b.showIntervalStep(user, state)
 			return
 		}
-		b.previewWatch(user, state, time.Duration(minutes)*time.Minute)
+		b.previewWatch(ctx, user, state, time.Duration(minutes)*time.Minute)
 	case flowWatchDoctor:
 		return
 	case flowWatchFacility:
@@ -557,7 +567,7 @@ func (b *Bot) handleAction(ctx context.Context, telegramID int64, data string, a
 		state := b.getFlow(user.TelegramUserID)
 		if state != nil && state.Kind == flowWatchConfirm {
 			state.Watch.AutoBook = !state.Watch.AutoBook
-			b.previewWatch(user, state, time.Duration(state.Watch.CheckIntervalSeconds)*time.Second)
+			b.previewWatch(ctx, user, state, time.Duration(state.Watch.CheckIntervalSeconds)*time.Second)
 		}
 	case strings.HasPrefix(data, "lang:"):
 		locale := strings.TrimPrefix(data, "lang:")
@@ -635,7 +645,18 @@ func (b *Bot) handleAction(ctx context.Context, telegramID int64, data string, a
 	case data == "history":
 		b.showHistory(ctx, user)
 	case data == "settings":
-		b.send(user, b.catalog.T(user.Locale, "settings.title"), settingsKeyboard(b.catalog, user.Locale))
+		b.showSettings(user)
+	case data == "ratings:on" || data == "ratings:off" || data == "znany:on" || data == "znany:off":
+		if strings.HasPrefix(data, "ratings:") {
+			user.Ratings.Enabled = data == "ratings:on"
+		} else {
+			user.Ratings.ZnanyLekarz = data == "znany:on"
+		}
+		if err := b.db.SetRatingSettings(ctx, user.ID, user.Ratings); err != nil {
+			b.send(user, b.catalog.T(user.Locale, "errors.generic"), nil)
+			return
+		}
+		b.showSettings(user)
 	case data == "settings:language":
 		b.showLanguage(user)
 	case data == "settings:city":
@@ -755,7 +776,7 @@ func (b *Bot) handleAction(ctx context.Context, telegramID int64, data string, a
 			}
 			interval = time.Duration(minutes) * time.Minute
 		}
-		b.previewWatch(user, b.getFlow(user.TelegramUserID), interval)
+		b.previewWatch(ctx, user, b.getFlow(user.TelegramUserID), interval)
 	case strings.HasPrefix(data, "confirm:"):
 		b.finishWatch(ctx, user, strings.TrimPrefix(data, "confirm:"))
 	case strings.HasPrefix(data, "fac:"):
@@ -1863,6 +1884,9 @@ func (b *Bot) showWatch(ctx context.Context, user domain.User, watch domain.Watc
 		b.catalog.T(user.Locale, "watch.status."+string(watch.Status)), last, count)
 	text := summary + "\n" + status
 	markup := watchKeyboard(b.catalog, user.Locale, watch)
+	if rating := b.cfg.Ratings.ForWatch(ctx, user.Ratings, watch); rating != nil {
+		markup.InlineKeyboard = append([][]tgbotapi.InlineKeyboardButton{ratingButton(rating)}, markup.InlineKeyboard...)
+	}
 	pass := widgetPass{
 		State:  b.catalog.T(user.Locale, "watch.status."+string(watch.Status)),
 		Tone:   string(watch.Status),

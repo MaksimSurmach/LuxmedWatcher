@@ -1,0 +1,167 @@
+package ratings
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
+	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+)
+
+const sample = `<script type="application/ld+json">
+{"@type":"BreadcrumbList","itemListElement":[{},{"name":"Kardiolog"},{"name":"Łódź"},{"name":"Anna Żuk"}]}
+</script>
+<script type="application/ld+json">
+{"@type":"Organization","aggregateRating":{"ratingValue":1,"reviewCount":321,"bestRating":5}}
+</script>
+<script type="application/ld+json">
+{"@type":"Physician","name":"dr n. med. Anna Żuk","url":"https://www.znanylekarz.pl/profil/anna-zuk","aggregateRating":{"ratingValue":4.8,"reviewCount":57,"bestRating":5}}
+</script>`
+
+type transport func(*http.Request) (*http.Response, error)
+
+func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func testService(t *testing.T, status int, body string) (*Service, *atomic.Int32) {
+	t.Helper()
+	db, err := storage.Open(t.Context(), filepath.Join(t.TempDir(), "ratings.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	s := New(t.Context(), db)
+	calls := new(atomic.Int32)
+	s.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		if r.Method != "GET" || r.URL.String() != profileBase+"anna-zuk" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.Body != nil {
+			t.Errorf("unexpected profile request %v", r.URL)
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"Location": {"https://example.org/"}}}, nil
+	})
+	return s, calls
+}
+
+var enabled = domain.RatingSettings{Enabled: true, ZnanyLekarz: true}
+var watch = domain.Watch{DoctorMode: domain.DoctorModeExact, DoctorName: "lek. Anna Żuk", CityName: "Łódź", ServiceName: "Konsultacja kardiologiczna"}
+
+func TestSharedProfileAndIdentity(t *testing.T) {
+	ctx := t.Context()
+	s, calls := testService(t, 200, sample)
+	for _, prefs := range []domain.RatingSettings{{ZnanyLekarz: true}, {Enabled: true}} {
+		if s.ForWatch(ctx, prefs, watch) != nil {
+			t.Fatal("disabled rating")
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatal("disabled lookup")
+	}
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Go(func() {
+			r := s.ForWatch(ctx, enabled, watch)
+			if r == nil || r.Score != 4.8 || r.Reviews != 57 || r.URL != profileBase+"anna-zuk" {
+				t.Errorf("rating: %+v", r)
+			}
+		})
+	}
+	wg.Wait()
+	restarted := New(ctx, s.db)
+	restarted.client = s.client
+	items := make([]domain.AppointmentHistory, 6)
+	for i := range items {
+		items[i].DoctorName = "Anna Żuk"
+		items[i].CityName = "Łódź"
+	}
+	items[2].DoctorName = "Anna Zuk"
+	items[3].CityName = "Warszawa"
+	items[4].ServiceName = "Konsultacja dermatologiczna"
+	items[5].DoctorName = "../arbitrary"
+	restarted.Enrich(ctx, enabled, items)
+	for i, item := range items {
+		if (item.Rating != nil) != (i < 2) {
+			t.Errorf("slot %d: %+v", i, item.Rating)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Errorf("got %d requests", calls.Load())
+	}
+	if _, err := s.db.DoctorProfile(ctx, source, "anna-zuk", time.Now().Add(6*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.SaveDoctorProfile(ctx, source, "anna-zuk", "{}", time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if restarted.ForWatch(ctx, enabled, watch) == nil || calls.Load() != 2 {
+		t.Error("expired profile was not refreshed")
+	}
+}
+
+func TestMissAndFailureCooldown(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		ttl    time.Duration
+	}{
+		{"missing", 404, "", 24 * time.Hour},
+		{"unrated", 200, strings.Replace(sample, "4.8", "0", 1), 24 * time.Hour},
+		{"wrong URL", 200, strings.Replace(sample, "www.znanylekarz.pl", "example.com", 1), 15 * time.Minute},
+		{"ambiguous", 200, sample + sample, 15 * time.Minute},
+		{"changed markup", 200, "<html></html>", 15 * time.Minute},
+		{"redirect", 302, "", 15 * time.Minute},
+		{"unavailable", 503, "", 15 * time.Minute},
+		{"limited", 429, "", time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, calls := testService(t, tc.status, tc.body)
+			ctx := t.Context()
+			for range 2 {
+				if r := s.ForWatch(ctx, enabled, watch); r != nil {
+					t.Errorf("unexpected rating %+v", r)
+				}
+			}
+			if calls.Load() != 1 {
+				t.Errorf("requests: %d", calls.Load())
+			}
+			if _, err := s.db.DoctorProfile(ctx, source, "anna-zuk", time.Now().Add(tc.ttl-time.Minute)); err != nil {
+				t.Error(err)
+			}
+			if _, err := s.db.DoctorProfile(ctx, source, "anna-zuk", time.Now().Add(tc.ttl+time.Minute)); err == nil {
+				t.Error("entry never expires")
+			}
+			if tc.status == 429 {
+				s.lookup("other-doctor")
+				if calls.Load() != 1 {
+					t.Error("provider cooldown ignored")
+				}
+			}
+		})
+	}
+}
+
+func TestSlowProviderDoesNotHoldDelivery(t *testing.T) {
+	s, _ := testService(t, 200, sample)
+	started, release := make(chan struct{}), make(chan struct{})
+	rt := s.client.Transport
+	s.client.Transport = transport(func(r *http.Request) (*http.Response, error) { close(started); <-release; return rt.RoundTrip(r) })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan *domain.DoctorRating, 1)
+	go func() { done <- s.ForWatch(ctx, enabled, watch) }()
+	<-started
+	cancel()
+	if r := <-done; r != nil {
+		t.Fatal("canceled caller got rating")
+	}
+	close(release)
+	if r := s.ForWatch(t.Context(), enabled, watch); r == nil {
+		t.Fatal("lost shared lookup")
+	}
+}

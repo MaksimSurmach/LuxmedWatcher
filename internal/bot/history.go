@@ -100,6 +100,7 @@ func (b *Bot) sendHistoryPage(
 			}
 		}
 	}
+	b.cfg.Ratings.Enrich(ctx, user.Ratings, items)
 	var lines []string
 	var bookingURL string
 	var coupons []widgetSlot
@@ -151,6 +152,10 @@ func (b *Bot) sendHistoryPage(
 		if item.LastNotifiedAt != nil {
 			line += "\n" + b.catalog.T(user.Locale, "history.notified")
 		}
+		line = html.EscapeString(line)
+		if item.Rating != nil {
+			line += "\n" + ratingLink(item.Rating)
+		}
 		lines = append(lines, line)
 		hide = append(hide, tgbotapi.NewInlineKeyboardButtonData(
 			b.catalog.T(user.Locale, "button.hide_history", i+1),
@@ -161,7 +166,7 @@ func (b *Bot) sendHistoryPage(
 	// row and stays under Telegram's 600px widget height; the text fallback keeps every row.
 	var top, bottom [][]tgbotapi.InlineKeyboardButton
 	if bookingURL != "" {
-		lines = append(lines, b.catalog.T(user.Locale, "notification.booking_hint"))
+		lines = append(lines, html.EscapeString(b.catalog.T(user.Locale, "notification.booking_hint")))
 		top = append(top, tgbotapi.NewInlineKeyboardRow(
 			tgbotapi.NewInlineKeyboardButtonURL(b.catalog.T(user.Locale, "button.book_portal"), bookingURL),
 		))
@@ -177,7 +182,8 @@ func (b *Bot) sendHistoryPage(
 	}
 	card := b.newWidgetCard(user.Locale, widgetKeyboard(tgbotapi.NewInlineKeyboardMarkup(slices.Concat(bottom...))))
 	card.Slots = coupons
-	fallback := tgbotapi.NewMessage(user.TelegramChatID, html.EscapeString(truncateMessage(strings.Join(lines, "\n\n"), 4000)))
+	fallback := tgbotapi.NewMessage(user.TelegramChatID, strings.Join(lines, "\n\n"))
+	fallback.DisableWebPagePreview = true
 	fallback.ParseMode = tgbotapi.ModeHTML
 	fallback.ReplyMarkup = tgbotapi.NewInlineKeyboardMarkup(rows...)
 	if _, err := b.sendWidget(ctx, card, "<b>"+html.EscapeString(title)+"</b>\n"+html.EscapeString(strings.Join(previews, " · ")), fallback); err != nil {

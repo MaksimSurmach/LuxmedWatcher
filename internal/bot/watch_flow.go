@@ -211,7 +211,7 @@ func (b *Bot) showIntervalStep(user domain.User, state *flow) {
 	b.sendWatchStep(user, b.catalog.T(user.Locale, "flow.watch.interval", b.intervalText(user.Locale, intervalSeconds(b.cfg.MinimumInterval))), tgbotapi.NewInlineKeyboardMarkup(rows...))
 }
 
-func (b *Bot) previewWatch(user domain.User, state *flow, interval time.Duration) {
+func (b *Bot) previewWatch(ctx context.Context, user domain.User, state *flow, interval time.Duration) {
 	if interval < b.cfg.MinimumInterval {
 		b.showIntervalStep(user, state)
 		return
@@ -233,6 +233,9 @@ func (b *Bot) previewWatch(user domain.User, state *flow, interval time.Duration
 		rows = append([][]tgbotapi.InlineKeyboardButton{{tgbotapi.NewInlineKeyboardButtonData(
 			b.catalog.T(user.Locale, key), "autobook:toggle",
 		)}}, rows...)
+	}
+	if rating := b.cfg.Ratings.ForWatch(ctx, user.Ratings, state.Watch); rating != nil {
+		rows = append([][]tgbotapi.InlineKeyboardButton{ratingButton(rating)}, rows...)
 	}
 	b.sendWatchStep(user, summary, tgbotapi.NewInlineKeyboardMarkup(rows...))
 }

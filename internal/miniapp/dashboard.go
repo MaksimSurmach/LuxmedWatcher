@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/procedures"
+	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
 	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
 )
@@ -23,6 +25,7 @@ import (
 const dashboardPrefix = "/api/dashboard/"
 
 type DashboardConfig struct {
+	Ratings         *ratings.Service
 	Origin          string
 	BotID           int64
 	MinimumInterval time.Duration
@@ -35,6 +38,7 @@ type dashboard struct {
 	key          ed25519.PublicKey
 	sessions     sessions
 	historyViews historyViews
+	directories  sync.Map // Latest provider selection per assigned user.
 	db           *storage.DB
 	browsers     map[int64]*luxmed.Browser
 	connect      func(context.Context, int64) (string, error)
@@ -68,6 +72,7 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("POST "+dashboardPrefix+"procedures", d.authorize(d.procedures))
 	mux.HandleFunc("POST "+dashboardPrefix+"procedure-picks", d.authorize(d.procedurePicks))
 	mux.HandleFunc("POST "+dashboardPrefix+"providers", d.authorize(d.providers))
+	mux.HandleFunc("POST "+dashboardPrefix+"doctor-rating", d.authorize(d.doctorRating))
 	mux.HandleFunc("POST "+dashboardPrefix+"settings", d.authorize(d.settings))
 	mux.HandleFunc("POST "+dashboardPrefix+"watch", d.authorize(d.saveWatch))
 	mux.HandleFunc("POST "+dashboardPrefix+"status", d.authorize(d.status))
@@ -150,6 +155,7 @@ func (d *dashboard) withUser(action dashboardAction, identity func(*http.Request
 }
 
 type dashboardHistory struct {
+	Rating   *domain.DoctorRating `json:",omitempty"`
 	ID       int64
 	WatchID  int64
 	DateTime time.Time
@@ -187,6 +193,7 @@ func (d *dashboard) load(w http.ResponseWriter, r *http.Request, user domain.Use
 		return
 	}
 	reply(w, http.StatusOK, struct {
+		Ratings                domain.RatingSettings
 		Booking                bool
 		Bookings               []domain.Booking
 		SavedLogin             bool
@@ -204,7 +211,7 @@ func (d *dashboard) load(w http.ResponseWriter, r *http.Request, user domain.Use
 		ReconnectEpisodeID     string `json:",omitempty"`
 		ConfirmedUnix          *int64
 		AccountStatus          storage.LuxMedAccessStatus
-	}{d.runner != nil, bookings, access.SavedLogin, access.HasCredentials, access.CredentialRevision, access.CredentialSaveRevision, watches, available, user.Locale, user.PreferredCityID, user.PreferredCityName,
+	}{user.Ratings, d.runner != nil, bookings, access.SavedLogin, access.HasCredentials, access.CredentialRevision, access.CredentialSaveRevision, watches, available, user.Locale, user.PreferredCityID, user.PreferredCityName,
 		int((d.cfg.MinimumInterval + time.Minute - 1) / time.Minute),
 		int((d.cfg.DefaultInterval + time.Minute - 1) / time.Minute), access.EpisodeID != "", access.EpisodeID, access.ConfirmedUnix, access.Status})
 }
@@ -279,17 +286,15 @@ func (d *dashboard) history(w http.ResponseWriter, r *http.Request, user domain.
 			ids = byDay[selected]
 		}
 	}
-	slots := make([]dashboardHistory, 0, pageSize)
-	for len(slots) < pageSize && offset < len(ids) {
-		end := min(offset+pageSize-len(slots), len(ids))
+	visible := make([]domain.AppointmentHistory, 0, pageSize+1)
+	for len(visible) < pageSize && offset < len(ids) {
+		end := min(offset+pageSize-len(visible), len(ids))
 		items, err := d.db.HistoryByIDs(r.Context(), user.ID, now, ids[offset:end])
 		if err != nil {
 			reply(w, http.StatusServiceUnavailable, nil)
 			return
 		}
-		for _, item := range items {
-			slots = append(slots, historySlot(item))
-		}
+		visible = append(visible, items...)
 		offset = end
 	}
 	more := offset < len(ids)
@@ -300,7 +305,7 @@ func (d *dashboard) history(w http.ResponseWriter, r *http.Request, user domain.
 		}
 		next = &dashboardHistoryCursor{View: view, Offset: offset}
 	}
-	var linked *dashboardHistory
+	n := len(visible)
 	if input.SlotID > 0 {
 		// Chat coupons carry the original watch row, even when the list deduplicates overlapping watches.
 		items, err := d.db.HistoryByIDs(r.Context(), user.ID, now, []int64{input.SlotID})
@@ -309,9 +314,18 @@ func (d *dashboard) history(w http.ResponseWriter, r *http.Request, user domain.
 			return
 		}
 		if len(items) == 1 && items[0].DateTime.In(luxmed.Location()).Format(time.DateOnly) == selected {
-			slot := historySlot(items[0])
-			linked = &slot
+			visible = append(visible, items[0])
 		}
+	}
+	d.cfg.Ratings.Enrich(r.Context(), user.Ratings, visible)
+	slots := make([]dashboardHistory, n)
+	for i := range slots {
+		slots[i] = historySlot(visible[i])
+	}
+	var linked *dashboardHistory
+	if len(visible) > n {
+		slot := historySlot(visible[n])
+		linked = &slot
 	}
 	var bookings *[]domain.Booking
 	if input.After == nil && d.runner != nil {
@@ -334,7 +348,7 @@ func (d *dashboard) history(w http.ResponseWriter, r *http.Request, user domain.
 }
 
 func historySlot(item domain.AppointmentHistory) dashboardHistory {
-	return dashboardHistory{item.ID, item.WatchID, item.DateTime, item.ServiceName,
+	return dashboardHistory{item.Rating, item.ID, item.WatchID, item.DateTime, item.ServiceName,
 		item.DoctorName, item.FacilityName, item.Address, item.Status}
 }
 
@@ -545,18 +559,23 @@ func (d *dashboard) providers(w http.ResponseWriter, r *http.Request, user domai
 	if !decodeDashboard(w, r, &input) {
 		return
 	}
-	if _, err := d.serviceForUser(r.Context(), user.ID, input.CityID, input.ServiceID); err != nil {
+	service, err := d.serviceForUser(r.Context(), user.ID, input.CityID, input.ServiceID)
+	if err != nil {
 		dashboardResult(w, nil, err)
 		return
 	}
 	items, err := d.providersForUser(r.Context(), user, input.CityID, input.ServiceID)
+	if err == nil && user.Ratings.Enabled && user.Ratings.ZnanyLekarz {
+		d.rememberProviders(user.ID, input.CityID, service, items.Doctors)
+	}
 	dashboardResult(w, items, err)
 }
 
 func (d *dashboard) settings(w http.ResponseWriter, r *http.Request, user domain.User) {
 	var input struct {
-		Locale string
-		CityID int
+		Locale  string
+		CityID  int
+		Ratings *domain.RatingSettings
 	}
 	if !decodeDashboard(w, r, &input) {
 		return
@@ -571,7 +590,7 @@ func (d *dashboard) settings(w http.ResponseWriter, r *http.Request, user domain
 		city, err = d.db.City(r.Context(), input.CityID)
 	}
 	if err == nil {
-		err = d.db.SetUserPreferences(r.Context(), user.ID, input.Locale, city)
+		err = d.db.SavePreferences(r.Context(), user.ID, input.Locale, city, input.Ratings)
 	}
 	if err == nil && d.cfg.SyncAppMenu != nil {
 		d.cfg.SyncAppMenu(r.Context(), user.ID)

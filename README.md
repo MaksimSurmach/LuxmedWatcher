@@ -43,6 +43,16 @@ After four confirmed Telegram 403 responses, delivery retries at most weekly whi
 
 The default minimum between checks of the same connected account is two minutes. `DATA_RETENTION_DAYS` defaults to 180 for appointment and notification history. Set it to 0 to disable cleanup.
 
+### Optional doctor ratings
+
+In the Mini App settings or `/settings`, enable **Doctor ratings** and select **ZnanyLekarz**. Ratings are off by default. A match adds a score out of five, review count and profile link to selected doctors and available times, including notifications for searches with any doctor. Ratings have no effect on booking or slot order.
+
+The watcher requests a public profile by a name-based URL. It never sends account data, city, procedure or appointment details to ZnanyLekarz. It checks the full name and city locally and rejects recognized specialty conflicts. A name and city cannot uniquely identify every doctor. Profiles with alternate URLs, missing details or a different primary city may be skipped. The integration depends on public JSON-LD markup and can stop matching if the site changes.
+
+SQLite and PostgreSQL share the same cache design. Each source and profile slug has one row across users. A rating expires after seven days, a missing or unrated profile after 24 hours, and a temporary error after 15 minutes. HTTP 403 or 429 pauses the source for one hour in the running process. Concurrent lookups share one request, with at most two new requests per second. A page or notification waits up to two seconds in total. Slower lookups can populate the cache for the next view.
+
+Run `TEST_ZNANYLEKARZ=1 go test -count=1 -v ./internal/ratings -run TestPublicProfiles` to check two public examples. Normal tests use local responses.
+
 ## Architecture and verification
 
 A single Go process runs the scheduler. LuxMed supplies slots through the HTTP client, storage supplies the same repository on SQLite or PostgreSQL, and Telegram handles interactions and notification delivery. The app assembles these adapters at startup.

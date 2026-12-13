@@ -366,3 +366,11 @@ details[open] > summary { margin-bottom: 8px; }
 .history-days b { font: 600 .78rem/1 var(--figures); color: var(--carbon); }
 .history-days button[aria-pressed="true"] { background: var(--act); color: var(--act-ink); border-color: var(--act); }
 .history-days button[aria-pressed="true"] b { color: inherit; }
+
+.doctor-rating {
+  display: inline-flex; align-items: center; min-height: 36px; color: var(--carbon);
+  font-size: .88rem; font-weight: 600; text-underline-offset: 3px;
+}
+.wallet li:has(.doctor-rating) { border-radius: 14px; background: var(--stock); box-shadow: var(--shadow); }
+.wallet li:has(.doctor-rating) .coupon { box-shadow: none; }
+.wallet .doctor-rating { display: flex; margin: 0 12px 4px; padding: 0 8px; border-top: 1px dashed var(--perf); }

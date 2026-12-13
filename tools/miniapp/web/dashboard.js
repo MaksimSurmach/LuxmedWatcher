@@ -556,6 +556,20 @@ function dayLabel(value) {
   const label = `${weekdays[dayNames.indexOf(weekdayIndex.format(new Date(value))) + 1]}, ${dateText(value)}`;
   return label[0].toLocaleUpperCase(language) + label.slice(1);
 }
+function ratingLink(rating) {
+  if (!rating || !/^https:\/\/www\.znanylekarz\.pl\/profil\/[a-z-]+$/.test(rating.URL)) return '';
+  const score = Number(rating.Score).toLocaleString(language);
+  return `<a class="doctor-rating" href="${escape(rating.URL)}" target="_blank" rel="noopener noreferrer">★ ${score}/5 (${Number(rating.Reviews)}) · ${escape(rating.Source)} ↗</a>`;
+}
+
+document.addEventListener('click', event => {
+  const link = event.target.closest('a.doctor-rating');
+  if (link && telegram?.openLink) {
+    event.preventDefault();
+    telegram.openLink(link.href);
+  }
+});
+
 // One found time is one ticket coupon: the stub carries the date, the body the time, doctor and street.
 function coupon(slot, index) {
   const time = Date.parse(slot.DateTime);
@@ -568,7 +582,7 @@ function coupon(slot, index) {
   const clockTime = `<time class="t" datetime="${escape(slot.DateTime)}">${escape(when)}</time>`;
   const details = `<span class="who">${escape(doctor)}${slot.Service ? ` · ${escape(slot.Service)}` : ''}</span><small>${escape(address)}</small>`;
   return `<li><button type="button" class="coupon${index === 0 ? ' first' : ''}" data-slot="${Number(slot.ID)}" aria-label="${escape(`${dayLabel(time)}. ${t('history.row_label', { time: when, doctor: [doctor, slot.Service].filter(Boolean).join(', '), address })}`)}">
-    ${stub}<span class="body">${clockTime}${details}</span></button></li>`;
+    ${stub}<span class="body">${clockTime}${details}</span></button>${ratingLink(slot.Rating)}</li>`;
 }
 
 // The booking dialog is shared; each opening gets a session so late answers can tell
@@ -644,6 +658,8 @@ function bookingDialog(slot) {
     [slot.Doctor || t('history.no_doctor'), slot.Facility],
     [slot.Address, ''],
   ].filter(([a]) => a).map(([a, b]) => `<div><dt>${escape(a)}</dt>${b ? `<dd>${escape(b)}</dd>` : ''}</div>`).join('');
+  if (slot.Rating) dialog.querySelector('dl').insertAdjacentHTML('beforeend',
+    `<div><dt>${text('settings.ratings')}</dt><dd>${ratingLink(slot.Rating)}</dd></div>`);
   const note = dialog.querySelector('#booking-note');
   const open = dialog.querySelector('#booking-open');
   note.textContent = t(state.Booking ? 'history.book_note' : 'history.confirm_note');
@@ -978,6 +994,12 @@ async function settingsScreen(id) {
         ${preferenceField('locale', 'settings.language', Object.entries(languages).map(([code, name]) =>
           `<option value="${code}" lang="${code}">${escape(name)}</option>`).join(''))}
       </section>
+      <section class="card stack" aria-labelledby="ratings-heading">
+        <h2 id="ratings-heading">${text('settings.ratings')}</h2>
+        <label class="option"><input type="checkbox" name="ratings" ${state.Ratings?.Enabled ? 'checked' : ''}>${text('settings.show_ratings')}</label>
+        <label class="option"><input type="checkbox" name="znany" ${state.Ratings?.ZnanyLekarz === false ? '' : 'checked'}>${text('settings.source')} · ZnanyLekarz</label>
+        <p class="muted">${text('settings.ratings_note')}</p>
+      </section>
       <p class="muted error" data-error role="status"></p>
       <button type="submit" class="primary">${text('common.save')}</button>
     </form>
@@ -986,6 +1008,9 @@ async function settingsScreen(id) {
       <div class="preference-options"></div>
     </dialog></div>`);
   const form = main.querySelector('#preferences');
+  const syncRatings = () => { form.elements.znany.disabled = !form.elements.ratings.checked; };
+  form.elements.ratings.onchange = syncRatings;
+  syncRatings();
   const syncPreference = bindPreferencePicker(form, main.querySelector('.preference-sheet'));
   const error = form.querySelector('[data-error]');
   const loadCities = main.querySelector('#load-cities');
@@ -1024,7 +1049,10 @@ async function settingsScreen(id) {
   form.onsubmit = (event) => {
     event.preventDefault();
     void run(form.querySelector('[type="submit"]'), async () => {
-      await api('settings', { Locale: form.elements.locale.value, CityID: Number(form.elements.city.value) });
+      await api('settings', {
+        Locale: form.elements.locale.value, CityID: Number(form.elements.city.value),
+        Ratings: { Enabled: form.elements.ratings.checked, ZnanyLekarz: form.elements.znany.checked },
+      });
       await update('settings');
       flash(t('settings.saved'));
     }, error);
@@ -1332,11 +1360,27 @@ async function editor(watch, focusPicks = false) {
       providerOptions.innerHTML = `<label class="field">${text('editor.doctor')}<select name="doctor">
         ${option(0, t('editor.any_doctor'))}${(Doctors ?? []).map((person) => option(person.ID, [person.AcademicTitle, person.FirstName, person.LastName].filter(Boolean).join(' '))).join('')}
         </select></label>
+        <div data-rating aria-live="polite" hidden></div>
         <div><p class="muted">${text('editor.facilities_hint')}</p>
         <div class="options">${(Facilities ?? []).map(({ ID, Name, Address }) => `<label class="option">
           <input type="checkbox" data-facility="${ID}" data-name="${escape(Name)}" ${facilities.has(ID) ? 'checked' : ''}><span>${escape(Name)}${Address ? `<br><span class="muted">${escape(Address)}</span>` : ''}</span></label>`).join('')}</div></div>`;
       fields.doctor.value = doctor;
-      fields.doctor.onchange = () => { doctor = Number(fields.doctor.value); };
+      const rating = providerOptions.querySelector('[data-rating]');
+      async function showRating(selected) {
+        rating.hidden = true;
+        if (!selected || !state.Ratings?.Enabled || !state.Ratings.ZnanyLekarz) return;
+        const result = await api('doctor-rating', {
+          CityID: Number(selectedCity), ServiceID: selectedService, DoctorID: selected,
+        }).catch(() => null);
+        if (!rating.isConnected || doctor !== selected) return;
+        rating.innerHTML = ratingLink(result?.Rating);
+        rating.hidden = !rating.firstChild;
+      }
+      fields.doctor.onchange = () => {
+        doctor = Number(fields.doctor.value);
+        void showRating(doctor);
+      };
+      void showRating(doctor);
       for (const checkbox of providerOptions.querySelectorAll('[data-facility]')) {
         checkbox.onchange = () => {
           const facility = Number(checkbox.dataset.facility);

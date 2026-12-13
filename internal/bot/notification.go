@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/procedures"
@@ -70,6 +71,9 @@ func (b *Bot) appointmentNotification(locale string, watch domain.Watch, histori
 		if item.DoctorName != "" {
 			fmt.Fprintf(&piece, " · %s", html.EscapeString(truncateMessage(item.DoctorName, 80)))
 		}
+		if item.Rating != nil {
+			piece.WriteString(" · " + ratingLink(item.Rating))
+		}
 		if cost := utf8.RuneCountInString(piece.String()); cost > budget {
 			break
 		} else {
@@ -87,13 +91,17 @@ func (b *Bot) appointmentNotification(locale string, watch domain.Watch, histori
 }
 
 // notificationCaption heads the coupon card. Push previews and clients without
-// widgets show only this text, so it ends with the soonest time.
+// widgets show only this text, so include the first doctor when rated.
 func (b *Bot) notificationCaption(locale string, watch domain.Watch, soonest domain.AppointmentHistory, count int) string {
-	return fmt.Sprintf("<b>%s</b>\n%s\n%s",
+	caption := fmt.Sprintf("<b>%s</b>\n%s\n%s",
 		html.EscapeString(b.catalog.T(locale, "notification.title", count)),
 		html.EscapeString(truncateMessage(procedures.WatchTitle(watch), 240)),
 		html.EscapeString(b.catalog.T(locale, "notification.soonest", b.slotDateTime(locale, soonest.DateTime))),
 	)
+	if soonest.Rating != nil {
+		caption += "\n" + html.EscapeString(truncateMessage(soonest.DoctorName, 80)) + " · " + ratingLink(soonest.Rating)
+	}
+	return caption
 }
 
 type notificationPlace struct {
@@ -125,4 +133,16 @@ func compareSlotGroups(a, b domain.AppointmentHistory) int {
 		cmp.Compare(a.DoctorName, b.DoctorName),
 		cmp.Compare(a.ID, b.ID),
 	)
+}
+
+func ratingLabel(r *domain.DoctorRating) string {
+	return fmt.Sprintf("★ %g/5 (%d) · %s", r.Score, r.Reviews, r.Source)
+}
+
+func ratingLink(r *domain.DoctorRating) string {
+	return `<a href="` + html.EscapeString(r.URL) + `">` + html.EscapeString(ratingLabel(r)) + `</a>`
+}
+
+func ratingButton(r *domain.DoctorRating) []tgbotapi.InlineKeyboardButton {
+	return tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonURL(ratingLabel(r), r.URL))
 }
