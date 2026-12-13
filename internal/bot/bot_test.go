@@ -428,6 +428,7 @@ func TestCreateWatchThroughTelegramCallbacks(t *testing.T) {
 	callback("account")
 	message("test-user")
 	message("test-password")
+	b.workers.Wait() // Login verification runs asynchronously.
 	callback("new")
 	callback("city:1")
 	callback("proc:search")
@@ -446,7 +447,7 @@ func TestCreateWatchThroughTelegramCallbacks(t *testing.T) {
 	message("09:00-13:00")
 	callback("days:weekend")
 	callback("back:watch_days") // Stale back button must not skip a step.
-	if b.getFlow(pending.TelegramUserID).Kind != flowWatchInterval {
+	if current := b.getFlow(pending.TelegramUserID); current == nil || current.Kind != flowWatchInterval {
 		t.Fatal("stale back button changed the current step")
 	}
 	callback("back:watch_interval")

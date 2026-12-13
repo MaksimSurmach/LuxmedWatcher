@@ -78,6 +78,7 @@ func TestSharedProfileAndIdentity(t *testing.T) {
 	for i := range items {
 		items[i].DoctorName = "Anna Żuk"
 		items[i].CityName = "Łódź"
+		items[i].ServiceName = watch.ServiceName
 	}
 	items[2].DoctorName = "Anna Zuk"
 	items[3].CityName = "Warszawa"
@@ -182,6 +183,9 @@ func TestPolishConsultations(t *testing.T) {
 		{"Konsultacja specjalistyczna", "kardiolog", false},
 		{"Konsultacja kardiologa i neurologa", "kardiolog", false},
 		{"Echo serca", "kardiolog", true},
+		{"Echo serca (USG serca)", "dermatolog", false},
+		{"USG jamy brzusznej", "ginekolog", false},
+		{"", "kardiolog", false},
 	} {
 		p := profile{Name: "anna żuk", City: "łódź", Specialty: tc.specialty, Score: 4.8, Reviews: 57}
 		if p.matches(domain.Appointment{DoctorName: watch.DoctorName, CityName: watch.CityName, ServiceName: tc.service}) != tc.want {
@@ -242,5 +246,19 @@ func TestWatchListOnlyReadsLocalProfiles(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatal("watch list contacted provider")
+	}
+}
+
+func TestUnknownServiceDoesNotContactProvider(t *testing.T) {
+	s, calls := testService(t, 200, sample)
+	w := watch
+	w.ServiceName = "USG jamy brzusznej"
+	if s.ForWatch(t.Context(), enabled, w) != nil {
+		t.Fatal("unclassified exact doctor")
+	}
+	items := []domain.AppointmentHistory{watchItem(w)}
+	s.Enrich(t.Context(), enabled, items)
+	if items[0].Rating != nil || calls.Load() != 0 {
+		t.Fatal("looked up a doctor without specialty evidence")
 	}
 }

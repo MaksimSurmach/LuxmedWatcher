@@ -20,6 +20,7 @@ import (
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
 )
@@ -2428,5 +2429,45 @@ func TestSessionProbeRechecksActiveSearchesBeforeOpeningOrSending(t *testing.T) 
 				t.Fatalf("after the probe: reconnect=%v sends=%d err=%v", required, sends, err)
 			}
 		})
+	}
+}
+
+func TestNamesakeBeyondNotificationPreview(t *testing.T) {
+	ctx := t.Context()
+	var svc *ratings.Service
+	calls := 0
+	runner, db, watch := testRunner(t, notifyFunc(func(ctx context.Context, u domain.User, w domain.Watch, items []domain.AppointmentHistory, total int) (int, error) {
+		calls++
+		svc.EnrichPreview(ctx, u.Ratings, items, 5)
+		if len(items) != 10 || total != 11 {
+			t.Fatalf("preview=%d total=%d", len(items), total)
+		}
+		if items[0].Rating != nil {
+			t.Error("wrong rating on slot #1 despite same-city namesake on slot #11")
+		}
+		return 23, nil
+	}))
+	svc = ratings.New(ctx, db)
+	runner.ObserveDoctors = svc.ObserveAppointments
+	if err := db.SetRatingSettings(ctx, watch.UserID, domain.RatingSettings{Enabled: true, ZnanyLekarz: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveDoctorProfile(ctx, "ZnanyLekarz", "anna-zuk", `{"Name":"anna żuk","City":"łódź","Specialty":"kardiolog","Score":4.8,"Reviews":57}`, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	first := time.Now().Add(time.Hour)
+	var slots []domain.Appointment
+	for i := range 11 {
+		id := 7
+		if i == 10 {
+			id = 8
+		}
+		slots = append(slots, domain.Appointment{DoctorID: id, ServiceName: "Konsultacja kardiologa", DoctorName: "Anna Żuk", CityID: 1, CityName: "Łódź", Fingerprint: fmt.Sprint(i), DateTime: first.Add(time.Duration(i) * time.Hour)})
+	}
+	runner.newClient = func(bool) luxmed.Client {
+		return &fakeLuxMed{search: func(context.Context) ([]domain.Appointment, error) { return slots, nil }}
+	}
+	if _, err := runner.ManualCheck(ctx, watch); err != nil || calls != 1 {
+		t.Fatal(err, calls)
 	}
 }

@@ -121,6 +121,7 @@ func (a *App) Run(ctx context.Context) error {
 	}, a.logger)
 	runner := scheduler.NewRunner(db, cryptor, tgBot, a.cfg.MinimumInterval, a.cfg.NotificationCooldown, a.cfg.EnableRawLuxMedPayload)
 	runner.UseBrowsers(browsers)
+	runner.ObserveDoctors = profiles.ObserveAppointments
 	tgBot.SetRunner(runner)
 	watcher := scheduler.New(db, runner, 15*time.Second, a.cfg.HistoryRetention, a.logger)
 

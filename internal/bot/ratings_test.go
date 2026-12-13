@@ -32,6 +32,7 @@ func TestRatingsInNotificationAndTextFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	items := []domain.AppointmentHistory{slot("Łódź", "A & B", "Main", "Anna Żuk", 5, 9, 30)}
+	items[0].ServiceName = "Konsultacja kardiologa"
 	watch := domain.Watch{UserID: u.ID, DoctorMode: domain.DoctorModeAny}
 	for _, action := range []string{"ratings:on", "znany:off"} {
 		b.handleAction(ctx, u.TelegramUserID, action, nil)
@@ -72,6 +73,7 @@ func TestNotificationSkipsRatingsNearDeadlineAndOnMiss(t *testing.T) {
 	b.cfg.Ratings = ratings.New(ctx, b.db)
 	u := createUser(t, b, 101, domain.UserStatusActive)
 	items := []domain.AppointmentHistory{slot("Łódź", "Clinic", "Main", "Anna Żuk", 5, 9, 30)}
+	items[0].ServiceName = "Konsultacja kardiologa"
 	deliver := func(ctx context.Context, on bool) [2]string {
 		t.Helper()
 		u.Ratings = domain.RatingSettings{Enabled: on, ZnanyLekarz: true}

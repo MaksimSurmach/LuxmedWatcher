@@ -64,6 +64,8 @@ type accountCheck struct {
 }
 
 type Runner struct {
+	// ObserveDoctors checks identities locally before the Telegram preview is truncated.
+	ObserveDoctors       func([]domain.Appointment)
 	browsers             map[int64]*luxmed.Browser
 	db                   *storage.DB
 	cryptor              *security.Cryptor
@@ -397,6 +399,9 @@ func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, 
 	}
 	if !recipient.IsActive() || recipient.CredentialRevision != user.CredentialRevision {
 		return len(seen), errors.Join(searchErr, ErrInactive)
+	}
+	if recipient.Ratings.UsesZnanyLekarz() && r.ObserveDoctors != nil {
+		r.ObserveDoctors(appointments)
 	}
 	preview := pending[:min(10, len(pending))]
 	messageID, notifyErr := r.notifier.NotifyAppointments(ctx, recipient, watch, preview, len(pending))

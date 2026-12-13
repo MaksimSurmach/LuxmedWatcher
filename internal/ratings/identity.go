@@ -35,7 +35,7 @@ type identities struct {
 	nextPurge time.Time
 }
 
-func (ids *identities) observe(items []domain.AppointmentHistory) {
+func (ids *identities) observe(count int, at func(int) domain.Appointment) {
 	ids.mu.Lock()
 	defer ids.mu.Unlock()
 	now := time.Now()
@@ -50,11 +50,12 @@ func (ids *identities) observe(items []domain.AppointmentHistory) {
 		}
 		ids.nextPurge = now.Add(time.Hour)
 	}
-	for _, item := range items {
+	for i := range count {
+		item := at(i)
 		if item.DoctorID <= 0 {
 			continue
 		}
-		key := identityOf(item.Appointment)
+		key := identityOf(item)
 		if key.name == "" {
 			continue
 		}
@@ -80,25 +81,34 @@ func (s *Service) ObserveDirectory(cityID int, doctors []domain.Doctor) {
 	if s == nil {
 		return
 	}
-	items := make([]domain.AppointmentHistory, len(doctors))
-	for i, d := range doctors {
-		items[i].Appointment = domain.Appointment{DoctorID: d.ID, DoctorName: d.FirstName + " " + d.LastName, CityID: cityID}
-	}
-	s.ids.observe(items)
+	s.ids.observe(len(doctors), func(i int) domain.Appointment {
+		d := doctors[i]
+		return domain.Appointment{DoctorID: d.ID, DoctorName: d.FirstName + " " + d.LastName, CityID: cityID}
+	})
 }
 
-// Compare complete names before transliteration. An unknown consultation is
-// insufficient evidence, even when the name and city match.
+// ObserveAppointments includes doctors outside the notification preview.
+// No profile requests or database writes are made here.
+func (s *Service) ObserveAppointments(items []domain.Appointment) {
+	s.ids.observe(len(items), func(i int) domain.Appointment { return items[i] })
+}
+
+// Choosing an exact LUX MED doctor doesn't prove ownership of a public URL.
+// Require an identifiable specialty even for an exact watch.
 func (p profile) matches(a domain.Appointment) bool {
-	if p.Name == "" || p.Name != doctorName(a.DoctorName) || p.City != normalize(a.CityName) || p.Specialty == "" || p.Score < 1 || p.Score > 5 || p.Reviews < 1 {
-		return false
+	return p.Name != "" && p.Name == doctorName(a.DoctorName) && p.City != "" && p.City == normalize(a.CityName) &&
+		p.Specialty != "" && p.Specialty == serviceSpecialty(a.ServiceName) && p.Score >= 1 && p.Score <= 5 && p.Reviews > 0
+}
+
+func serviceSpecialty(service string) string {
+	service = normalize(service)
+	switch service {
+	case "echo serca", "echo serca (usg serca)", "usg serca", "echokardiografia":
+		return "kardiolog"
 	}
-	consultation, matched := false, false
-	for _, token := range strings.Fields(normalize(a.ServiceName)) {
+	var matched string
+	for _, token := range strings.Fields(service) {
 		word := strings.Trim(token, ".,():;-/")
-		if strings.Contains(word, "konsultac") || word == "teleporada" {
-			consultation = true
-		}
 		specialty := consultations[word]
 		switch {
 		case strings.HasSuffix(word, "logiczna"):
@@ -109,13 +119,13 @@ func (p profile) matches(a domain.Appointment) bool {
 			specialty = word
 		}
 		if specialty != "" {
-			if p.Specialty != specialty {
-				return false
+			if matched != "" && matched != specialty {
+				return ""
 			}
-			matched = true
+			matched = specialty
 		}
 	}
-	return !consultation || matched
+	return matched
 }
 
 var consultations = map[string]string{

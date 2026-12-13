@@ -52,7 +52,7 @@ func (s *Service) EnrichPreview(ctx context.Context, prefs domain.RatingSettings
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	s.ids.observe(items)
+	s.ids.observe(len(items), func(i int) domain.Appointment { return items[i].Appointment })
 	items = items[:min(limit, len(items))]
 	type result struct {
 		slug string
@@ -62,7 +62,7 @@ func (s *Service) EnrichPreview(ctx context.Context, prefs domain.RatingSettings
 	groups := make(map[string][]int)
 	for i, item := range items {
 		slug := profileSlug(item.DoctorName)
-		if slug == "" || normalize(item.CityName) == "" || s.ids.ambiguous(item.Appointment) {
+		if slug == "" || normalize(item.CityName) == "" || serviceSpecialty(item.ServiceName) == "" || s.ids.ambiguous(item.Appointment) {
 			continue
 		}
 		if _, ok := groups[slug]; !ok {
@@ -166,7 +166,7 @@ func (s *Service) CachedWatches(ctx context.Context, prefs domain.RatingSettings
 	for i, w := range watches {
 		items[i] = watchItem(w)
 	}
-	s.ids.observe(items)
+	s.ids.observe(len(items), func(i int) domain.Appointment { return items[i].Appointment })
 	profiles := make(map[string]profile)
 	for i, item := range items {
 		if ctx.Err() != nil {
