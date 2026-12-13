@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"log/slog"
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
@@ -136,6 +135,9 @@ func (r *Runner) bookSlot(ctx context.Context, user domain.User, watch domain.Wa
 		if err := r.db.FinishBooking(record, booking, watch, id, time.Now().UTC()); err != nil {
 			return domain.Booking{}, false, errors.Join(luxmed.ErrBookingUnknown, err)
 		}
+		if r.dispatcher != nil {
+			r.dispatcher.Wake()
+		}
 		if id == "" {
 			booking.Status = "unknown"
 		} else {
@@ -195,53 +197,4 @@ func (r *Runner) autoBook(ctx context.Context, user domain.User, watch domain.Wa
 		}
 	}
 	return nil
-}
-
-type bookingNotifier interface {
-	NotifyBooking(context.Context, domain.User, domain.Booking, string) error
-}
-
-func (s *Scheduler) deliverBookingMessages(ctx context.Context) {
-	notifier, ok := s.runner.notifier.(bookingNotifier)
-	if !ok {
-		return
-	}
-	tick := time.NewTicker(2 * time.Second)
-	defer tick.Stop()
-	for {
-		for range 10 {
-			if err := s.deliverBookingMessage(ctx, notifier); err != nil {
-				if !errors.Is(err, sql.ErrNoRows) && ctx.Err() == nil {
-					s.logger.Warn("deliver booking message", slog.Any("error", err))
-				}
-				break
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
-	}
-}
-
-func (s *Scheduler) deliverBookingMessage(ctx context.Context, notifier bookingNotifier) error {
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
-	m, err := s.db.ClaimBookingMessage(ctx, time.Now())
-	if err != nil {
-		return err
-	}
-	user, err := s.db.UserByID(ctx, m.Booking.UserID)
-	if err != nil {
-		return err
-	}
-	if user.IsActive() && user.TelegramChatID > 0 && user.TelegramChatID == user.TelegramUserID {
-		if err := notifier.NotifyBooking(ctx, user, m.Booking, m.Kind); err != nil {
-			return err
-		}
-	}
-	record, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer stop()
-	return s.db.MarkBookingMessageSent(record, m)
 }

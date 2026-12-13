@@ -18,6 +18,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
 )
 
 var (
@@ -40,9 +41,9 @@ type ReconnectDeliveryRejected struct {
 
 func (err *ReconnectDeliveryRejected) Error() string {
 	if err.BeforeSend {
-		return "reconnect warning could not be sent to telegram"
+		return "reconnect warning could not be sent"
 	}
-	return "telegram temporarily rejected reconnect warning"
+	return "channel temporarily rejected reconnect warning"
 }
 
 type reconnectNotifier interface {
@@ -70,6 +71,7 @@ type Runner struct {
 	db                   *storage.DB
 	cryptor              *security.Cryptor
 	notifier             Notifier
+	dispatcher           *delivery.Dispatcher
 	newClient            func(bool) luxmed.Client
 	minimumInterval      time.Duration
 	notificationCooldown time.Duration
@@ -87,6 +89,12 @@ func NewRunner(db *storage.DB, cryptor *security.Cryptor, notifier Notifier, min
 		accounts: make(map[int64]*accountCheck),
 		capacity: make(chan struct{}, 3),
 	}
+}
+
+// UseDelivery switches this runner to the durable multi-channel dispatcher.
+// Configure once before starting workers, including an empty registry for headless use.
+func (r *Runner) UseDelivery(senders map[delivery.Route]delivery.Sender) {
+	r.dispatcher = delivery.New(r.db, senders)
 }
 
 func (r *Runner) UseBrowsers(browsers map[int64]*luxmed.Browser) {
@@ -362,8 +370,8 @@ func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, 
 	}
 	pending, err := r.db.SaveSearchHistory(ctx, user, storage.SearchHistoryUpdate{
 		WatchID: watch.ID, Appointments: distinct, Complete: searchErr == nil && result.Checked, CompleteDays: result.CompleteDays,
-		WatchUpdatedAt: watch.UpdatedAt,
-		StartedAt:      started, RenotifyAt: started.Add(-r.notificationCooldown),
+		ConfigVersion: watch.ConfigVersion, Enqueue: r.dispatcher != nil,
+		StartedAt: started, RenotifyAt: started.Add(-r.notificationCooldown),
 	})
 	if err != nil {
 		return len(seen), errors.Join(searchErr, fmt.Errorf("save search history: %w", err))
@@ -377,10 +385,36 @@ func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, 
 		if err := r.autoBook(ctx, user, watch, distinct, client, state); err != nil {
 			if errors.Is(err, errAutoBooked) {
 				observeDoctors(user.Ratings)
+				if r.dispatcher != nil {
+					if resolveErr := r.db.ResolveSlotEvents(ctx, watch, true); resolveErr != nil {
+						return len(seen), resolveErr
+					}
+					r.dispatcher.Wake()
+				}
 				return len(seen), err
 			}
 			searchErr = errors.Join(searchErr, err)
 		}
+	}
+	if r.dispatcher != nil {
+		if watch.AutoBook {
+			if err := r.db.ResolveSlotEvents(ctx, watch, false); err != nil {
+				return len(seen), errors.Join(searchErr, err)
+			}
+		}
+		current, err := r.db.UserByID(ctx, user.ID)
+		if err != nil {
+			return len(seen), errors.Join(searchErr, err)
+		}
+		if current.IsActive() && current.CredentialRevision == user.CredentialRevision {
+			observeDoctors(current.Ratings)
+		}
+		r.dispatcher.Wake()
+		return len(seen), searchErr
+	}
+	// Older synchronous callers supply a notifier without a dispatcher.
+	if r.notifier == nil {
+		return len(seen), searchErr
 	}
 	if watch.AutoBook && len(pending) > 0 {
 		ids := make([]int64, 0, len(pending))
@@ -413,7 +447,7 @@ func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, 
 	messageID, notifyErr := r.notifier.NotifyAppointments(ctx, recipient, watch, preview, len(pending))
 	status, errText := domain.NotificationStatusSent, ""
 	if notifyErr != nil {
-		status, errText = domain.NotificationStatusFailed, "telegram delivery failed"
+		status, errText = domain.NotificationStatusFailed, "notification delivery failed"
 		notifyErr = errors.New(errText)
 	}
 	deliveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -426,7 +460,7 @@ func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, 
 }
 
 func (r *Runner) searchClient(ctx context.Context, user domain.User, state *accountCheck) (luxmed.Client, domain.LuxMedAccount, error) {
-	browser := r.browsers[user.TelegramUserID]
+	browser := r.browsers[user.ProfileKey]
 	if r.browsers != nil && browser == nil {
 		return nil, domain.LuxMedAccount{}, ErrInactive
 	}
@@ -553,12 +587,12 @@ const (
 
 // CheckBrowserSession confirms a manual sign-in and restores saved active searches.
 func (r *Runner) CheckBrowserSession(ctx context.Context, user domain.User) (BrowserSessionCheck, error) {
-	browser := r.browsers[user.TelegramUserID]
+	browser := r.browsers[user.ProfileKey]
 	return r.probeBrowserSession(ctx, user, browser, manualSessionProbe)
 }
 
-func (r *Runner) renewBrowserSession(ctx context.Context, telegramID int64, browser *luxmed.Browser) error {
-	user, err := r.db.UserByTelegramID(ctx, telegramID)
+func (r *Runner) renewBrowserSession(ctx context.Context, profileKey int64, browser *luxmed.Browser) error {
+	user, err := r.db.UserByProfileKey(ctx, profileKey)
 	if err != nil {
 		return fmt.Errorf("load LuxMed browser session owner: %w", err)
 	}
@@ -568,7 +602,7 @@ func (r *Runner) renewBrowserSession(ctx context.Context, telegramID int64, brow
 
 // CheckWatchAccount checks the configured sign-in mode before resuming a search.
 func (r *Runner) CheckWatchAccount(ctx context.Context, user domain.User) error {
-	_, err := r.probeBrowserSession(ctx, user, r.browsers[user.TelegramUserID], watchResumeProbe)
+	_, err := r.probeBrowserSession(ctx, user, r.browsers[user.ProfileKey], watchResumeProbe)
 	return err
 }
 
@@ -920,7 +954,7 @@ func (r *Runner) checkWatchUnchanged(ctx context.Context, watch domain.Watch) er
 	if err != nil {
 		return fmt.Errorf("reload current watch: %w", err)
 	}
-	if current.Status != domain.WatchStatusActive || !current.UpdatedAt.Equal(watch.UpdatedAt) {
+	if current.Status != domain.WatchStatusActive || current.ConfigVersion != watch.ConfigVersion {
 		return ErrInactive
 	}
 	return nil
@@ -1005,13 +1039,18 @@ func (s *Scheduler) Run(ctx context.Context) {
 	var checks sync.WaitGroup
 	defer checks.Wait()
 	checks.Go(func() { s.maintainBrowserSessions(ctx) })
-	checks.Go(func() { s.deliverBookingMessages(ctx) })
+	if d := s.runner.dispatcher; d != nil {
+		checks.Go(func() { d.Run(ctx, func(err error) { s.logger.Warn("process delivery", "err", err) }) })
+	}
 	dispatched := make(chan struct{}, cap(s.runner.capacity))
 	for ctx.Err() == nil {
 		now := time.Now()
 		if !now.Before(nextSlotCleanup) {
 			if err := s.db.PurgeUnavailableSlots(ctx, now, now.Add(-s.runner.notificationCooldown)); err != nil {
 				s.logger.Warn("purge unavailable slots", "err", err)
+			}
+			if err := s.db.PurgeOutbox(ctx, now); err != nil {
+				s.logger.Warn("purge outbox", "err", err)
 			}
 			if err := s.db.PurgeBookingMessages(ctx, now); err != nil {
 				s.logger.Warn("purge expired booking messages", "err", err)
@@ -1042,7 +1081,7 @@ func (s *Scheduler) maintainBrowserSessions(ctx context.Context) {
 	for ctx.Err() == nil {
 		pending := s.maintainReconnectSessions(ctx)
 		if !time.Now().Before(nextRenewal) && len(s.runner.browsers) > 0 {
-			ids, err := s.db.ActiveBrowserWatchTelegramIDs(ctx)
+			ids, err := s.db.ActiveBrowserWatchProfileKeys(ctx)
 			if err != nil && ctx.Err() == nil {
 				s.logger.Warn("load active accounts for LuxMed session renewal", "err", err)
 			}
@@ -1072,7 +1111,7 @@ func (s *Scheduler) maintainReconnectSessions(ctx context.Context) []int64 {
 			assigned = append(assigned, id)
 		}
 	}
-	ids, err := s.db.ReconnectWatchTelegramIDs(ctx, assigned)
+	ids, err := s.db.ReconnectWatchProfileKeys(ctx, assigned)
 	if err != nil && ctx.Err() == nil {
 		s.logger.Warn("load LuxMed accounts waiting for sign-in", "err", err)
 	}
