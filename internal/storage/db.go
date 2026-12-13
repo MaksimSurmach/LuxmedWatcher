@@ -16,8 +16,11 @@ import (
 )
 
 func (db *DB) SetUserActive(ctx context.Context, userID int64, role domain.UserRole) error {
-	_, err := db.sql.ExecContext(ctx, `UPDATE users SET status=$1, role=$2, updated_at=$3 WHERE id=$4`, domain.UserStatusActive, role, time.Now().UTC(), userID)
-	return err
+	if role != domain.UserRoleUser && role != domain.UserRoleAdmin {
+		return sql.ErrNoRows
+	}
+	return requireOneRow(db.sql.ExecContext(ctx, `UPDATE users SET status=$1, role=$2, updated_at=$3
+ WHERE id=$4 AND status IN ('pending_invite','active')`, domain.UserStatusActive, role, time.Now().UTC(), userID))
 }
 
 func (db *DB) SetUserLocale(ctx context.Context, userID int64, locale string) error {
@@ -62,15 +65,12 @@ func (db *DB) CreateInvite(ctx context.Context, code string, createdBy int64, ma
 	return err
 }
 
-func (db *DB) RedeemInvite(ctx context.Context, code string) (bool, error) {
-	return db.redeemInvite(ctx, code, 0)
-}
-
+// RedeemInviteForUser consumes an invitation only if the same transaction
+// can activate its intended pending account.
 func (db *DB) RedeemInviteForUser(ctx context.Context, code string, userID int64) (bool, error) {
-	return db.redeemInvite(ctx, code, userID)
-}
-
-func (db *DB) redeemInvite(ctx context.Context, code string, userID int64) (bool, error) {
+	if userID <= 0 {
+		return false, nil
+	}
 	tx, err := db.sql.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -89,15 +89,13 @@ func (db *DB) redeemInvite(ctx context.Context, code string, userID int64) (bool
 		}
 		return false, err
 	}
-	if userID != 0 {
-		res, err := tx.ExecContext(ctx, `UPDATE users SET status=$1, updated_at=$2 WHERE id=$3 AND status=$4`,
-			domain.UserStatusActive, now, userID, domain.UserStatusPendingInvite)
-		if err := requireOneRow(res, err); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return false, nil
-			}
-			return false, err
+	res, err = tx.ExecContext(ctx, `UPDATE users SET status=$1, updated_at=$2 WHERE id=$3 AND status=$4`,
+		domain.UserStatusActive, now, userID, domain.UserStatusPendingInvite)
+	if err := requireOneRow(res, err); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
 		}
+		return false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err
@@ -724,21 +722,40 @@ func (db *DB) WatchHistory(ctx context.Context, userID, watchID int64, limit, of
 
 type NotificationOptionsCursor = model.NotificationOptionsCursor
 
+// A message ID is local to one Telegram chat. Recheck the current identity
+// and original destination, including when a delayed callback hides a slot.
+func (db *DB) telegramOptionFilter(owner model.User, watchID, messageID int64, now time.Time) (string, []any) {
+	filter := `watch_id=$2 AND status NOT IN ('hidden','expired')
+   AND ` + db.dateTimeSQL("date_time") + ` > ` + db.dateTimeSQL("$3") + `
+   AND EXISTS (
+    SELECT 1 FROM notification_history n
+    JOIN watches w ON w.id=n.watch_id AND w.config_version=n.config_version AND w.status='active'
+    JOIN users u ON u.id=w.user_id AND u.credential_revision=n.credential_revision
+    JOIN destinations d ON d.id=n.destination_id AND d.user_id=u.id AND d.revision=n.destination_revision
+    JOIN user_identities i ON i.user_id=d.user_id AND i.issuer=d.channel AND i.subject=d.address
+    WHERE u.id=$1 AND u.status='active' AND u.role<>'' AND d.channel='telegram'
+     AND d.instance='default' AND d.enabled AND i.revoked_at IS NULL
+     AND n.watch_id=$2 AND n.appointment_fingerprint=appointment_history.fingerprint
+     AND n.appointment_history_id=appointment_history.id AND n.message_id=$4 AND n.status='sent'
+     AND d.address=$5 AND i.subject=$6 AND u.credential_revision=$7
+     AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.user_id=$1 AND b.fingerprint=n.appointment_fingerprint)
+   )`
+	return filter, []any{owner.ID, watchID, now.UTC(), messageID, strconv.FormatInt(owner.TelegramChatID, 10),
+		strconv.FormatInt(owner.TelegramUserID, 10), owner.CredentialRevision}
+}
+
+func (db *DB) HideNotificationOption(ctx context.Context, owner model.User, watchID, messageID, slotID int64, now time.Time) error {
+	filter, args := db.telegramOptionFilter(owner, watchID, messageID, now)
+	return requireOneRow(db.sql.ExecContext(ctx, "UPDATE appointment_history SET status='hidden' WHERE "+filter+" AND id=$8", append(args, slotID)...))
+}
+
 func (db *DB) AvailableNotificationOptions(
-	ctx context.Context, userID, watchID, messageID int64, now time.Time, limit int, cursor NotificationOptionsCursor,
+	ctx context.Context, owner model.User, watchID, messageID int64, now time.Time, limit int, cursor NotificationOptionsCursor,
 ) ([]domain.AppointmentHistory, error) {
 	date := db.dateTimeSQL("date_time")
-	query := historySelect() + `
-		WHERE watch_id IN (SELECT id FROM watches WHERE user_id=$1 AND id=$2 AND status <> $3)
-			AND status NOT IN ($4, $5) AND ` + date + ` > ` + db.dateTimeSQL("$6") + `
-			AND EXISTS (
-				SELECT 1 FROM notification_history AS n
-				WHERE n.watch_id=$2 AND n.appointment_fingerprint=appointment_history.fingerprint
-					AND n.appointment_history_id=appointment_history.id AND n.message_id=$7 AND n.status=$8
-			)
-	`
-	args := []any{userID, watchID, domain.WatchStatusDeleted, domain.HistoryStatusHidden, domain.HistoryStatusExpired,
-		now.UTC(), messageID, domain.NotificationStatusSent, limit}
+	filter, args := db.telegramOptionFilter(owner, watchID, messageID, now)
+	query := historySelect() + " WHERE " + filter
+	args = append(args, limit)
 	order := " ASC"
 	if cursor.ID > 0 {
 		comparison := ">"
@@ -748,10 +765,10 @@ func (db *DB) AvailableNotificationOptions(
 		if cursor.Inclusive {
 			comparison += "="
 		}
-		query += " AND (" + date + ", id) " + comparison + " (" + db.dateTimeSQL("$10") + ", $11)"
+		query += " AND (" + date + ", id) " + comparison + " (" + db.dateTimeSQL("$9") + ", $10)"
 		args = append(args, cursor.DateTime.UTC(), cursor.ID)
 	}
-	query += " ORDER BY " + date + order + ", id" + order + " LIMIT $9"
+	query += " ORDER BY " + date + order + ", id" + order + " LIMIT $8"
 	return db.queryHistory(ctx, query, args...)
 }
 
@@ -800,10 +817,16 @@ func (db *DB) MarkNotifications(ctx context.Context, histories []domain.Appointm
 	}
 	defer tx.Rollback()
 	for _, h := range histories {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO notification_history (watch_id, appointment_history_id, appointment_fingerprint, sent_at, message_id, status, error)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)
-		`, h.WatchID, h.ID, h.Fingerprint, now, messageID, status, errText); err != nil {
+		if err := requireOneRow(tx.ExecContext(ctx, `
+   INSERT INTO notification_history (watch_id, appointment_history_id, appointment_fingerprint, sent_at, message_id, status, error,
+    destination_id,destination_revision,config_version,credential_revision)
+   SELECT w.id,$2,$3,$4,$5,$6,$7,d.id,d.revision,w.config_version,u.credential_revision
+   FROM watches w JOIN users u ON u.id=w.user_id
+   JOIN appointment_history h ON h.watch_id=w.id AND h.id=$2 AND h.fingerprint=$3
+   LEFT JOIN user_identities i ON i.user_id=u.id AND i.issuer='telegram' AND i.revoked_at IS NULL
+   LEFT JOIN destinations d ON d.user_id=u.id AND d.channel='telegram' AND d.instance='default' AND d.address=i.subject AND d.enabled
+   WHERE w.id=$1
+		`, h.WatchID, h.ID, h.Fingerprint, now, messageID, status, errText)); err != nil {
 			return err
 		}
 		if status == domain.NotificationStatusSent {

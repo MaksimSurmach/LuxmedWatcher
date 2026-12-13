@@ -194,45 +194,41 @@ type ReconnectDeliveryClaim = store.ReconnectDeliveryClaim
 
 const blockedReconnectRetry = 7 * 24 * time.Hour
 
-// On a database error the returned ID identifies the attempted reservation, even if it committed.
-func (db *DB) ClaimLuxMedReconnectDelivery(ctx context.Context, userID int64, now time.Time) (ReconnectDeliveryClaim, error) {
-	return db.claimLuxMedReconnectDelivery(ctx, userID, now, nil)
-}
-
-func (db *DB) ClaimLuxMedReconnectDeliveryForMode(ctx context.Context, owner domain.User, now time.Time) (ReconnectDeliveryClaim, error) {
-	return db.claimLuxMedReconnectDelivery(ctx, owner.ID, now, &owner)
-}
-
-func (db *DB) claimLuxMedReconnectDelivery(ctx context.Context, userID int64, now time.Time, owner *domain.User) (ReconnectDeliveryClaim, error) {
-	claim := ReconnectDeliveryClaim{ID: rand.Text()}
-	first, end := model.SearchDateBounds(now)
-	args := []any{userID, now.UTC(), claim.ID, domain.WatchStatusActive, first.UTC(), end.UTC()}
-	guard := ""
-	if owner != nil {
-		// Keep the revision check inside the reservation statement. Its claim ID
-		// remains journalable if the database applies the write but reports an error.
-		guard = ` AND EXISTS (SELECT 1 FROM users WHERE id=$1 AND credential_revision=$7 AND status=$8 AND role <> ''`
-		if db.postgres {
-			guard += ` FOR SHARE`
-		}
-		guard += `)`
-		// The legacy reconnect journal is specific to the default private chat.
-		// A stale caller must not bypass revocation or a changed subscription.
-		guard += ` AND EXISTS (SELECT 1 FROM destinations d
+// A retained Telegram episode can outlive the ordinary event TTL because
+// a verified 403 may stay blocked for a week. It still belongs exclusively
+// to the original destination and subscription revision.
+const telegramReconnectRecipient = `SELECT 1 FROM destinations d
  JOIN user_identities i ON i.user_id=d.user_id AND i.issuer=d.channel AND i.subject=d.address
+ JOIN users u ON u.id=d.user_id
  JOIN deliveries l ON l.destination_id=d.id AND l.destination_revision=d.revision AND l.status='journal'
  JOIN events e ON e.id=l.event_id AND e.episode_id=luxmed_reconnect.episode_id
  LEFT JOIN subscriptions s ON s.destination_id=d.id AND s.event_kind='reconnect_required'
- WHERE d.user_id=$1 AND d.channel='telegram' AND d.instance='default' AND d.address=$9
+ WHERE d.user_id=$1 AND d.channel='telegram' AND d.instance='default'
  AND l.subscription_revision=COALESCE(s.revision,0)
- AND d.verified_at IS NOT NULL AND d.enabled AND i.revoked_at IS NULL AND COALESCE(s.enabled,TRUE))`
-		args = append(args, owner.CredentialRevision, domain.UserStatusActive, strconv.FormatInt(owner.TelegramChatID, 10))
+ AND u.status='active' AND u.role<>'' AND e.credential_revision=u.credential_revision
+ AND d.verified_at IS NOT NULL AND d.enabled AND i.revoked_at IS NULL AND COALESCE(s.enabled,TRUE)`
+
+func (db *DB) ClaimLuxMedReconnectDelivery(ctx context.Context, userID int64, now time.Time) (ReconnectDeliveryClaim, error) {
+	owner, err := db.UserByID(ctx, userID)
+	if err != nil {
+		return ReconnectDeliveryClaim{}, err
 	}
+	return db.ClaimLuxMedReconnectDeliveryForMode(ctx, owner, now)
+}
+
+// On a database error the returned ID identifies the attempted reservation, even if it committed.
+func (db *DB) ClaimLuxMedReconnectDeliveryForMode(ctx context.Context, owner domain.User, now time.Time) (ReconnectDeliveryClaim, error) {
+	userID := owner.ID
+	claim := ReconnectDeliveryClaim{ID: rand.Text()}
+	first, end := model.SearchDateBounds(now)
+	address := strconv.FormatInt(owner.TelegramChatID, 10)
+	args := []any{userID, now.UTC(), claim.ID, domain.WatchStatusActive, first.UTC(), end.UTC(), owner.CredentialRevision, address}
+	guard := " AND EXISTS (" + telegramReconnectRecipient + " AND u.credential_revision=$7 AND d.address=$8)"
 	// SQLite serializes the single write statement. PostgreSQL needs the
 	// same destination lock as BeginDelivery, followed by a fresh snapshot.
 	queryRow := db.sql.DB.QueryRowContext
 	var tx *sql.Tx
-	if owner != nil && db.postgres {
+	if db.postgres {
 		var err error
 		tx, err = db.sql.BeginTx(ctx, nil)
 		if err != nil {
@@ -242,7 +238,7 @@ func (db *DB) claimLuxMedReconnectDelivery(ctx context.Context, userID int64, no
 		var id int64
 		err = tx.QueryRowContext(ctx, `SELECT d.id FROM users u JOIN destinations d ON d.user_id=u.id
   WHERE u.id=$1 AND d.channel='telegram' AND d.instance='default' AND d.address=$2
-  FOR SHARE OF u,d`, userID, strconv.FormatInt(owner.TelegramChatID, 10)).Scan(&id)
+  FOR SHARE OF u,d`, userID, address).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ReconnectDeliveryClaim{}, nil
 		}
@@ -276,9 +272,10 @@ func (db *DB) LuxMedReconnectDeliveryDue(ctx context.Context, userID int64, now 
 	first, end := model.SearchDateBounds(now)
 	err := db.sql.QueryRowContext(ctx, `
 		SELECT EXISTS (
-			SELECT 1 FROM luxmed_reconnect r
-			LEFT JOIN luxmed_reconnect_delivery d ON d.user_id=r.user_id
-			WHERE r.user_id=$1 AND NOT r.notified
+			SELECT 1 FROM luxmed_reconnect
+			LEFT JOIN luxmed_reconnect_delivery d ON d.user_id=luxmed_reconnect.user_id
+			WHERE luxmed_reconnect.user_id=$1 AND NOT luxmed_reconnect.notified
+                AND EXISTS (`+telegramReconnectRecipient+`)
 			    AND (d.user_id IS NULL OR `+db.dateTimeSQL("d.retry_at")+` <= `+db.dateTimeSQL("$2")+`)
 			    AND `+db.hasCurrentReconnectSearch("$3", "$4", "$5")+`
 		)

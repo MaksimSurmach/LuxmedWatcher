@@ -38,11 +38,11 @@ func testInviteRedeemAndWatchHistory(t *testing.T, ctx context.Context, db *DB) 
 	if err := db.CreateInvite(ctx, "secret", user.ID, 1, nil); err != nil {
 		t.Fatal(err)
 	}
-	ok, err := db.RedeemInvite(ctx, "secret")
+	ok, err := db.RedeemInviteForUser(ctx, "secret", user.ID)
 	if err != nil || !ok {
 		t.Fatalf("redeem invite = %v, %v", ok, err)
 	}
-	ok, err = db.RedeemInvite(ctx, "secret")
+	ok, err = db.RedeemInviteForUser(ctx, "secret", user.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,8 +426,10 @@ func TestConcurrentInviteActivation(t *testing.T) {
 		if err := db.CreateInvite(ctx, "test-once", users[0].ID, 1, &expiresAt); err != nil {
 			t.Fatal(err)
 		}
-		if ok, err := db.RedeemInviteForUser(ctx, "test-once", users[claimants-1].ID+1); err != nil || ok {
-			t.Fatalf("unknown user claimed invite: %v, %v", ok, err)
+		for _, invalidID := range []int64{0, users[claimants-1].ID + 1} {
+			if ok, err := db.RedeemInviteForUser(ctx, "test-once", invalidID); err != nil || ok {
+				t.Fatalf("unknown user %d claimed invite: %v, %v", invalidID, ok, err)
+			}
 		}
 		type result struct {
 			ok  bool
@@ -597,7 +599,7 @@ func TestAddressFallbackPreservesLegacyNotification(t *testing.T) {
 
 func TestAvailableNotificationOptions(t *testing.T) {
 	testStores(t, func(t *testing.T, ctx context.Context, db *DB) {
-		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 101, TelegramChatID: 101})
+		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 101, TelegramChatID: 101, Status: domain.UserStatusActive})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -629,7 +631,7 @@ func TestAvailableNotificationOptions(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		items, err := db.AvailableNotificationOptions(ctx, user.ID, watchID, 10, now, 5, NotificationOptionsCursor{})
+		items, err := db.AvailableNotificationOptions(ctx, user, watchID, 10, now, 5, NotificationOptionsCursor{})
 		if err != nil || len(items) != 3 || items[0].Fingerprint != "earliest" ||
 			items[1].Fingerprint != "same time" || items[2].Fingerprint != "later" {
 			t.Fatalf("available options = %+v, err = %v", items, err)
@@ -638,17 +640,19 @@ func TestAvailableNotificationOptions(t *testing.T) {
 		if err := db.HideAppointmentHistory(ctx, user.ID, first.ID); err != nil {
 			t.Fatal(err)
 		}
-		items, err = db.AvailableNotificationOptions(ctx, user.ID, watchID, 10, now, 5,
+		items, err = db.AvailableNotificationOptions(ctx, user, watchID, 10, now, 5,
 			NotificationOptionsCursor{DateTime: first.DateTime, ID: first.ID})
 		if err != nil || len(items) != 2 || items[0].Fingerprint != "same time" {
 			t.Fatalf("available options after hidden cursor = %+v, err = %v", items, err)
 		}
-		items, err = db.AvailableNotificationOptions(ctx, user.ID, watchID, 10, now, 5,
+		items, err = db.AvailableNotificationOptions(ctx, user, watchID, 10, now, 5,
 			NotificationOptionsCursor{DateTime: last.DateTime, ID: last.ID, Before: true})
 		if err != nil || len(items) != 1 || items[0].Fingerprint != "same time" {
 			t.Fatalf("available options before cursor = %+v, err = %v", items, err)
 		}
-		items, err = db.AvailableNotificationOptions(ctx, user.ID+1, watchID, 10, now, 5, NotificationOptionsCursor{})
+		foreign := user
+		foreign.ID++
+		items, err = db.AvailableNotificationOptions(ctx, foreign, watchID, 10, now, 5, NotificationOptionsCursor{})
 		if err != nil || len(items) != 0 {
 			t.Fatalf("another user could list watch options: %+v, err = %v", items, err)
 		}
@@ -802,7 +806,7 @@ func TestReconnectJournalReplayIsScopedToDeliveryClaim(t *testing.T) {
 		}
 		directory := t.TempDir()
 		must(db.SetReconnectJournalDirectory(directory))
-		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42})
+		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42, TelegramChatID: 42, Status: domain.UserStatusActive})
 		must(err)
 		_, err = db.CreateWatch(ctx, domain.Watch{UserID: user.ID})
 		must(err)
@@ -859,7 +863,7 @@ func TestUnblockAcceleratesOnlyConfirmedForbiddenDelivery(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42})
+		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42, TelegramChatID: 42, Status: domain.UserStatusActive})
 		must(err)
 		_, err = db.CreateWatch(ctx, domain.Watch{UserID: user.ID})
 		must(err)
@@ -945,7 +949,7 @@ func TestReconnectRequiresCurrentActiveSearchInWarsaw(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42})
+		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42, TelegramChatID: 42, Status: domain.UserStatusActive})
 		must(err)
 		now := time.Now().UTC()
 		today, end := luxmed.SearchDateBounds(now)
@@ -994,7 +998,7 @@ func TestUnblockDoesNotReopenWeeklyAttemptWithUnknownOutcome(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42})
+		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42, TelegramChatID: 42, Status: domain.UserStatusActive})
 		must(err)
 		_, err = db.CreateWatch(ctx, domain.Watch{UserID: user.ID})
 		must(err)
@@ -1036,7 +1040,7 @@ func TestReconnectJournalKeepsBothOutcomesDuringDatabaseFailure(t *testing.T) {
 		}
 		journal := t.TempDir()
 		must(db.SetReconnectJournalDirectory(journal))
-		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42})
+		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42, TelegramChatID: 42, Status: domain.UserStatusActive})
 		must(err)
 		_, err = db.CreateWatch(ctx, domain.Watch{UserID: user.ID})
 		must(err)
@@ -1082,7 +1086,7 @@ func TestUnsentReservationJournalWaitsForPostgresCommit(t *testing.T) {
 					journal = t.TempDir()
 					must(db.SetReconnectJournalDirectory(journal))
 				}
-				user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42})
+				user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42, TelegramChatID: 42, Status: domain.UserStatusActive})
 				must(err)
 				_, err = db.CreateWatch(ctx, domain.Watch{UserID: user.ID})
 				must(err)
@@ -1144,7 +1148,7 @@ func TestReconnectRejectionIsRetriedWithoutDiskJournal(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42})
+		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42, TelegramChatID: 42, Status: domain.UserStatusActive})
 		must(err)
 		_, err = db.CreateWatch(ctx, domain.Watch{UserID: user.ID})
 		must(err)

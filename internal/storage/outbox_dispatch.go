@@ -181,9 +181,13 @@ func (db *DB) FinishDelivery(ctx context.Context, c delivery.Claim, result deliv
 				return err
 			}
 			_, err = tx.ExecContext(ctx, `
-   INSERT INTO notification_history(watch_id,appointment_history_id,appointment_fingerprint,sent_at,message_id,status,error)
-   SELECT watch_id,id,fingerprint,$2,$3,'sent','' FROM appointment_history
-   WHERE id IN (SELECT slot_id FROM delivery_slots WHERE event_id=$1 AND destination_id=$4) AND status NOT IN ('expired','hidden')`,
+   INSERT INTO notification_history(watch_id,appointment_history_id,appointment_fingerprint,sent_at,message_id,status,error,
+    destination_id,destination_revision,config_version,credential_revision)
+   SELECT h.watch_id,h.id,h.fingerprint,$2,$3,'sent','',l.destination_id,l.destination_revision,e.config_version,e.credential_revision
+   FROM delivery_slots s JOIN appointment_history h ON h.id=s.slot_id
+   JOIN deliveries l ON l.event_id=s.event_id AND l.destination_id=s.destination_id
+   JOIN events e ON e.id=l.event_id AND e.watch_id=h.watch_id
+   WHERE s.event_id=$1 AND s.destination_id=$4 AND h.status NOT IN ('expired','hidden')`,
 				c.EventID, now.UTC(), messageID, c.DestinationID)
 			if err != nil {
 				return err

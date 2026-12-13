@@ -178,15 +178,14 @@ func queueSlots(ctx context.Context, tx *sql.Tx, user model.User, update SearchH
 // ResolveSlotEvents runs after an automatic decision, including a fresh search
 // after a crash. A crash before claim must not release an unchecked slot batch.
 // An uncertain attempt remains held until its outcome or the notification TTL.
-func (db *DB) ResolveSlotEvents(ctx context.Context, watch model.Watch, confirmed bool) error {
-	state := "ready"
-	if confirmed {
-		state = "cancelled"
-	}
+func (db *DB) ResolveSlotEvents(ctx context.Context, watch model.Watch) error {
+	now := time.Now().UTC()
 	_, err := db.sql.ExecContext(ctx, `
- UPDATE events SET state=$1 WHERE watch_id=$2 AND config_version=$3 AND state='held'
- AND NOT EXISTS (SELECT 1 FROM bookings WHERE watch_id=$2 AND status IN ('pending','unknown') AND date_time>$4)`,
-		state, watch.ID, watch.ConfigVersion, time.Now().UTC())
+ UPDATE events SET state='ready' WHERE watch_id=$1 AND config_version=$2 AND state='held' AND expires_at>$3
+ AND EXISTS (SELECT 1 FROM watches w JOIN users u ON w.user_id=u.id
+   WHERE w.id=$1 AND w.status='active' AND w.config_version=$2 AND u.credential_revision=events.credential_revision)
+ AND NOT EXISTS (SELECT 1 FROM bookings WHERE watch_id=$1 AND status IN ('pending','unknown') AND date_time>$3)`,
+		watch.ID, watch.ConfigVersion, now)
 	return err
 }
 

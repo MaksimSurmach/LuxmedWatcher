@@ -76,7 +76,7 @@ func TestOutboxIndependentDestinationsAndReceipt(t *testing.T) {
 		if err := db.FinishDelivery(ctx, other, delivery.Result{Outcome: delivery.ProvenUnsent, RetryAfter: 2 * time.Minute}, now); err != nil {
 			t.Fatal(err)
 		}
-		list, err := db.AvailableNotificationOptions(ctx, user.ID, w.ID, 99, now, 5, NotificationOptionsCursor{})
+		list, err := db.AvailableNotificationOptions(ctx, user, w.ID, 99, now, 5, NotificationOptionsCursor{})
 		if err != nil || len(list) != 1 {
 			t.Fatalf("lost keyboard mapping: %d %v", len(list), err)
 		}
@@ -144,7 +144,7 @@ func TestOutboxHeldUntilBookingDecision(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = db.ResolveSlotEvents(ctx, w, false); err != nil {
+		if err = db.ResolveSlotEvents(ctx, w); err != nil {
 			t.Fatal(err)
 		}
 		nextDelivery(t, ctx, db, "other", now, false)
@@ -341,6 +341,51 @@ func TestOutboxSlowSenderDoesNotStarveOtherChannels(t *testing.T) {
 		var count int
 		if err := db.sql.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM deliveries WHERE status IN ('accepted','unknown')").Scan(&count); err != nil || count != 2 {
 			t.Fatalf("lost outcomes at shutdown: %d %v", count, err)
+		}
+	})
+}
+
+func TestHeldBatchSurvivesRestartAndUnknownOutcome(t *testing.T) {
+	testStores(t, func(t *testing.T, ctx context.Context, db *DB) {
+		user, w, update := outboxFixture(t, ctx, db, true)
+		now := update.StartedAt.Add(time.Second)
+		slot, err := db.BookableWatchSlot(ctx, w.ID, update.Appointments[0], now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		attempt, err := db.ClaimBooking(ctx, user, w, slot, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		restarted := &DB{postgres: db.postgres, sql: &guardedDB{DB: db.sql.DB, postgres: db.postgres}}
+		check := func(want string) {
+			t.Helper()
+			if err := restarted.ResolveSlotEvents(ctx, w); err != nil {
+				t.Fatal(err)
+			}
+			var state string
+			if err := db.sql.QueryRowContext(ctx, "SELECT state FROM events WHERE watch_id=$1", w.ID).Scan(&state); err != nil || state != want {
+				t.Fatalf("expected %s, got %s: %v", want, state, err)
+			}
+		}
+		check("held")
+		if err = db.FinishBooking(ctx, attempt, w, "", now); err != nil {
+			t.Fatal(err)
+		}
+		check("held")
+		if err = restarted.PurgeOutbox(ctx, now.Add(25*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		check("cancelled")
+		if held, err := db.AutoBookingHeld(ctx, w.ID, now.Add(25*time.Hour)); err != nil || !held {
+			t.Fatalf("notification expiry dropped booking guard: %v", err)
+		}
+		if err = db.FinishBooking(ctx, attempt, w, "confirmed-late", now.Add(25*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		check("cancelled")
+		if booking, err := db.BookingBySlot(ctx, user.ID, slot.ID); err != nil || booking.Status != "confirmed" {
+			t.Fatalf("lost late outcome: %v", err)
 		}
 	})
 }
