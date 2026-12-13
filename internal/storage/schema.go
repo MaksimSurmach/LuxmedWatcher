@@ -186,6 +186,7 @@ CREATE TABLE IF NOT EXISTS notification_history (
 );
 
 CREATE TABLE IF NOT EXISTS luxmed_cities (
+	listed BOOLEAN NOT NULL DEFAULT TRUE,
 	id INTEGER PRIMARY KEY,
 	name TEXT NOT NULL,
 	updated_at %[6]s NOT NULL
