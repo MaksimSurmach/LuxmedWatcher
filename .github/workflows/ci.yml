@@ -50,11 +50,119 @@ jobs:
       - name: Build binary
         run: go build ./cmd/luxmed-watcher
 
+  browser-worker:
+    name: Browser worker and container scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: tools/browser-session/package-lock.json
+
+      - name: Install browser-session dependencies
+        working-directory: tools/browser-session
+        run: npm ci --ignore-scripts
+
+      - name: Test browser-session
+        working-directory: tools/browser-session
+        run: npm test
+
+      - name: Check container scripts
+        run: |
+          sh -n deploy/container/entrypoint.sh
+          sh -n deploy/container/healthcheck.sh
+          sh -n deploy/container/entrypoint_test.sh
+          sh -n deploy/container/testdata/fake-watcher.sh
+
+      - name: Test container supervisor (dash)
+        run: sh deploy/container/entrypoint_test.sh
+
+      - name: Test container supervisor (busybox)
+        run: |
+          if command -v busybox >/dev/null; then TEST_SHELL="busybox sh" sh deploy/container/entrypoint_test.sh; fi
+
+  compose:
+    name: Compose files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      # Dummy values for interpolation only.
+      LUXMED_WORKER_KEY: "0000000000000000000000000000000000000000000000000000000000000000"
+      LUXMED_MINIAPP_URL: https://miniapp.example
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate compose combinations
+        shell: bash
+        run: |
+          set -euo pipefail
+          check() {
+            echo "::group::$*"
+            args=()
+            for f in "$@"; do args+=(-f "$f"); done
+            docker compose "${args[@]}" config -q
+            echo "::endgroup::"
+          }
+          check docker-compose.yml
+          check docker-compose.yml compose.miniapp.yml
+          check docker-compose.yml compose.miniapp.yml compose.browser.shared.yml
+          check docker-compose.yml compose.miniapp.yml compose.browser.second.yml
+          check compose.browser.yml
+          check compose.browser.yml compose.miniapp.yml
+          check compose.browser.shared.yml compose.miniapp.yml
+          # The built-in browser default needs no worker key or Mini App.
+          env -u LUXMED_WORKER_KEY -u LUXMED_MINIAPP_URL docker compose -f docker-compose.yml config -q
+          # The gateway must not start without a fixed worker key.
+          if env -u LUXMED_WORKER_KEY docker compose -f docker-compose.yml -f compose.miniapp.yml config -q 2>/dev/null; then
+            echo "compose.miniapp.yml accepted a missing LUXMED_WORKER_KEY" >&2
+            exit 1
+          fi
+
+  docker:
+    name: Docker images
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [browser-worker]
+    steps:
+      - uses: actions/checkout@v4
+
       - uses: docker/setup-buildx-action@v3
 
-      - name: Build Docker image
+      - name: Build default image (watcher + built-in browser)
         uses: docker/build-push-action@v6
         with:
           context: .
           push: false
+          load: true
           tags: luxmed-watcher:ci
+          cache-from: type=gha,scope=full
+          cache-to: type=gha,mode=max,scope=full
+
+      - name: Build slim image (watcher only)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: slim
+          push: false
+          load: true
+          tags: luxmed-watcher:ci-slim
+          cache-from: type=gha,scope=slim
+          cache-to: type=gha,mode=max,scope=slim
+
+      - name: Smoke test images
+        run: |
+          set -eu
+          docker run --rm --entrypoint id luxmed-watcher:ci -u | grep -qx 10001
+          docker run --rm --entrypoint sh luxmed-watcher:ci -c 'test -d "$PLAYWRIGHT_BROWSERS_PATH" && ! test -w "$PLAYWRIGHT_BROWSERS_PATH"'
+          # The bundled headless shell launches with the installed OS libraries
+          # (sandbox off here: the CI runner does not apply the Chromium seccomp profile).
+          docker run --rm -w /opt/luxmed-browser --entrypoint node luxmed-watcher:ci --input-type=module -e \
+            "import { chromium } from 'playwright'; const b = await chromium.launch({ chromiumSandbox: false }); console.log('chromium', b.version()); await b.close();"
+          docker run --rm --entrypoint id luxmed-watcher:ci-slim -u | grep -qx 10001

@@ -1,3 +1,11 @@
+# Optional: run the shared Chromium worker in a separate `browser` container
+# instead of the watcher's built-in one. Shared routing needs the Mini App, so
+# combine it with compose.miniapp.yml and keep this file LAST:
+#
+#   docker compose -f docker-compose.yml -f compose.miniapp.yml -f compose.browser.shared.yml up -d
+#
+# The watcher runs the slim image in external mode. Its data volume keeps the
+# `watcher-data` name this file has always used.
 x-browser-routes: &browser-routes
   LUXMED_BROWSER_SHARED: "1"
   LUXMED_BROWSER_ACCOUNT_IDS: ${LUXMED_BROWSER_ACCOUNT_IDS:-}
@@ -7,12 +15,16 @@ x-browser-routes: &browser-routes
 
 services:
   luxmed-watcher:
-    build: .
-    init: true
+    build:
+      context: .
+      target: slim
     restart: unless-stopped
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
       <<: *browser-routes
+      LUXMED_BROWSER_MODE: external
       LUXMED_VIEWER_URL: ${LUXMED_VIEWER_URL:-http://localhost:18769}
     volumes:
       - watcher-data:/app/data
@@ -35,6 +47,7 @@ services:
       LUXMED_VIEWER_URL: ${LUXMED_VIEWER_URL:-http://localhost:18769}
       LUXMED_WORKER_KEY: ${LUXMED_WORKER_KEY:?Shared browser worker key required}
       LUXMED_BROWSER_BACKEND: ${LUXMED_BROWSER_BACKEND:-chromium}
+      LUXMED_BROWSER_LISTEN_HOST: 0.0.0.0
       STEEL_BASE_URL: ${STEEL_BASE_URL:-}
       STEEL_CDP_URL: ${STEEL_CDP_URL:-}
     volumes:
@@ -46,6 +59,12 @@ services:
     cap_drop: [ALL]
     cap_add: [SYS_CHROOT]
     shm_size: 512mb
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8091/healthz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
 
 volumes:
   watcher-data:
