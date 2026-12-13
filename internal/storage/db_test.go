@@ -38,11 +38,11 @@ func testInviteRedeemAndWatchHistory(t *testing.T, ctx context.Context, db *DB) 
 	if err := db.CreateInvite(ctx, "secret", user.ID, 1, nil); err != nil {
 		t.Fatal(err)
 	}
-	ok, err := db.RedeemInvite(ctx, "secret")
+	ok, err := db.RedeemInviteForUser(ctx, "secret", user.ID)
 	if err != nil || !ok {
 		t.Fatalf("redeem invite = %v, %v", ok, err)
 	}
-	ok, err = db.RedeemInvite(ctx, "secret")
+	ok, err = db.RedeemInviteForUser(ctx, "secret", user.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +272,7 @@ func TestDueHistoryAndAccount(t *testing.T) {
 		if len(due) != 0 {
 			t.Fatalf("watch unexpectedly due before its interval: %+v", due)
 		}
-		owners, err := db.ActiveBrowserWatchTelegramIDs(ctx)
+		owners, err := db.ActiveBrowserWatchProfileKeys(ctx)
 		must(err)
 		if len(owners) != 1 || owners[0] != user.TelegramUserID {
 			t.Fatalf("active watch owners between searches = %v", owners)
@@ -285,6 +285,7 @@ func TestDueHistoryAndAccount(t *testing.T) {
 		if len(due) != 1 || due[0].ID != watch.ID {
 			t.Fatalf("watch not due after its interval: %+v", due)
 		}
+		watch.ConfigVersion = 1
 		watch.Name = "Updated watch"
 		watch.UserID++
 		if err := db.UpdateWatch(ctx, watch); !errors.Is(err, sql.ErrNoRows) {
@@ -357,7 +358,7 @@ func TestDueHistoryAndAccount(t *testing.T) {
 		if updated.Status != domain.WatchStatusPaused {
 			t.Fatalf("watch status after account deletion = %v", updated.Status)
 		}
-		owners, err = db.ActiveBrowserWatchTelegramIDs(ctx)
+		owners, err = db.ActiveBrowserWatchProfileKeys(ctx)
 		must(err)
 		if len(owners) != 0 {
 			t.Fatalf("paused watch owners eligible for renewal = %v", owners)
@@ -425,8 +426,10 @@ func TestConcurrentInviteActivation(t *testing.T) {
 		if err := db.CreateInvite(ctx, "test-once", users[0].ID, 1, &expiresAt); err != nil {
 			t.Fatal(err)
 		}
-		if ok, err := db.RedeemInviteForUser(ctx, "test-once", users[claimants-1].ID+1); err != nil || ok {
-			t.Fatalf("unknown user claimed invite: %v, %v", ok, err)
+		for _, invalidID := range []int64{0, users[claimants-1].ID + 1} {
+			if ok, err := db.RedeemInviteForUser(ctx, "test-once", invalidID); err != nil || ok {
+				t.Fatalf("unknown user %d claimed invite: %v, %v", invalidID, ok, err)
+			}
 		}
 		type result struct {
 			ok  bool
@@ -464,7 +467,7 @@ func TestConcurrentInviteActivation(t *testing.T) {
 	})
 }
 
-func TestLegacySQLiteMigrationAndDueWatch(t *testing.T) {
+func TestRefuseUnversionedSQLiteWithoutChangingRows(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "test.sqlite")
 	legacy, err := sql.Open("sqlite", path)
@@ -486,27 +489,16 @@ func TestLegacySQLiteMigrationAndDueWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	db, err := Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
+	if err == nil {
+		db.Close()
+		t.Fatal("opened an unversioned schema")
 	}
-	defer db.Close()
-	user, err := db.UserByTelegramID(ctx, 10)
-	if err != nil || !user.IsActive() || user.PreferredCityID != nil {
-		t.Fatalf("legacy user = %+v, %v", user, err)
+	if !errors.Is(err, ErrIncompatibleSchema) {
+		t.Fatalf("unexpected error: %v", err)
 	}
-	watchID, err := db.CreateWatch(ctx, domain.Watch{UserID: user.ID, Name: "fixture", CheckIntervalSeconds: 60})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := legacy.Exec(`UPDATE watches SET last_checked_at=$1, updated_at=$1 WHERE id=$2`, old, watchID); err != nil {
-		t.Fatal(err)
-	}
-	due, err := db.DueWatches(ctx, 5)
-	if err != nil || len(due) != 1 || due[0].ID != watchID {
-		t.Fatalf("legacy watch did not become due: %+v, %v", due, err)
-	}
-	if err := db.MarkWatchCheckedIfUnchanged(ctx, due[0], true, ""); err != nil {
-		t.Fatalf("record result on legacy watch: %v", err)
+	var id int
+	if err := legacy.QueryRow("SELECT telegram_user_id FROM users WHERE id=1").Scan(&id); err != nil || id != 10 {
+		t.Fatalf("unversioned data changed: %d %v", id, err)
 	}
 }
 
@@ -527,7 +519,7 @@ func TestOpenPostgresRejectsInvalidURLWithoutCredentials(t *testing.T) {
 	}
 }
 
-func TestLegacySQLiteAppointmentTimeMigration(t *testing.T) {
+func TestRestartPreservesAppointmentInstants(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "test.sqlite")
 	db, err := Open(ctx, path)
@@ -550,21 +542,17 @@ func TestLegacySQLiteAppointmentTimeMigration(t *testing.T) {
 	must(err)
 	modern, _, err := db.UpsertAppointmentHistory(ctx, watchID, domain.Appointment{Fingerprint: "modern", DateTime: wall})
 	must(err)
-	// Reproduce the old driver's encoding and migration state without changing the new row.
-	_, err = db.sql.ExecContext(ctx, `UPDATE appointment_history SET date_time=$1 WHERE id=$2; PRAGMA user_version = 0`, wall.String(), old.ID)
+	// The fresh schema never needs to reinterpret wall times on startup.
+	_, err = db.sql.ExecContext(ctx, `UPDATE appointment_history SET date_time=$1 WHERE id=$2`, wall.String(), old.ID)
 	must(err)
 	for range 2 {
 		must(db.Migrate(ctx))
-		migrated, err := db.AppointmentHistoryByID(ctx, old.ID)
-		must(err)
-		want := wall.Add(-2 * time.Hour)
-		if !migrated.DateTime.Equal(want) || migrated.Fingerprint != old.Fingerprint {
-			t.Fatalf("legacy appointment = %v (%q), want %v (%q)", migrated.DateTime, migrated.Fingerprint, want, old.Fingerprint)
-		}
-		unchanged, err := db.AppointmentHistoryByID(ctx, modern.ID)
-		must(err)
-		if !unchanged.DateTime.Equal(wall) {
-			t.Fatalf("current appointment = %v, want %v", unchanged.DateTime, wall)
+		for _, id := range []int64{old.ID, modern.ID} {
+			found, err := db.AppointmentHistoryByID(ctx, id)
+			must(err)
+			if !found.DateTime.Equal(wall) {
+				t.Fatalf("appointment %d changed on restart: %v, want %v", id, found.DateTime, wall)
+			}
 		}
 	}
 }
@@ -611,7 +599,7 @@ func TestAddressFallbackPreservesLegacyNotification(t *testing.T) {
 
 func TestAvailableNotificationOptions(t *testing.T) {
 	testStores(t, func(t *testing.T, ctx context.Context, db *DB) {
-		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 101, TelegramChatID: 101})
+		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 101, TelegramChatID: 101, Status: domain.UserStatusActive})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -643,7 +631,7 @@ func TestAvailableNotificationOptions(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		items, err := db.AvailableNotificationOptions(ctx, user.ID, watchID, 10, now, 5, NotificationOptionsCursor{})
+		items, err := db.AvailableNotificationOptions(ctx, user, watchID, 10, now, 5, NotificationOptionsCursor{})
 		if err != nil || len(items) != 3 || items[0].Fingerprint != "earliest" ||
 			items[1].Fingerprint != "same time" || items[2].Fingerprint != "later" {
 			t.Fatalf("available options = %+v, err = %v", items, err)
@@ -652,17 +640,19 @@ func TestAvailableNotificationOptions(t *testing.T) {
 		if err := db.HideAppointmentHistory(ctx, user.ID, first.ID); err != nil {
 			t.Fatal(err)
 		}
-		items, err = db.AvailableNotificationOptions(ctx, user.ID, watchID, 10, now, 5,
+		items, err = db.AvailableNotificationOptions(ctx, user, watchID, 10, now, 5,
 			NotificationOptionsCursor{DateTime: first.DateTime, ID: first.ID})
 		if err != nil || len(items) != 2 || items[0].Fingerprint != "same time" {
 			t.Fatalf("available options after hidden cursor = %+v, err = %v", items, err)
 		}
-		items, err = db.AvailableNotificationOptions(ctx, user.ID, watchID, 10, now, 5,
+		items, err = db.AvailableNotificationOptions(ctx, user, watchID, 10, now, 5,
 			NotificationOptionsCursor{DateTime: last.DateTime, ID: last.ID, Before: true})
 		if err != nil || len(items) != 1 || items[0].Fingerprint != "same time" {
 			t.Fatalf("available options before cursor = %+v, err = %v", items, err)
 		}
-		items, err = db.AvailableNotificationOptions(ctx, user.ID+1, watchID, 10, now, 5, NotificationOptionsCursor{})
+		foreign := user
+		foreign.ID++
+		items, err = db.AvailableNotificationOptions(ctx, foreign, watchID, 10, now, 5, NotificationOptionsCursor{})
 		if err != nil || len(items) != 0 {
 			t.Fatalf("another user could list watch options: %+v, err = %v", items, err)
 		}
@@ -774,12 +764,12 @@ func TestCredentialMigrationAndModeSwitch(t *testing.T) {
 		}
 		_, err = db.LoginAccount(ctx, user.ID, true)
 		must(err)
-		ids, err := db.ActiveBrowserWatchTelegramIDs(ctx)
+		ids, err := db.ActiveBrowserWatchProfileKeys(ctx)
 		must(err)
 		if len(ids) != 0 {
 			t.Fatal("password mode scheduled browser renewal")
 		}
-		choice := db.SelectBrowserLogin(user.TelegramUserID, "", current.CredentialRevisions(), true)
+		choice := db.SelectBrowserLogin(user.ID, "", current.CredentialRevisions(), true)
 		must(db.ChooseBrowserLogin(ctx, current, choice))
 		if _, err := db.LuxMedAccount(ctx, user.ID); !errors.Is(err, sql.ErrNoRows) {
 			t.Fatalf("switching to Chrome did not delete the account: %v", err)
@@ -798,7 +788,7 @@ func TestCredentialMigrationAndModeSwitch(t *testing.T) {
 		if _, err := db.SaveCredentials(ctx, key, current, creds); !errors.Is(err, ErrCredentialsChanged) {
 			t.Fatalf("late save after choosing Chrome: %v", err)
 		}
-		ids, err = db.ActiveBrowserWatchTelegramIDs(ctx)
+		ids, err = db.ActiveBrowserWatchProfileKeys(ctx)
 		must(err)
 		if len(ids) != 1 || ids[0] != user.TelegramUserID {
 			t.Fatal("browser renewal did not resume")
@@ -816,7 +806,7 @@ func TestReconnectJournalReplayIsScopedToDeliveryClaim(t *testing.T) {
 		}
 		directory := t.TempDir()
 		must(db.SetReconnectJournalDirectory(directory))
-		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42})
+		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42, TelegramChatID: 42, Status: domain.UserStatusActive})
 		must(err)
 		_, err = db.CreateWatch(ctx, domain.Watch{UserID: user.ID})
 		must(err)
@@ -873,7 +863,7 @@ func TestUnblockAcceleratesOnlyConfirmedForbiddenDelivery(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42})
+		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42, TelegramChatID: 42, Status: domain.UserStatusActive})
 		must(err)
 		_, err = db.CreateWatch(ctx, domain.Watch{UserID: user.ID})
 		must(err)
@@ -959,7 +949,7 @@ func TestReconnectRequiresCurrentActiveSearchInWarsaw(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42})
+		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42, TelegramChatID: 42, Status: domain.UserStatusActive})
 		must(err)
 		now := time.Now().UTC()
 		today, end := luxmed.SearchDateBounds(now)
@@ -972,6 +962,7 @@ func TestReconnectRequiresCurrentActiveSearchInWarsaw(t *testing.T) {
 		if err != nil || required {
 			t.Fatalf("expired search opened an episode: required=%v err=%v", required, err)
 		}
+		watch.ConfigVersion = 1
 		watch.DateFrom, watch.DateTo = &end, nil
 		must(db.UpdateWatch(ctx, watch))
 		must(db.BeginLuxMedReconnect(ctx, user.ID))
@@ -979,6 +970,7 @@ func TestReconnectRequiresCurrentActiveSearchInWarsaw(t *testing.T) {
 		if err != nil || required {
 			t.Fatalf("search beyond the horizon opened an episode: required=%v err=%v", required, err)
 		}
+		watch.ConfigVersion++
 		watch.DateFrom, watch.DateTo = nil, &today
 		must(db.UpdateWatch(ctx, watch))
 		must(db.BeginLuxMedReconnect(ctx, user.ID))
@@ -1006,7 +998,7 @@ func TestUnblockDoesNotReopenWeeklyAttemptWithUnknownOutcome(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42})
+		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42, TelegramChatID: 42, Status: domain.UserStatusActive})
 		must(err)
 		_, err = db.CreateWatch(ctx, domain.Watch{UserID: user.ID})
 		must(err)
@@ -1048,7 +1040,7 @@ func TestReconnectJournalKeepsBothOutcomesDuringDatabaseFailure(t *testing.T) {
 		}
 		journal := t.TempDir()
 		must(db.SetReconnectJournalDirectory(journal))
-		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42})
+		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42, TelegramChatID: 42, Status: domain.UserStatusActive})
 		must(err)
 		_, err = db.CreateWatch(ctx, domain.Watch{UserID: user.ID})
 		must(err)
@@ -1094,7 +1086,7 @@ func TestUnsentReservationJournalWaitsForPostgresCommit(t *testing.T) {
 					journal = t.TempDir()
 					must(db.SetReconnectJournalDirectory(journal))
 				}
-				user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42})
+				user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42, TelegramChatID: 42, Status: domain.UserStatusActive})
 				must(err)
 				_, err = db.CreateWatch(ctx, domain.Watch{UserID: user.ID})
 				must(err)
@@ -1156,7 +1148,7 @@ func TestReconnectRejectionIsRetriedWithoutDiskJournal(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42})
+		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: 42, TelegramChatID: 42, Status: domain.UserStatusActive})
 		must(err)
 		_, err = db.CreateWatch(ctx, domain.Watch{UserID: user.ID})
 		must(err)
@@ -1277,10 +1269,10 @@ func TestChromeSelectionRestoresMigratedLoginAfterOverlappingSave(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := db.ChooseBrowserLogin(ctx, current, db.SelectBrowserLogin(user.TelegramUserID, "other", user.CredentialRevisions(), false)); !errors.Is(err, ErrCredentialsChanged) {
+		if err := db.ChooseBrowserLogin(ctx, current, db.SelectBrowserLogin(user.ID, "other", user.CredentialRevisions(), false)); !errors.Is(err, ErrCredentialsChanged) {
 			t.Fatalf("unrelated or stale tab undid the login: %v", err)
 		}
-		if err := db.ChooseBrowserLogin(ctx, current, db.SelectBrowserLogin(user.TelegramUserID, "first", user.CredentialRevisions(), false)); err != nil {
+		if err := db.ChooseBrowserLogin(ctx, current, db.SelectBrowserLogin(user.ID, "first", user.CredentialRevisions(), false)); err != nil {
 			t.Fatal(err)
 		}
 		a, err := db.LuxMedAccount(ctx, user.ID)
@@ -1319,7 +1311,7 @@ func TestCredentialTransitionsKeepModeAccessAndWatchesTogether(t *testing.T) {
 		pending, _, err := beginCredentialAttempt(db, ctx, key, user, creds, "pending")
 		must(err)
 		defer pending.Finish()
-		must(db.ChooseBrowserLogin(ctx, user, db.SelectBrowserLogin(user.TelegramUserID, "pending", user.CredentialRevisions(), false)))
+		must(db.ChooseBrowserLogin(ctx, user, db.SelectBrowserLogin(user.ID, "pending", user.CredentialRevisions(), false)))
 		if _, err := db.SaveCredentialAttempt(ctx, pending); !errors.Is(err, ErrCredentialsChanged) {
 			t.Fatalf("late completion crossed a Chrome choice: %v", err)
 		}
@@ -1343,7 +1335,7 @@ func TestCredentialTransitionsKeepModeAccessAndWatchesTogether(t *testing.T) {
 		must(err)
 		user, err = db.UserByID(ctx, user.ID)
 		must(err)
-		if err := db.ChooseBrowserLogin(ctx, user, db.SelectBrowserLogin(user.TelegramUserID, "other", user.CredentialRevisions(), false)); !errors.Is(err, ErrCredentialsChanged) {
+		if err := db.ChooseBrowserLogin(ctx, user, db.SelectBrowserLogin(user.ID, "other", user.CredentialRevisions(), false)); !errors.Is(err, ErrCredentialsChanged) {
 			t.Fatalf("wrong candidate undid the current login: %v", err)
 		}
 		_, access, err = db.WatchesWithReconnectState(ctx, user.ID)
@@ -1395,13 +1387,13 @@ func TestEarlierChromeChoiceCannotOverrideNewerPasswordIntent(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer old.Finish()
-		firstChoice := db.SelectBrowserLogin(user.TelegramUserID, "", user.CredentialRevisions(), false)
+		firstChoice := db.SelectBrowserLogin(user.ID, "", user.CredentialRevisions(), false)
 		newer, probe, err := beginCredentialAttempt(db, ctx, key, user, creds, "new")
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer newer.Finish()
-		for _, choice := range []*ChromeChoice{firstChoice, db.SelectBrowserLogin(user.TelegramUserID, "old", user.CredentialRevisions(), false)} {
+		for _, choice := range []*ChromeChoice{firstChoice, db.SelectBrowserLogin(user.ID, "old", user.CredentialRevisions(), false)} {
 			if err := db.ChooseBrowserLogin(ctx, user, choice); !errors.Is(err, ErrCredentialsChanged) {
 				t.Fatalf("earlier Chrome intent overrode the later save: %v", err)
 			}
@@ -1414,7 +1406,7 @@ func TestEarlierChromeChoiceCannotOverrideNewerPasswordIntent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := db.ChooseBrowserLogin(ctx, current, db.SelectBrowserLogin(user.TelegramUserID, "", user.CredentialRevisions(), false)); !errors.Is(err, ErrCredentialsChanged) {
+		if err := db.ChooseBrowserLogin(ctx, current, db.SelectBrowserLogin(user.ID, "", user.CredentialRevisions(), false)); !errors.Is(err, ErrCredentialsChanged) {
 			t.Fatalf("stale third window could roll back a completed login: %v", err)
 		}
 	})
@@ -1464,7 +1456,7 @@ func TestExplicitChromeSwitchOrdersAgainstPasswordReplacement(t *testing.T) {
 				if scenario == "linked commit" || scenario == "different commit" {
 					id = "replacement"
 				}
-				choice := db.SelectBrowserLogin(owner.TelegramUserID, id, owner.CredentialRevisions(), true)
+				choice := db.SelectBrowserLogin(owner.ID, id, owner.CredentialRevisions(), true)
 				err = db.ChooseBrowserLogin(ctx, current, choice)
 				if scenario == "unlinked commit" || scenario == "different commit" {
 					if !errors.Is(err, ErrCredentialsChanged) {
@@ -1546,7 +1538,7 @@ func TestChromeChoiceCanCaptureReplacementWaitingForDatabase(t *testing.T) {
 			t.Fatal("replacement did not wait for the database")
 		}
 	}
-	choice := db.SelectBrowserLogin(user.TelegramUserID, "", user.CredentialRevisions(), true)
+	choice := db.SelectBrowserLogin(user.ID, "", user.CredentialRevisions(), true)
 	if !errors.Is(attempt.Context().Err(), context.Canceled) {
 		t.Fatal("Chrome did not cancel the attempt waiting for the database")
 	}

@@ -100,7 +100,7 @@ func TestGatewayRoutesIndependentViewerStreams(t *testing.T) {
 	issue := func(id int64, status int) string {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, "/ticket", nil)
-		req.SetPathValue("telegramID", strconv.FormatInt(id, 10))
+		req.SetPathValue("profile", strconv.FormatInt(id, 10))
 		if status != http.StatusUnauthorized {
 			req.Header.Set("Authorization", "Bearer "+ticketKey)
 		}
@@ -237,7 +237,7 @@ func TestSharedViewerAnnouncesCDPAndUsesPrivateWorkerScope(t *testing.T) {
 	}
 	a.workers[12].launch = newTicket(time.Minute)
 	res := httptest.NewRecorder()
-	a.exchange(res, httptest.NewRequest(http.MethodPost, "/api/session", nil), 12, a.workers[12].launch.token, "")
+	a.exchange(res, 12, a.workers[12].launch.token, viewerProof{telegramID: 12})
 	var body struct{ ViewerToken, Transport string }
 	if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil || body.Transport != "cdp" {
 		t.Fatalf("expected CDP session response: %s", res.Body)

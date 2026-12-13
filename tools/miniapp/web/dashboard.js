@@ -55,6 +55,16 @@ let months;
 let weekdays;
 let state;
 let apiToken;
+// Browser sign-in (OIDC) uses an HttpOnly same-site cookie instead of Telegram init data.
+let webSession = false;
+let webBinding = '';
+let webEvents;
+const webHeader = 'X-Watcher-Web-Session';
+const webLabels = {
+  sign_in: { pl: 'Zaloguj się', en: 'Sign in', ru: 'Войти', be: 'Увайсці', uk: 'Увійти' },
+  sign_out: { pl: 'Wyloguj się', en: 'Sign out', ru: 'Выйти', be: 'Выйсці', uk: 'Вийти' },
+};
+const webText = (key) => t(`web.${key}`) || webLabels[key][language] || webLabels[key].en;
 let cities;
 let cityRequest;
 let tab = 'history';
@@ -72,6 +82,8 @@ for (const target of document.querySelectorAll('[data-icon]')) target.innerHTML 
 function renderLanguage() {
   months = t('calendar.months').split(',');
   weekdays = [t('editor.every_day'), ...t('calendar.weekdays').split(',')];
+  const signOut = navigation.querySelector('[data-sign-out]');
+  if (signOut) signOut.textContent = webText('sign_out');
   navigation.setAttribute('aria-label', t('dashboard.navigation'));
   for (const button of navigation.querySelectorAll('.switch button')) {
     button.firstElementChild.textContent = titleFor(button.dataset.tab);
@@ -100,7 +112,11 @@ function flash(message) {
 async function api(action, data = {}, attemptID = '') {
   let response;
   const headers = { 'Content-Type': 'application/json' };
-  if (['auth', 'connect', 'resume-viewer'].includes(action)) headers['X-Telegram-Init-Data'] = telegram.initData;
+  if (webSession) {
+    if (!webBinding) throw new DashboardError('error.reopen');
+    headers[webHeader] = webBinding;
+  }
+  if (!webSession && ['auth', 'connect', 'resume-viewer'].includes(action)) headers['X-Telegram-Init-Data'] = telegram.initData;
   if (apiToken) headers.Authorization = `Bearer ${apiToken}`;
   if (attemptID) headers['X-LuxMed-Login-Attempt'] = attemptID;
   try {
@@ -114,13 +130,26 @@ async function api(action, data = {}, attemptID = '') {
   } catch {
     throw new DashboardError('error.unavailable');
   }
-  if (response.status === 401) throw new DashboardError('error.reopen');
+  if (response.status === 401) {
+    if (webSession) endWebTab();
+    throw new DashboardError('error.reopen');
+  }
+  if (action === 'link-telegram' && [400, 403, 409].includes(response.status)) {
+    throw new DashboardError('channels.rejected');
+  }
   if (response.status === 403) throw new DashboardError('error.access_denied');
+  if ([409, 429].includes(response.status) && ['link-telegram', 'unlink-telegram', 'subscription', 'channels'].includes(action)) {
+    throw new DashboardError(response.status === 429 ? 'channels.retry' : 'channels.conflict');
+  }
+  if (response.status === 429 && action === 'check') {
+    const reason = await response.json().catch(() => null);
+    if (reason?.error === 'cooldown') throw new DashboardError('watches.check_cooldown');
+  }
   if (response.status === 429) throw new DashboardError('error.browser_busy');
   if (response.status === 409 && action === 'credentials') throw new DashboardError('account.login_failed');
   if (response.status === 409) throw new DashboardError('error.connect_first');
   if (response.status === 400) throw new DashboardError('error.invalid_fields');
-  if (response.status === 404 || response.status === 412) throw new DashboardError('error.stale');
+  if (response.status === 404 || response.status === 412 || response.status === 428) throw new DashboardError('error.stale');
   throw new DashboardError('error.unavailable');
 }
 
@@ -190,8 +219,8 @@ function openLoginViewer(issueTicket, finished) {
   dialog.setAttribute('aria-label', t('viewer.title'));
   const frame = document.createElement('iframe');
   frame.title = t('viewer.title');
-  frame.loginSession = { initData: telegram.initData, authorization: `Bearer ${apiToken}`,
-    issueTicket, finish: () => dialog.close() };
+  frame.loginSession = webSession ? { web: true, binding: webBinding, issueTicket, finish: () => dialog.close() } :
+    { initData: telegram.initData, authorization: `Bearer ${apiToken}`, issueTicket, finish: () => dialog.close() };
   frame.src = `/?embedded=1&lang=${language}`;
   dialog.append(frame);
   document.body.append(dialog);
@@ -316,6 +345,11 @@ function bindAccount() {
           }
           throw error;
         }
+      }
+      // Web sessions receive the launch ticket in the response body, never in a URL.
+      if (webSession) {
+        if (typeof link?.ticket !== 'string' || !/^[0-9a-f]{64}$/.test(link.ticket)) throw new DashboardError('error.link');
+        return link.ticket;
       }
       const { url } = link;
       const target = new URL(url);
@@ -482,6 +516,7 @@ function watchCard(watch) {
       ${state.Booking ? `<p class="meta autobook" data-on="${Boolean(watch.AutoBook)}">${text('watches.autobook')}: ${text(watch.AutoBook ? 'watches.autobook_on' : 'watches.autobook_off')}</p>` : ''}
       ${checkError && !needsLogin ? `<p class="notice" role="status">${text(checkError)}</p>` : ''}
       <div class="links">
+        ${active ? `<button type="button" class="flat" data-check="${watch.ID}" aria-describedby="watch-${watch.ID}">${text('watches.check_now')}</button>` : ''}
         <button type="button" class="flat" data-edit="${watch.ID}" aria-describedby="watch-${watch.ID}">${text('watches.edit')}</button>
         <button type="button" class="flat" data-watch="${watch.ID}" data-status="${active ? 'paused' : 'active'}" aria-describedby="watch-${watch.ID}">${text(active ? 'watches.pause' : 'watches.resume')}</button>
         ${state.Booking ? `<button type="button" class="flat" data-autobook="${watch.ID}" aria-pressed="${Boolean(watch.AutoBook)}" aria-describedby="watch-${watch.ID}">${text(watch.AutoBook ? 'watches.autobook_disable' : 'watches.autobook_enable')}</button>` : ''}
@@ -492,7 +527,7 @@ function watchCard(watch) {
 
 function setAutoBook(button, watch, enabled) {
   void run(button, async () => {
-    await api('autobook', { ID: watch.ID, Enabled: enabled });
+    await api('autobook', { ID: watch.ID, ConfigVersion: watch.ConfigVersion, Enabled: enabled });
     await update('watches');
     flash(t(enabled ? 'watches.autobook_enabled' : 'watches.autobook_disabled'));
   });
@@ -523,10 +558,6 @@ function watches() {
   const items = state.Watches ?? [];
   show(titleFor('watches'), `${watchStatus()}<div class="stack list">
     ${items.length ? items.map(watchCard).join('') : `<div class="empty"><h2>${text('watches.empty')}</h2><p>${text('watches.empty_hint')}</p></div>`}
-    ${items.length ? `<section class="stack">
-      <p class="muted" id="check-hint">${text('watches.check_chat_hint')}</p>
-      <button type="button" class="secondary" id="check-in-chat" aria-describedby="check-hint">${text('watches.check_chat')}</button>
-    </section>` : ''}
   </div>${newWatchButton()}`);
   bindShared();
   for (const button of main.querySelectorAll('[data-edit]')) {
@@ -534,7 +565,8 @@ function watches() {
   }
   for (const button of main.querySelectorAll('[data-watch]')) {
     button.onclick = () => void run(button, async () => {
-      await api('status', { ID: Number(button.dataset.watch), Status: button.dataset.status });
+      const watch = items.find((item) => item.ID === Number(button.dataset.watch));
+      await api('status', { ID: watch.ID, ConfigVersion: watch.ConfigVersion, Status: button.dataset.status });
       await update('watches');
     });
   }
@@ -542,11 +574,20 @@ function watches() {
     const watch = items.find((item) => item.ID === Number(button.dataset.autobook));
     button.onclick = () => (watch.AutoBook ? setAutoBook(button, watch, false) : autoBookDialog(button, watch));
   }
-  const chat = main.querySelector('#check-in-chat');
-  if (chat) chat.onclick = () => {
-    if (telegram?.close) telegram.close();
-    else flash(t('watches.check_chat_hint'));
-  };
+  for (const button of main.querySelectorAll('[data-check]')) {
+    const watch = items.find((item) => item.ID === Number(button.dataset.check));
+    button.onclick = () => void run(button, async () => {
+      button.textContent = t('watches.checking_now');
+      try {
+        const result = await api('check', { ID: watch.ID, ConfigVersion: watch.ConfigVersion });
+        if (!button.isConnected) return;
+        await update('watches');
+        flash(result.Partial ? t('watches.check_partial') : t('watches.check_count', { count: result.Count }));
+      } finally {
+        button.textContent = t('watches.check_now');
+      }
+    });
+  }
 }
 
 // Day names come from the catalog: browsers lack some locales (Belarusian falls back to Russian).
@@ -985,6 +1026,163 @@ function bindPreferencePicker(form, sheet) {
   return sync;
 }
 
+// The one-use command lives only in the open dialog. Invalidate pending replies
+// too, including when a browser freezes this document for back navigation.
+let proofGeneration = 0;
+let proofTimer;
+function clearLinkProof() {
+  proofGeneration++;
+  clearTimeout(proofTimer);
+  const dialog = main.querySelector('#telegram-proof');
+  if (dialog) {
+    dialog.querySelector('code').textContent = '';
+    if (dialog.open) dialog.close();
+  }
+}
+window.addEventListener('pagehide', clearLinkProof);
+
+function channelSection() {
+  return `<section class="card stack" id="channels" aria-labelledby="channels-title">
+    <div class="card-head"><h2 id="channels-title">${text('channels.title')}</h2>
+      <button type="button" class="flat" data-refresh>${text('channels.refresh')}</button>
+    </div>
+    <p class="error" role="status"></p>
+    <div class="stack" data-routes></div>
+    <dialog id="telegram-proof" aria-labelledby="proof-title">
+      <h2 id="proof-title">${text('channels.link')}</h2>
+      <p class="note">${text('channels.instructions')}</p>
+      <div class="stack">
+        <code dir="ltr"></code>
+        <button type="button" class="primary" data-copy>${text('channels.copy')}</button>
+        <p role="status" class="muted"></p>
+        <button type="button" class="secondary" data-close>${text('common.close')}</button>
+      </div>
+    </dialog>
+  </section>`;
+}
+
+function telegramSettings({ telegramID, telegramEnabled, canLink }) {
+  if (telegramID) {
+    return `<div class="group">
+      <h3>${text('channels.linked', { id: telegramID })}</h3>
+      ${canLink ? `<button type="button" class="secondary danger" data-unlink>${text('channels.unlink')}</button>`
+        : `<p class="muted">${text('channels.primary')}</p>`}
+    </div>`;
+  }
+  if (!canLink) return `<p class="muted">${text('channels.primary')}</p>`;
+  if (!telegramEnabled) return '';
+  return `<form class="stack" autocomplete="off">
+    <p class="muted" id="telegram-hint">${text('channels.hint')}</p>
+    <label class="field">${text('channels.id')}
+      <input type="text" inputmode="numeric" pattern="[1-9][0-9]{0,15}" required aria-describedby="telegram-hint">
+    </label>
+    <button class="secondary" type="submit">${text('channels.link')}</button>
+  </form>`;
+}
+
+function subscriptions({ id, channel, instance, enabled }) {
+  const events = ['slots_found', 'confirmed', 'confirmed_watch_kept', 'unknown', 'day', 'two_hours', 'reconnect_required'];
+  return `<fieldset>
+    <legend>${channel === 'telegram' ? 'Telegram' : escape(channel)} · ${escape(instance)} · #${escape(id)}</legend>
+    ${events.filter(kind => typeof enabled[kind] === 'boolean').map(kind =>
+      `<label class="option"><input type="checkbox" id="channel-${escape(id)}-${kind}" data-id="${escape(id)}" value="${kind}"
+        ${enabled[kind] ? 'checked' : ''}>${text('channels.' + kind)}</label>`).join('')}
+  </fieldset>`;
+}
+
+function mountChannels(panel, id) {
+  const routes = panel.querySelector('[data-routes]');
+  const refresh = panel.querySelector('[data-refresh]');
+  const error = panel.querySelector('.error');
+  const dialog = panel.querySelector('dialog');
+  const current = () => webSession && webBinding && !telegram?.initData && panel.isConnected && id === renderID;
+
+  dialog.oncancel = clearLinkProof;
+  dialog.onclose = () => {
+    if (!dialog.open) dialog.querySelector('code').textContent = '';
+  };
+  dialog.querySelector('[data-close]').onclick = clearLinkProof;
+  dialog.querySelector('[data-copy]').onclick = async () => {
+    const status = dialog.querySelector('[role=status]');
+    try {
+      await navigator.clipboard.writeText(dialog.querySelector('code').textContent);
+      status.textContent = t('channels.copied');
+    } catch {
+      status.textContent = t('channels.manual');
+    }
+  };
+
+  async function request(action, payload, toggle) {
+    if (!current() || refresh.disabled) return;
+    clearLinkProof();
+    refresh.disabled = true;
+    routes.inert = true;
+    error.textContent = '';
+    try {
+      if (action) {
+        await api(action, payload);
+        if (!current()) return;
+        // A failed refresh must not offer a stale unlink or undo a saved choice.
+        if (toggle) toggle.defaultChecked = payload.enabled;
+        else routes.replaceChildren();
+        flash(t('settings.saved'));
+      }
+      const data = await api('channels');
+      if (!current()) return;
+      const destinations = data.destinations ?? [];
+      routes.innerHTML = telegramSettings(data) + (destinations.length ?
+        `<p class="muted">${text('channels.auto')}</p>` + destinations.map(subscriptions).join('') :
+        `<p class="muted">${text('channels.empty')}</p>`);
+      const form = routes.querySelector('form');
+      if (form) form.onsubmit = event => {
+        event.preventDefault();
+        void link(form.querySelector('input'));
+      };
+      const unlink = routes.querySelector('[data-unlink]');
+      if (unlink) unlink.onclick = () => {
+        if (window.confirm(t('channels.confirm', { id: data.telegramID }))) {
+          void request('unlink-telegram', { telegramID: data.telegramID });
+        }
+      };
+    } catch (failure) {
+      if (toggle) toggle.checked = toggle.defaultChecked;
+      error.textContent = errorText(failure);
+    } finally {
+      routes.inert = false;
+      refresh.disabled = false;
+      if (current() && toggle) document.getElementById(toggle.id)?.focus({ preventScroll: true });
+    }
+  }
+
+  async function link(input) {
+    if (!current() || input.readOnly) return;
+    clearLinkProof();
+    const generation = proofGeneration;
+    const expires = Date.now() + 300_000;
+    const button = routes.querySelector('button[type="submit"]');
+    input.readOnly = true;
+    await run(button, async () => {
+      if (!Number.isSafeInteger(Number(input.value))) throw new DashboardError('channels.rejected');
+      const result = await api('link-telegram', { telegramID: input.value });
+      if (!current() || generation !== proofGeneration) return;
+      if (typeof result.proof !== 'string' || !/^[A-Z2-7]{26,128}$/.test(result.proof)) throw new Error();
+      dialog.querySelector('[role=status]').textContent = '';
+      dialog.querySelector('code').textContent = `/link ${result.proof}`;
+      dialog.showModal();
+      proofTimer = setTimeout(clearLinkProof, Math.max(0, expires - Date.now()));
+    }, error);
+    input.readOnly = false;
+  }
+  routes.onchange = event => {
+    const input = event.target;
+    if (input.matches('input[type="checkbox"]')) {
+      void request('subscription', { id: Number(input.dataset.id), kind: input.value, enabled: input.checked }, input);
+    }
+  };
+  refresh.onclick = () => void request();
+  void request();
+}
+
 async function settingsScreen(id) {
   show(titleFor('settings'), `<div class="stack">
     ${accountSection()}
@@ -1005,10 +1203,13 @@ async function settingsScreen(id) {
       <p class="muted error" data-error role="status"></p>
       <button type="submit" class="primary">${text('common.save')}</button>
     </form>
+    ${webSession && !telegram?.initData ? channelSection() : ''}
     <dialog class="preference-sheet" aria-labelledby="preference-title">
       <header><h2 id="preference-title"></h2><button type="button" class="preference-close" aria-label="${text('common.close')}">×</button></header>
       <div class="preference-options"></div>
     </dialog></div>`);
+  const panel = main.querySelector('#channels');
+  if (panel) mountChannels(panel, id);
   const form = main.querySelector('#preferences');
   const ratingSwitches = { Enabled: form.elements.ratings, ZnanyLekarz: form.elements.znany };
   const syncRatings = () => { form.elements.znany.disabled = !form.elements.ratings.checked; };
@@ -1144,7 +1345,7 @@ async function editor(watch, focusPicks = false) {
     <section class="step" data-step="3" hidden>
       <h2 tabindex="-1" id="summary-heading">${text('editor.summary')}</h2>
       <dl id="summary" class="summary"></dl>
-      ${state.Booking ? `<label class="option"><input type="checkbox" name="autoBook" aria-describedby="auto-book-note" ${watch?.AutoBook ? 'checked' : ''}>${text('watches.autobook_enable')}</label>
+      ${state.Booking ? `<label class="option"><input type="checkbox" name="autoBook" aria-describedby="auto-book-note">${text('watches.autobook_enable')}</label>
         <p class="muted" id="auto-book-note">${text('watches.autobook_note')}</p>` : ''}
       <div class="advanced" id="advanced" hidden>
         <div class="stack">
@@ -1549,9 +1750,20 @@ async function editor(watch, focusPicks = false) {
       const range = fields.dateMode.value === 'range';
       form.inert = true;
       try {
-        await api('watch', { ID: watch?.ID ?? 0, CityID: Number(fields.city.value), ServiceID: service.ID, DoctorID: doctor,
+        const saved = await api('watch', { ID: watch?.ID ?? 0, ConfigVersion: watch?.ConfigVersion ?? 0, ReturnVersion: true, CityID: Number(fields.city.value), ServiceID: service.ID, DoctorID: doctor,
           FacilityIDs: [...facilities], DateFrom: range ? fields.from.value : '', DateTo: range ? fields.to.value : '',
-          NextDays: range ? 0 : Number(fields.days.value), TimeWindows: windows, CheckMinutes: Number(fields.minutes.value), AutoBook: Boolean(fields.autoBook?.checked) });
+          NextDays: range ? 0 : Number(fields.days.value), TimeWindows: windows, CheckMinutes: Number(fields.minutes.value) });
+        if (fields.autoBook?.checked) {
+          try {
+            await api('autobook', { ID: saved.ID, ConfigVersion: saved.ConfigVersion, Enabled: true });
+          } catch (failure) {
+            // The search was already saved. Avoid creating a duplicate if the
+            // separate consent request lost a race or the response was lost.
+            await switchTab('watches');
+            flash(errorText(failure));
+            return;
+          }
+        }
       } finally {
         form.inert = false;
       }
@@ -1564,7 +1776,7 @@ async function editor(watch, focusPicks = false) {
   if (remove) remove.onclick = () => {
     if (!window.confirm(t('editor.confirm_delete'))) return;
     void run(remove, async () => {
-      await api('status', { ID: watch.ID, Status: 'deleted' });
+      await api('status', { ID: watch.ID, ConfigVersion: watch.ConfigVersion, Status: 'deleted' });
       await update('watches');
       flash(t('watches.deleted'));
     }, error);
@@ -1577,6 +1789,7 @@ function screenError(title, error, retry) {
 }
 
 async function switchTab(next, { reload = true } = {}) {
+  clearLinkProof();
   clearTimeout(flashTimer);
   announcement.textContent = '';
   tab = next;
@@ -1622,14 +1835,11 @@ async function start() {
   const params = new URLSearchParams(location.search);
   setLanguage(initialLanguage(telegram, params.get('lang')));
   renderLanguage();
-  if (!telegram?.initData) {
-    screenError('Luxmed Watcher', new DashboardError('error.open_from_bot'));
-    return;
-  }
+  if (!telegram?.initData && !await startWebSession()) return;
   // Older bot links still say tab=home; Found is the home now.
   const initial = params.get('tab') === 'home' ? 'history' : params.get('tab');
   try {
-    ({ token: apiToken } = await api('auth'));
+    if (!webSession) ({ token: apiToken } = await api('auth'));
     void getCities(true).catch(() => {});
     await update(tabs.includes(initial) ? initial : 'history');
   } catch (error) {
@@ -1638,6 +1848,111 @@ async function start() {
       void start();
     });
   }
+}
+
+// Keep the proof in this document only. Never silently adopt a later login.
+function endWebTab() {
+  clearLinkProof();
+  webBinding = '';
+  navigation.hidden = true;
+  document.querySelectorAll('dialog[open]').forEach(dialog => dialog.remove());
+  main.replaceChildren();
+  location.replace('/app?session=changed');
+}
+
+function webLogin(denied = false) {
+  navigation.hidden = true;
+  show('Luxmed Watcher', `<div class="card stack">
+    ${denied ? `<p role="alert">${text('error.access_denied')}</p>` : ''}
+    <a class="primary button" href="/api/dashboard/web/login">${escape(webText('sign_in'))}</a></div>`);
+  if (denied && webBinding) addSignOut(main.querySelector('.card'));
+}
+
+async function startWebSession() {
+  if (new URLSearchParams(location.search).get('session') === 'changed') {
+    screenError('Luxmed Watcher', new DashboardError('error.reopen'), () => location.replace('/app'));
+    return false;
+  }
+  try {
+    const response = await fetch('/api/dashboard/web/session', {
+      method: 'POST', redirect: 'error', cache: 'no-store', headers: {
+        'Content-Type': 'application/json', ...(webBinding && { [webHeader]: webBinding }),
+      },
+      body: '{}', signal: AbortSignal.timeout(19_000),
+    });
+    if (response.status === 401) {
+      if (webBinding) endWebTab();
+      else webLogin();
+      return false;
+    }
+    if (response.status === 404 || response.status === 405) {
+      screenError('Luxmed Watcher', new DashboardError('error.open_from_bot'));
+      return false;
+    }
+    if (response.status !== 200 && response.status !== 403) throw new Error();
+    const data = await response.json();
+    if (typeof data.binding !== 'string' || !/^[0-9a-f]{64}$/.test(data.binding) ||
+        (webBinding && webBinding !== data.binding)) throw new Error();
+    webBinding = data.binding;
+    if (!webEvents && typeof BroadcastChannel !== 'undefined') {
+      webEvents = new BroadcastChannel('watcher-web-login');
+      webEvents.onmessage = checkWebTab;
+      webEvents.postMessage('check');
+    }
+    if (response.status === 403) {
+      webLogin(true);
+      return false;
+    }
+    if (data.authenticated !== true || data.telegram !== false) throw new Error();
+    webSession = true;
+    addSignOut(navigation);
+    return true;
+  } catch {
+    screenError('Luxmed Watcher', new DashboardError('error.unavailable'), () => void start());
+    return false;
+  }
+}
+
+async function checkWebTab() {
+  if (!webSession || !webBinding) return;
+  try {
+    const response = await fetch('/api/dashboard/web/session', {
+      method: 'POST', redirect: 'error', cache: 'no-store', headers: { [webHeader]: webBinding },
+      signal: AbortSignal.timeout(19_000),
+    });
+    if (!response.ok || (await response.json()).binding !== webBinding) endWebTab();
+  } catch {
+    endWebTab();
+  }
+}
+
+window.addEventListener('pageshow', event => { if (event.persisted) void checkWebTab(); });
+
+function addSignOut(parent) {
+  if (parent.querySelector('[data-sign-out]')) return;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'settings-tab';
+  button.dataset.signOut = '';
+  button.textContent = webText('sign_out');
+  button.onclick = async () => {
+    clearLinkProof();
+    button.disabled = true;
+    try {
+      const response = await fetch('/api/dashboard/web/logout', {
+        method: 'POST', redirect: 'error', cache: 'no-store', headers: { [webHeader]: webBinding },
+        signal: AbortSignal.timeout(19_000),
+      });
+      if (response.status === 401) return endWebTab();
+      if (response.status !== 204) throw new Error();
+      webEvents?.postMessage('check');
+      location.replace('/app');
+    } catch {
+      button.disabled = false;
+      flash(t('error.unavailable'));
+    }
+  };
+  parent.append(button);
 }
 
 telegram?.expand();

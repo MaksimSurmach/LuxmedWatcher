@@ -374,3 +374,17 @@ details[open] > summary { margin-bottom: 8px; }
 .wallet li:has(.doctor-rating) { border-radius: 14px; background: var(--stock); box-shadow: var(--shadow); }
 .wallet li:has(.doctor-rating) .coupon { box-shadow: none; }
 .wallet .doctor-rating { display: flex; margin: 0 12px 4px; padding: 0 8px; border-top: 1px dashed var(--perf); }
+
+/* Web account notification settings */
+#channels { min-width: 0; overflow-wrap: anywhere; }
+#channels .card-head { align-items: center; }
+#channels .flat { padding: 6px 0; min-height: 44px; }
+#channels fieldset { margin: 0; padding: 10px 0 0; border: 0; border-top: 1px solid var(--line); }
+#channels legend { color: var(--ink); font-weight: 650; max-width: 100%; padding: 0 8px 0 0; }
+#channels .option:last-child { border-bottom: 0; }
+#channels [inert] { opacity: .65; }
+#telegram-proof code {
+  display: block; min-width: 0; padding: 12px; border-radius: 10px; background: var(--tint);
+  color: var(--ink); font: 600 .95rem/1.6 var(--figures); user-select: all; -webkit-user-select: all;
+}
+#telegram-proof [role="status"]:empty { display: none; }

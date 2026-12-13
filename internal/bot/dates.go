@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 )
 
 func appointmentDate(locale string, value time.Time) string {
@@ -13,22 +13,22 @@ func appointmentDate(locale string, value time.Time) string {
 	if i18n.Normalize(locale, "pl") == "en" {
 		layout = "Jan 2, 2006"
 	}
-	return value.In(luxmed.Location()).Format(layout)
+	return value.In(model.Location()).Format(layout)
 }
 
 func appointmentDateTime(locale string, value time.Time) string {
-	return appointmentDate(locale, value) + " · " + value.In(luxmed.Location()).Format("15:04")
+	return appointmentDate(locale, value) + " · " + value.In(model.Location()).Format("15:04")
 }
 
 // slotDate uses the clinic's calendar day, including around UTC midnight.
 func (b *Bot) slotDate(locale string, value time.Time) string {
-	local := value.In(luxmed.Location())
+	local := value.In(model.Location())
 	weekdays := strings.Split(b.catalog.T(locale, "slot.weekdays"), ",")
 	return weekdays[local.Weekday()] + " " + local.Format("02.01")
 }
 
 func (b *Bot) slotDateTime(locale string, value time.Time) string {
-	return b.slotDate(locale, value) + " " + value.In(luxmed.Location()).Format("15:04")
+	return b.slotDate(locale, value) + " " + value.In(model.Location()).Format("15:04")
 }
 
 // Watch intervals are persisted as whole seconds. Rounding up preserves the configured minimum.

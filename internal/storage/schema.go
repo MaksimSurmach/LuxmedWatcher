@@ -3,9 +3,6 @@ package storage
 const schema = `
 CREATE TABLE IF NOT EXISTS users (
 	id %[4]s,
-	telegram_user_id %[5]s NOT NULL UNIQUE,
-	telegram_chat_id %[5]s NOT NULL,
-	telegram_username TEXT NOT NULL DEFAULT '',
 	display_name TEXT NOT NULL DEFAULT '',
 	locale TEXT NOT NULL,
 	credential_revision BIGINT NOT NULL DEFAULT 0,
@@ -56,6 +53,7 @@ CREATE TABLE IF NOT EXISTS luxmed_accounts (
 CREATE TABLE IF NOT EXISTS luxmed_access (
 	user_id %[5]s PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
 	status TEXT NOT NULL,
+	confirmed_unix BIGINT,
 	requires_terms BOOLEAN NOT NULL DEFAULT FALSE
 );
 
@@ -91,6 +89,7 @@ CREATE TABLE IF NOT EXISTS watches (
 	user_id %[5]s NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	name TEXT NOT NULL,
 	auto_book BOOLEAN NOT NULL DEFAULT FALSE,
+	config_version BIGINT NOT NULL DEFAULT 1 CHECK (config_version > 0),
 	status TEXT NOT NULL CHECK (status IN ('%[1]s','%[2]s','%[3]s')),
 	city_id INTEGER NOT NULL,
 	city_name TEXT NOT NULL,
@@ -141,6 +140,8 @@ CREATE TABLE IF NOT EXISTS appointment_history (
 
 CREATE TABLE IF NOT EXISTS bookings (
 	id %[4]s,
+	watch_version BIGINT NOT NULL,
+	attempt_key TEXT NOT NULL UNIQUE,
 	user_id %[5]s NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	watch_id %[5]s NOT NULL REFERENCES watches(id),
 	slot_id %[5]s NOT NULL,
@@ -173,18 +174,8 @@ CREATE TABLE IF NOT EXISTS booking_messages (
 	PRIMARY KEY (booking_id, kind)
 );
 
-CREATE TABLE IF NOT EXISTS notification_history (
-	id %[4]s,
-	watch_id %[5]s NOT NULL REFERENCES watches(id) ON DELETE CASCADE,
-	appointment_history_id %[5]s NOT NULL REFERENCES appointment_history(id) ON DELETE CASCADE,
-	appointment_fingerprint TEXT NOT NULL,
-	sent_at %[6]s NOT NULL,
-	message_id INTEGER NOT NULL DEFAULT 0,
-	status TEXT NOT NULL,
-	error TEXT NOT NULL DEFAULT ''
-);
-
 CREATE TABLE IF NOT EXISTS luxmed_cities (
+	listed BOOLEAN NOT NULL DEFAULT TRUE,
 	id INTEGER PRIMARY KEY,
 	name TEXT NOT NULL,
 	updated_at %[6]s NOT NULL
@@ -224,7 +215,27 @@ CREATE TABLE IF NOT EXISTS favorite_facilities (
 CREATE INDEX IF NOT EXISTS idx_booking_messages_due ON booking_messages(due_at, booking_id, kind) WHERE sent=FALSE;
 CREATE INDEX IF NOT EXISTS idx_watches_due ON watches(status, last_checked_at);
 CREATE INDEX IF NOT EXISTS idx_history_watch ON appointment_history(watch_id, date_time);
-CREATE INDEX IF NOT EXISTS idx_notifications_fingerprint ON notification_history(watch_id, appointment_fingerprint, sent_at);
 CREATE INDEX IF NOT EXISTS idx_luxmed_procedures_search ON luxmed_procedures(city_id, name);
 CREATE INDEX IF NOT EXISTS idx_luxmed_facilities_lookup ON luxmed_facilities(city_id, procedure_id, name);
+`
+
+// An accepted Telegram message belongs to one chat and one availability
+// generation. Numeric message IDs are only unique within the chat.
+const notificationSchema = `
+CREATE TABLE IF NOT EXISTS notification_history (
+	id %[4]s,
+	watch_id %[5]s NOT NULL REFERENCES watches(id) ON DELETE CASCADE,
+	appointment_history_id %[5]s NOT NULL REFERENCES appointment_history(id) ON DELETE CASCADE,
+	appointment_fingerprint TEXT NOT NULL,
+	destination_id %[5]s REFERENCES destinations(id) ON DELETE CASCADE,
+	destination_revision BIGINT,
+	config_version BIGINT NOT NULL,
+	credential_revision BIGINT NOT NULL,
+	sent_at %[6]s NOT NULL,
+	message_id INTEGER NOT NULL DEFAULT 0,
+	status TEXT NOT NULL,
+	error TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_fingerprint ON notification_history(watch_id, appointment_fingerprint, sent_at);
 `

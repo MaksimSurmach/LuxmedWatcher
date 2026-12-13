@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 )
 
 type Browser struct {
@@ -33,7 +35,7 @@ func NewRoutedBrowser(id int64, route BrowserRoute, display, key string) (*Brows
 	}
 	scope := "/accounts/" + strconv.FormatInt(id, 10)
 	endpoint := workerEndpoint(route.API, scope)
-	if id <= 0 || endpoint == nil || !ValidTicketKey(key) {
+	if id <= 0 || endpoint == nil || !security.ValidTicketKey(key) {
 		return nil, errors.New("invalid shared browser worker")
 	}
 	browser, err := NewBrowser(endpoint.Scheme+"://"+endpoint.Host, display)
@@ -87,3 +89,5 @@ func (b *Browser) ViewerLink(ctx context.Context, locale string) (string, error)
 	link.Fragment = parsed.Ticket
 	return link.String(), nil
 }
+
+func (b *Browser) PortalClient() Client { return b.Client() }

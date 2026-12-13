@@ -8,7 +8,9 @@ initLogging('none');
 
 const telegram = window.Telegram?.WebApp;
 const bridge = window.frameElement?.loginSession;
-const initData = bridge?.initData || telegram?.initData || '';
+// A dashboard signed in through the browser hands over a cookie-backed session without Telegram data.
+const webSession = bridge?.web === true;
+const initData = webSession ? '' : bridge?.initData || telegram?.initData || '';
 const locationURL = new URL(location.href);
 let ticket = locationURL.searchParams.get('ticket') || new URLSearchParams(initData).get('start_param');
 const returnToApp = locationURL.searchParams.get('return') === 'app';
@@ -122,7 +124,7 @@ function init() {
   setLanguage(initialLanguage(telegram, locationURL.searchParams.get('lang')));
   renderLanguage();
   element('close').hidden = !bridge && !returnToApp && !(initData && typeof telegram?.close === 'function');
-  if (!initData || (!bridge && !ticket)) return problem('missing');
+  if ((!initData && !webSession) || (!bridge && !ticket)) return problem('missing');
   if (!window.isSecureContext) return problem('failed');
   void start();
 }
@@ -140,9 +142,13 @@ async function start() {
   try {
     const launch = await launchTicket();
     if (opening !== attempt) return;
-    const authorization = bridge?.authorization || 'Bearer ' + standaloneToken;
+    const headers = { 'Content-Type': 'application/json' };
+    if (webSession) {
+      if (!/^[0-9a-f]{64}$/.test(bridge.binding)) return problem('access_denied');
+      headers['X-Watcher-Web-Session'] = bridge.binding;
+    } else headers.Authorization = bridge?.authorization || 'Bearer ' + standaloneToken;
     const response = await fetch('/api/session', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: authorization },
+      method: 'POST', headers,
       body: JSON.stringify({ initData, ticket: launch }), redirect: 'error', cache: 'no-store', signal: attempt.signal,
     });
     if (opening !== attempt) return;

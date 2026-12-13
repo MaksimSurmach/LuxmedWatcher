@@ -26,9 +26,9 @@ func TestRatingsInNotificationAndTextFallback(t *testing.T) {
 		sent <- r.FormValue("text")
 		fmt.Fprint(w, `{"ok":true,"result":{"message_id":19}}`)
 	})
-	b.cfg.Ratings = ratings.New(ctx, b.db)
+	b.cfg.Ratings = ratings.New(ctx, b.testDB(), nil)
 	u := createUser(t, b, 101, domain.UserStatusActive)
-	if err := b.db.SaveDoctorProfile(ctx, "ZnanyLekarz", "anna-zuk", `{"Name":"anna żuk","City":"łódź","Specialty":"kardiolog","Score":4.8,"Reviews":57}`, time.Now().Add(time.Hour)); err != nil {
+	if err := b.testDB().SaveDoctorProfile(ctx, "ZnanyLekarz", "anna-zuk", `{"Name":"anna żuk","City":"łódź","Specialty":"kardiolog","Score":4.8,"Reviews":57}`, time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	items := []domain.AppointmentHistory{slot("Łódź", "A & B", "Main", "Anna Żuk", 5, 9, 30)}
@@ -70,7 +70,7 @@ func TestNotificationSkipsRatingsNearDeadlineAndOnMiss(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"ok":true,"result":{"message_id":19}}`)
 	})
-	b.cfg.Ratings = ratings.New(ctx, b.db)
+	b.cfg.Ratings = ratings.New(ctx, b.testDB(), nil)
 	u := createUser(t, b, 101, domain.UserStatusActive)
 	items := []domain.AppointmentHistory{slot("Łódź", "Clinic", "Main", "Anna Żuk", 5, 9, 30)}
 	items[0].ServiceName = "Konsultacja kardiologa"
@@ -85,7 +85,7 @@ func TestNotificationSkipsRatingsNearDeadlineAndOnMiss(t *testing.T) {
 	}
 	control := deliver(ctx, false)
 	cache := func(profile string) {
-		if err := b.db.SaveDoctorProfile(ctx, "ZnanyLekarz", "anna-zuk", profile, time.Now().Add(time.Hour)); err != nil {
+		if err := b.testDB().SaveDoctorProfile(ctx, "ZnanyLekarz", "anna-zuk", profile, time.Now().Add(time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 	}

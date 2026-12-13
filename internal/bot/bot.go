@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -19,41 +18,49 @@ import (
 	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/maksimsurmach/luxmed-watcher/internal/core"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed/links"
 	"github.com/maksimsurmach/luxmed-watcher/internal/procedures"
 	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
-	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
-	"github.com/maksimsurmach/luxmed-watcher/internal/security"
-	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
+	"github.com/maksimsurmach/luxmed-watcher/watcher"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
 )
 
 type Config struct {
+	ReportState      func(string)
+	Engine           *watcher.Engine
+	Commands         Commands
+	outbound         bool
+	IsPrimary        func(context.Context, int64, string, string) (bool, error)
 	Ratings          *ratings.Service
 	DefaultLocale    string
 	AdminTelegramIDs map[int64]bool
 	MinimumInterval  time.Duration
 	DefaultInterval  time.Duration
 	PollTimeout      int
-	Browsers         map[int64]*luxmed.Browser
-	MiniApp          *luxmed.MiniApp
+	Browsers         viewer.Profiles
+	MiniApp          *viewer.Client
 	MiniAppLink      string // t.me direct link to the Mini App; enables opening one slot from a widget.
 	MenuClient       tgbotapi.HTTPClient
 }
 
 type Bot struct {
+	username        string
 	api             *tgbotapi.BotAPI
-	db              *storage.DB
+	db              Store
 	catalog         *i18n.Catalog
-	cryptor         *security.Cryptor
 	cfg             Config
-	runner          *scheduler.Runner
+	runner          Commands
 	manualChecks    chan struct{}
 	workers         sync.WaitGroup
 	appMenuLocks    sync.Map // User ID to *sync.Mutex.
 	logger          *slog.Logger
-	newClient       func(bool) luxmed.Client
 	flowMu          sync.Mutex
 	flowState       map[int64]*flow
 	credentialFlows map[int64]*flow
@@ -102,18 +109,47 @@ type flow struct {
 	Watch                domain.Watch
 }
 
-func New(api *tgbotapi.BotAPI, db *storage.DB, catalog *i18n.Catalog, cryptor *security.Cryptor, cfg Config, logger *slog.Logger) *Bot {
-	return &Bot{api: api, db: db, catalog: catalog, cryptor: cryptor, cfg: cfg, logger: logger, flowState: make(map[int64]*flow), credentialFlows: make(map[int64]*flow),
-		deleteWarnings: make(map[int64][]*credentialDeleteWarning), manualChecks: make(chan struct{}, 3),
-		newClient: func(raw bool) luxmed.Client { return luxmed.NewHTTPClient(raw) }}
+func New(api *tgbotapi.BotAPI, db Store, catalog *i18n.Catalog, cfg Config, logger *slog.Logger) *Bot {
+	return &Bot{runner: cfg.Commands, username: api.Self.UserName, api: api, db: db, catalog: catalog, cfg: cfg, logger: logger, flowState: make(map[int64]*flow), credentialFlows: make(map[int64]*flow),
+		deleteWarnings: make(map[int64][]*credentialDeleteWarning), manualChecks: make(chan struct{}, 3)}
 }
 
-func (b *Bot) SetRunner(runner *scheduler.Runner) {
-	b.runner = runner
+// NewSender keeps outbound rendering independent of the lifetime of polling.
+// The sender never receives an engine, inbound session or runner.
+func NewSender(api *tgbotapi.BotAPI, db Store, catalog *i18n.Catalog, cfg Config, logger *slog.Logger) *Sender {
+	cfg.outbound = true
+	return &Sender{bot: New(api, db, catalog, cfg, logger)}
 }
 
 func (b *Bot) Run(ctx context.Context) error {
+	if b.runner == nil {
+		return errors.New("Telegram requires the engine runner before polling")
+	}
+	report := b.cfg.ReportState
+	if report == nil {
+		report = func(string) {}
+	}
+	defer report("stopped")
 	defer b.workers.Wait()
+	for ctx.Err() == nil {
+		self, err := b.api.GetMe()
+		if err == nil && self.ID == b.api.Self.ID {
+			// Username is read only by the update handlers started below.
+			b.username = self.UserName
+			break
+		}
+		report("unavailable")
+		b.logger.Warn("Telegram identity unavailable, retrying")
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(15 * time.Second):
+		}
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	report("running")
 	b.registerCommands()
 	config := tgbotapi.NewUpdate(0)
 	config.Timeout = b.cfg.PollTimeout
@@ -125,9 +161,13 @@ func (b *Bot) Run(ctx context.Context) error {
 			err = b.processUpdates(ctx, &config, updates)
 		}
 		if err == nil {
+			if delay != 0 {
+				report("running")
+			}
 			delay = 0
 			continue
 		}
+		report("degraded")
 		b.logger.Warn("Telegram update loop failed", "retrying", true)
 		delay = min(30*time.Second, max(time.Second, 2*delay))
 		if apiErr, ok := errors.AsType[*tgbotapi.Error](err); ok && apiErr.RetryAfter > 0 {
@@ -178,11 +218,7 @@ func (b *Bot) NotifyAppointments(ctx context.Context, user domain.User, watch do
 	count := max(total, len(histories))
 	// Keep a full 10-second Telegram budget for each of sendWidget and
 	// sendMessage. Never start a lookup with only a partial window left.
-	deadline, bounded := ctx.Deadline()
-	if user.Ratings.UsesZnanyLekarz() && (!bounded || time.Until(deadline) >= 2*10*time.Second+ratings.DisplayTimeout) {
-		histories = slices.Clone(histories)
-		b.cfg.Ratings.EnrichPreview(ctx, user, histories, notificationLimit(count, maxNotificationSlots))
-	}
+	histories = b.cfg.Ratings.Preview(ctx, user, histories, notificationLimit(count, maxNotificationSlots))
 	text, shown := b.appointmentNotification(user.Locale, watch, histories, count, maxNotificationSlots)
 	msg := tgbotapi.NewMessage(user.TelegramChatID, text)
 	msg.ParseMode = tgbotapi.ModeHTML
@@ -195,7 +231,7 @@ func (b *Bot) NotifyAppointments(ctx context.Context, user domain.User, watch do
 	if count > min(shown, notificationCoupons) {
 		options = append(options, b.actionButton(user, "button.all_options", fmt.Sprintf("options:%d:0", watch.ID)))
 	}
-	if b.cfg.MiniApp != nil && b.cfg.Browsers[user.TelegramUserID] != nil {
+	if b.cfg.MiniApp != nil && b.cfg.Browsers[user.ProfileKey] != nil {
 		results := newMiniAppButton(b.catalog.T(user.Locale, "button.slot_results"), b.dashboardURL(user, "history"))
 		results.WidgetAction = "app:history"
 		options = append(options, results)
@@ -206,7 +242,7 @@ func (b *Bot) NotifyAppointments(ctx context.Context, user domain.User, watch do
 	keyboard = append(keyboard,
 		[]miniAppButton{b.actionButton(user, "button.show_watch", fmt.Sprintf("watch:show:%d", watch.ID))},
 		[]miniAppButton{
-			b.actionButton(user, "button.pause", fmt.Sprintf("watch:pause:%d", watch.ID)),
+			b.actionButton(user, "button.pause", statusAction("pause", watch.ID, watch.ConfigVersion)),
 			b.actionButton(user, "button.check_again", fmt.Sprintf("watch:check:%d", watch.ID)),
 		},
 	)
@@ -217,7 +253,7 @@ func (b *Bot) NotifyAppointments(ctx context.Context, user domain.User, watch do
 	soonest = soonest[:min(len(soonest), notificationCoupons)]
 	// The widget carries its booking actions on the time coupons.
 	actions := append(slices.Clone(keyboard[:len(keyboard)-2]), slices.Concat(keyboard[len(keyboard)-2:]...))
-	if b.runner != nil {
+	if b.cfg.outbound || b.runner != nil {
 		var buttons [][]miniAppButton
 		for _, slot := range soonest {
 			if slot.ID > 0 {
@@ -235,7 +271,7 @@ func (b *Bot) NotifyAppointments(ctx context.Context, user domain.User, watch do
 		actions = actions[1:]
 	}
 	card := b.newWidgetCard(user.Locale, actions)
-	if b.runner == nil {
+	if !b.cfg.outbound && b.runner == nil {
 		card.BookingHint = b.catalog.T(user.Locale, "notification.booking_hint")
 	}
 	for _, item := range soonest {
@@ -246,13 +282,13 @@ func (b *Bot) NotifyAppointments(ctx context.Context, user domain.User, watch do
 	}
 	messageID, err := b.sendWidget(ctx, card, b.notificationCaption(user.Locale, watch, soonest[0], count), msg)
 	if err != nil {
-		return 0, fmt.Errorf("Telegram notification delivery failed")
+		return 0, err
 	}
 	return messageID, nil
 }
 
 func portalURL(raw string) string {
-	const portal = luxmed.ReservationPageURL
+	const portal = links.ReservationPageURL
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Host != "portalpacjenta.luxmed.pl" || u.User != nil || (u.Path != "/PatientPortal/NewPortal/Page/Reservation" && u.Path != "/PatientPortal/NewPortal/Page/Reservation/Search") || u.RawQuery != "" || u.Fragment != "" {
 		return portal
@@ -282,12 +318,14 @@ func (b *Bot) handleUpdate(ctx context.Context, update tgbotapi.Update) {
 		b.handleCallback(ctx, update.CallbackQuery)
 		return
 	}
-	if update.Message == nil || !privateChat(update.Message.Chat, update.Message.From) ||
-		(b.cfg.Browsers != nil && b.cfg.Browsers[update.Message.From.ID] == nil) {
+	if update.Message == nil || !privateChat(update.Message.Chat, update.Message.From) {
 		return
 	}
 	message := update.Message
 	telegramID := message.From.ID
+	if b.linkCommand(ctx, message) || !b.permittedChat(ctx, telegramID) {
+		return
+	}
 	defer b.deliverDeleteWarnings(telegramID, b.readyDeleteWarning(telegramID))
 	state := b.getFlow(telegramID)
 	command := b.messageCommand(message, state)
@@ -299,7 +337,9 @@ func (b *Bot) handleUpdate(ctx context.Context, update tgbotapi.Update) {
 	}
 	switch command {
 	case "logout_luxmed":
-		b.db.CancelActiveCredentialAttempt(telegramID)
+		if u, err := b.db.UserByTelegramID(ctx, telegramID); err == nil {
+			b.db.CancelActiveCredentialAttempt(u.ID)
+		}
 	case "connect":
 		b.clearCredentialFlow(telegramID)
 	}
@@ -367,6 +407,15 @@ func (b *Bot) upsertUser(ctx context.Context, msg *tgbotapi.Message) (domain.Use
 		return domain.User{}, err
 	}
 	if b.cfg.AdminTelegramIDs[msg.From.ID] && user.Status != domain.UserStatusBlocked && (!user.IsActive() || !user.IsAdmin()) {
+		if b.cfg.IsPrimary != nil {
+			primary, err := b.cfg.IsPrimary(ctx, user.ID, "telegram", strconv.FormatInt(msg.From.ID, 10))
+			if err != nil {
+				return domain.User{}, err
+			}
+			if !primary {
+				return user, nil
+			}
+		}
 		if err := b.db.SetUserActive(ctx, user.ID, domain.UserRoleAdmin); err != nil {
 			return domain.User{}, err
 		}
@@ -418,7 +467,7 @@ func (b *Bot) handleCommand(ctx context.Context, user domain.User, msg *tgbotapi
 		b.showMenu(user)
 	case "logout_luxmed":
 		b.clearFlow(user.TelegramUserID)
-		if err := b.db.DeleteLuxMedAccount(ctx, user.ID); err != nil {
+		if err := core.Disconnect(ctx, b.db, user); err != nil {
 			b.send(user, b.catalog.T(user.Locale, "errors.generic"), nil)
 			return
 		}
@@ -459,7 +508,7 @@ func (b *Bot) handleText(ctx context.Context, user domain.User, text string) {
 			b.send(user, b.catalog.T(user.Locale, "flow.account.password"), cancelKeyboard(b.catalog, user.Locale))
 			return
 		}
-		b.submitLogin(ctx, user, luxmed.Credentials{Login: state.Login, Password: text})
+		b.submitLogin(ctx, user, portal.Credentials{Login: state.Login, Password: text})
 	case flowAccountCheck:
 		return
 	case flowWatchCity:
@@ -494,7 +543,7 @@ func (b *Bot) handleText(ctx context.Context, user domain.User, text string) {
 
 func (b *Bot) handleCallback(ctx context.Context, cb *tgbotapi.CallbackQuery) {
 	if cb.Message == nil || !privateChat(cb.Message.Chat, cb.From) ||
-		(b.cfg.Browsers != nil && b.cfg.Browsers[cb.From.ID] == nil) {
+		!b.permittedChat(ctx, cb.From.ID) {
 		return
 	}
 	defer b.deliverDeleteWarnings(cb.From.ID, b.readyDeleteWarning(cb.From.ID))
@@ -503,7 +552,7 @@ func (b *Bot) handleCallback(ctx context.Context, cb *tgbotapi.CallbackQuery) {
 		b.deletePrompts.Delete(cb.From.ID)
 	}
 	cancelingLogin := data == "cancel" && b.cancelLogin(ctx, cb.From.ID, b.getFlow(cb.From.ID))
-	attempt := b.selectChrome(cb.From.ID, data)
+	attempt := b.selectChrome(ctx, cb.From.ID, data)
 	current := b.getFlow(cb.From.ID)
 	staleSource := current != nil && cb.Message.MessageID > 0 && cb.Message.MessageID < current.lastWatchMessageID && !allowsFlowCallback(nil, data)
 	if staleSource || !allowsFlowCallback(current, data) {
@@ -541,7 +590,7 @@ func actionContext(ctx context.Context, data string, messageID int) (context.Con
 	return ctx, data
 }
 
-func (b *Bot) handleAction(ctx context.Context, telegramID int64, data string, attempt *storage.ChromeChoice) (toast string) {
+func (b *Bot) handleAction(ctx context.Context, telegramID int64, data string, attempt *access.ChromeChoice) (toast string) {
 	user, err := b.db.UserByTelegramID(ctx, telegramID)
 	if err != nil {
 		return
@@ -562,9 +611,9 @@ func (b *Bot) handleAction(ctx context.Context, telegramID int64, data string, a
 	}
 	credentialMode, revisions := credentialButton(data)
 	switch {
-	case data == "autobook:toggle":
+	case strings.HasPrefix(data, "autobook:toggle:"):
 		state := b.getFlow(user.TelegramUserID)
-		if state != nil && state.Kind == flowWatchConfirm {
+		if state != nil && state.Kind == flowWatchConfirm && data == "autobook:toggle:"+state.Confirmation {
 			state.Watch.AutoBook = !state.Watch.AutoBook
 			b.previewWatch(ctx, user, state, time.Duration(state.Watch.CheckIntervalSeconds)*time.Second)
 		}
@@ -601,11 +650,11 @@ func (b *Bot) handleAction(ctx context.Context, telegramID int64, data string, a
 			b.send(user, b.catalog.T(user.Locale, "flow.account.login"), cancelKeyboard(b.catalog, user.Locale))
 		}
 	case credentialMode == "open" || credentialMode == "chrome" || credentialMode == "switch":
-		if b.cfg.Browsers[user.TelegramUserID] == nil {
+		if b.cfg.Browsers[user.ProfileKey] == nil {
 			return
 		}
 		err := b.db.ChooseBrowserLogin(ctx, user, attempt)
-		if errors.Is(err, storage.ErrCredentialsChanged) {
+		if errors.Is(err, access.ErrCredentialsChanged) {
 			b.showConnect(ctx, user)
 			return
 		}
@@ -615,7 +664,7 @@ func (b *Bot) handleAction(ctx context.Context, telegramID int64, data string, a
 		}
 		b.showAccount(ctx, user)
 	case credentialMode == "forget":
-		if b.cfg.Browsers[user.TelegramUserID] == nil {
+		if b.cfg.Browsers[user.ProfileKey] == nil {
 			return
 		}
 		if revisions == nil || *revisions != user.CredentialRevisions() {
@@ -623,7 +672,7 @@ func (b *Bot) handleAction(ctx context.Context, telegramID int64, data string, a
 			return
 		}
 		err := b.db.ForgetCredentials(ctx, user)
-		if errors.Is(err, storage.ErrCredentialsChanged) {
+		if errors.Is(err, access.ErrCredentialsChanged) {
 			b.showConnect(ctx, user)
 			return
 		}
@@ -652,12 +701,11 @@ func (b *Bot) handleAction(ctx context.Context, telegramID int64, data string, a
 		} else {
 			changes.ZnanyLekarz = new(data == "znany:on")
 		}
-		user.Ratings, err = b.db.UpdateRatings(ctx, user.ID, changes)
+		user.Ratings, err = core.UpdateRatings(ctx, b.db, b.cfg.Ratings, user, changes)
 		if err != nil {
 			b.send(user, b.catalog.T(user.Locale, "errors.generic"), nil)
 			return
 		}
-		b.cfg.Ratings.SettingsChanged(user.ID, changes)
 		b.showSettings(user)
 	case data == "settings:language":
 		b.showLanguage(user)
@@ -823,7 +871,7 @@ func (b *Bot) startWatchFlow(ctx context.Context, user domain.User) {
 func (b *Bot) showCityPicker(ctx context.Context, user domain.User, settings bool, page int) {
 	const pageSize = 12
 	page = min(max(page, 0), 10000)
-	if _, err := b.ensureCities(ctx, user); err != nil {
+	if _, err := b.directory(user).Cities(ctx, false, 1); err != nil {
 		b.sendWatchStep(user, b.catalog.T(user.Locale, "errors.generic"), mainKeyboard(b.catalog, user.Locale))
 		return
 	}
@@ -940,7 +988,7 @@ func normalizeTime(value string) string {
 }
 
 func (b *Bot) showCitySearchResults(ctx context.Context, user domain.User, state *flow, query string) {
-	if _, err := b.ensureCities(ctx, user); err != nil {
+	if _, err := b.directory(user).Cities(ctx, false, 1); err != nil {
 		b.sendWatchStep(user, b.catalog.T(user.Locale, "errors.generic"), mainKeyboard(b.catalog, user.Locale))
 		return
 	}
@@ -1007,9 +1055,7 @@ func (b *Bot) showPopularProcedures(ctx context.Context, user domain.User, state
 	state.ProcedureSearchQuery = ""
 	b.setFlow(user.TelegramUserID, state)
 
-	popular, err := withLuxMedCatalog(ctx, b, user, func(client luxmed.Client) ([]domain.Procedure, error) {
-		return client.GetPopularProcedures(ctx)
-	})
+	popular, err := b.directory(user).Popular(ctx, domain.City{ID: state.Watch.CityID, Name: state.Watch.CityName})
 	if err != nil {
 		b.logger.Warn(
 			"load popular procedures failed",
@@ -1030,19 +1076,6 @@ func (b *Bot) showPopularProcedures(ctx context.Context, user domain.User, state
 			"city_name", state.Watch.CityName,
 		)
 		b.send(user, b.catalog.T(user.Locale, "flow.watch.service_not_found"), procedureMenuKeyboard(nil, b.catalog, user.Locale))
-		return
-	}
-
-	if err := b.db.UpsertProcedures(ctx, domain.City{ID: state.Watch.CityID, Name: state.Watch.CityName}, popular); err != nil {
-		b.logger.Warn(
-			"upsert popular procedures failed",
-			"user_id", user.ID,
-			"city_id", state.Watch.CityID,
-			"city_name", state.Watch.CityName,
-			"popular_count", len(popular),
-			"err", err,
-		)
-		b.send(user, b.catalog.T(user.Locale, "errors.generic"), procedureMenuKeyboard(nil, b.catalog, user.Locale))
 		return
 	}
 
@@ -1100,7 +1133,7 @@ func (b *Bot) handleProcedure(ctx context.Context, user domain.User, data string
 
 func (b *Bot) showFacilityMenu(ctx context.Context, user domain.User, state *flow) {
 	city := domain.City{ID: state.Watch.CityID, Name: state.Watch.CityName}
-	if err := b.ensureFacilities(ctx, user, city, state.Watch.ServiceID); err != nil {
+	if err := b.directory(user).EnsureFacilities(ctx, b.db, city, state.Watch.ServiceID); err != nil {
 		b.sendWatchStep(user, b.catalog.T(user.Locale, "errors.generic"), mainKeyboard(b.catalog, user.Locale))
 		return
 	}
@@ -1408,24 +1441,8 @@ func removeFacilitySelection(ids []int, names []string, id int) ([]int, []string
 	return nextIDs, nextNames
 }
 
-func (b *Bot) ensureCities(ctx context.Context, user domain.User) ([]domain.City, error) {
-	cities, err := b.db.Cities(ctx, 24)
-	if err != nil {
-		return nil, err
-	}
-	if len(cities) > 0 {
-		return cities, nil
-	}
-	cities, err = withLuxMedCatalog(ctx, b, user, func(client luxmed.Client) ([]domain.City, error) {
-		return client.GetCities(ctx)
-	})
-	if err != nil {
-		return nil, err
-	}
-	if err := b.db.UpsertCities(ctx, cities); err != nil {
-		return nil, err
-	}
-	return b.db.Cities(ctx, 24)
+func (b *Bot) directory(user domain.User) core.Catalog {
+	return core.Catalog{Store: b.db, User: user, Portal: b.runner, Ratings: b.cfg.Ratings}
 }
 
 func (b *Bot) ensureProcedures(ctx context.Context, user domain.User, state *flow) error {
@@ -1433,17 +1450,7 @@ func (b *Bot) ensureProcedures(ctx context.Context, user domain.User, state *flo
 		return nil
 	}
 	city := domain.City{ID: state.Watch.CityID, Name: state.Watch.CityName}
-	catalog, err := withLuxMedCatalog(ctx, b, user, func(client luxmed.Client) ([]domain.Service, error) {
-		return client.GetServices(ctx)
-	})
-	if err != nil {
-		return err
-	}
-	procedures := make([]domain.Procedure, 0, len(catalog))
-	for _, service := range catalog {
-		procedures = append(procedures, domain.Procedure{ID: service.ID, Name: service.Name})
-	}
-	if err := b.db.UpsertProcedures(ctx, city, procedures); err != nil {
+	if err := b.directory(user).LoadProcedures(ctx, city, true); err != nil {
 		return err
 	}
 	state.CatalogLoaded = true
@@ -1601,7 +1608,8 @@ func (b *Bot) showProcedureSearchResultsPage(ctx context.Context, user domain.Us
 	page = min(max(page, 0), 10000)
 
 	offset := page * pageSize
-	procedures, err := procedures.Search(ctx, b.db, state.Watch.CityID, user.Locale, query, pageSize+1, offset)
+	result, err := b.directory(user).Search(ctx, state.Watch.CityID, query, pageSize, offset)
+	procedures := result.Items
 
 	b.logger.Info(
 		"search procedures page",
@@ -1618,18 +1626,13 @@ func (b *Bot) showProcedureSearchResultsPage(ctx context.Context, user domain.Us
 		return
 	}
 
-	hasNext := len(procedures) > pageSize
-	if hasNext {
-		procedures = procedures[:pageSize]
-	}
-
 	previousCallback := ""
 	if page > 0 {
 		previousCallback = fmt.Sprintf("procsearchpage:%d", page-1)
 	}
 
 	nextCallback := ""
-	if hasNext {
+	if result.More {
 		nextCallback = fmt.Sprintf("procsearchpage:%d", page+1)
 	}
 
@@ -1653,78 +1656,14 @@ func (b *Bot) sendProcedureOptions(ctx context.Context, user domain.User, title 
 	b.sendWatchPage(ctx, user, strings.Join(lines, "\n\n"), markup)
 }
 
-func (b *Bot) ensureFacilities(ctx context.Context, user domain.User, city domain.City, procedureID int) error {
-	existing, err := b.db.Facilities(ctx, city.ID, procedureID, 1)
-	if err != nil {
-		return err
-	}
-	if len(existing) > 0 {
-		return nil
-	}
-	data, err := withLuxMedCatalog(ctx, b, user, func(client luxmed.Client) (domain.DoctorsAndFacilities, error) {
-		return client.GetDoctorsAndFacilities(ctx, city.ID, procedureID)
-	})
-	if err != nil {
-		return err
-	}
-	return b.db.UpsertFacilities(ctx, city, procedureID, data.Facilities)
-}
-
-func withLuxMedCatalog[T any](
-	ctx context.Context,
-	b *Bot,
-	user domain.User,
-	query func(luxmed.Client) (T, error),
-) (T, error) {
-	var result T
-	if b.runner != nil {
-		err := b.runner.WithLuxMedClient(ctx, user, func(client luxmed.Client) error {
-			var err error
-			result, err = query(client)
-			return err
-		})
-		return result, err
-	}
-	client, err := b.authenticatedLuxMedClient(ctx, user)
-	if err != nil {
-		return result, err
-	}
-	return query(client)
-}
-
-func (b *Bot) authenticatedLuxMedClient(ctx context.Context, user domain.User) (luxmed.Client, error) {
-	browser := b.cfg.Browsers[user.TelegramUserID]
-	if b.cfg.Browsers != nil && browser == nil {
-		return nil, luxmed.ErrAuthentication
-	}
-	account, err := b.db.LoginAccount(ctx, user.ID, browser != nil)
-	if errors.Is(err, sql.ErrNoRows) && browser != nil {
-		if err := browser.Check(ctx); err != nil {
-			return nil, err
-		}
-		return b.cfg.Browsers[user.TelegramUserID].Client(), nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	creds, err := b.cryptor.OpenCredentials(account.UserID, account.EncryptedPassword)
-	if err != nil {
-		return nil, err
-	}
-	client := b.newClient(false)
-	if err := client.Authenticate(ctx, creds); err != nil {
-		return nil, err
-	}
-	return client, nil
-}
-
 func (b *Bot) handleWatchAction(ctx context.Context, user domain.User, data string) (toast string) {
 	parts := strings.Split(data, ":")
 	if !user.IsActive() || (len(parts) != 3 && len(parts) != 4) {
 		return
 	}
 	confirmation := parts[1] == "deleteyes" || parts[1] == "keep"
-	if confirmation != (len(parts) == 4) {
+	if (confirmation || parts[1] == "pause" || parts[1] == "resume") != (len(parts) == 4) {
+		b.send(user, b.catalog.T(user.Locale, "watch.step_expired"), mainKeyboard(b.catalog, user.Locale))
 		return
 	}
 	id, err := strconv.ParseInt(parts[2], 10, 64)
@@ -1736,20 +1675,22 @@ func (b *Bot) handleWatchAction(ctx context.Context, user domain.User, data stri
 		b.send(user, b.catalog.T(user.Locale, "errors.no_watches"), mainKeyboard(b.catalog, user.Locale))
 		return
 	}
+	if len(parts) == 4 {
+		raw, _, _ := strings.Cut(parts[3], ".")
+		version, err := strconv.ParseInt(raw, 36, 64)
+		if err != nil || version != watch.ConfigVersion {
+			b.send(user, b.catalog.T(user.Locale, "watch.step_expired"), mainKeyboard(b.catalog, user.Locale))
+			return
+		}
+	}
 	var state domain.WatchStatus
 	switch parts[1] {
 	case "pause":
 		state = domain.WatchStatusPaused
 	case "resume":
-		if err := b.checkWatchAccount(ctx, user); err != nil {
-			key := accountCheckMessage(err)
-			markup := b.withAccountRecovery(user, key, watchKeyboard(b.catalog, user.Locale, watch))
-			b.send(user, b.catalog.T(user.Locale, key), markup)
-			return
-		}
 		state = domain.WatchStatusActive
 	case "delete":
-		challenge := fmt.Sprintf("%d:%s", id, randomCode())
+		challenge := fmt.Sprintf("%d:%s.%s", id, strconv.FormatInt(watch.ConfigVersion, 36), randomCode()[:12])
 		b.deletePrompts.Store(user.TelegramUserID, challenge)
 		b.send(user, b.catalog.T(user.Locale, "watch.delete_confirm", procedures.WatchTitle(watch)), tgbotapi.NewInlineKeyboardMarkup(tgbotapi.NewInlineKeyboardRow(
 			tgbotapi.NewInlineKeyboardButtonData(b.catalog.T(user.Locale, "button.keep"), "watch:keep:"+challenge),
@@ -1795,20 +1736,21 @@ func (b *Bot) handleWatchAction(ctx context.Context, user domain.User, data stri
 	default:
 		return
 	}
-	if state == domain.WatchStatusActive {
-		err = b.db.ResumeWatchForMode(ctx, user, id)
-	} else {
-		err = b.db.SetUserWatchStatus(ctx, user.ID, id, state)
-	}
-	if err != nil {
-		b.send(user, b.catalog.T(user.Locale, "errors.generic"), nil)
+	if err := b.watchService().SetStatus(ctx, user, id, watch.ConfigVersion, state); err != nil {
+		if state == domain.WatchStatusActive {
+			key := accountCheckMessage(err)
+			markup := b.withAccountRecovery(user, key, watchKeyboard(b.catalog, user.Locale, watch))
+			b.send(user, b.catalog.T(user.Locale, key), markup)
+		} else {
+			b.send(user, b.catalog.T(user.Locale, "watch.step_expired"), mainKeyboard(b.catalog, user.Locale))
+		}
 		return
 	}
 	key := map[domain.WatchStatus]string{domain.WatchStatusPaused: "watch.paused", domain.WatchStatusActive: "watch.resumed", domain.WatchStatusDeleted: "watch.deleted"}[state]
 	markup := mainKeyboard(b.catalog, user.Locale)
 	if state == domain.WatchStatusPaused {
 		markup = tgbotapi.NewInlineKeyboardMarkup(tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData(b.catalog.T(user.Locale, "button.resume"), fmt.Sprintf("watch:resume:%d", id)),
+			tgbotapi.NewInlineKeyboardButtonData(b.catalog.T(user.Locale, "button.resume"), statusAction("resume", id, watch.ConfigVersion+1)),
 			tgbotapi.NewInlineKeyboardButtonData(b.catalog.T(user.Locale, "button.my_watches"), "watches"),
 		))
 	}
@@ -1824,19 +1766,19 @@ func (b *Bot) checkWatchNow(ctx context.Context, user domain.User, watch domain.
 		switch {
 		case err == nil:
 			key = "watch.checked"
-		case errors.Is(err, scheduler.ErrRateLimited):
+		case errors.Is(err, watches.ErrRateLimited):
 			key = "watch.check_rate_limited"
-		case errors.Is(err, scheduler.ErrInactive):
+		case errors.Is(err, watches.ErrInactive):
 			key = "watch.check_inactive"
-		case errors.Is(err, scheduler.ErrNoAccount):
+		case errors.Is(err, portal.ErrNoAccount):
 			key = "errors.no_account"
-		case errors.Is(err, luxmed.ErrAuthentication):
+		case errors.Is(err, portal.ErrAuthentication):
 			key = "errors.needs_login"
-		case errors.Is(err, luxmed.ErrPartialResults):
+		case errors.Is(err, portal.ErrPartialResults):
 			key = "watch.check_partial"
-		case errors.Is(err, luxmed.ErrBrowserBusy):
+		case errors.Is(err, portal.ErrBrowserBusy):
 			key = "watch.browser_busy"
-		case errors.Is(err, luxmed.ErrUnavailable):
+		case errors.Is(err, portal.ErrUnavailable):
 			key = "errors.luxmed_unavailable"
 		}
 	}
@@ -1901,7 +1843,7 @@ func (b *Bot) renderWatch(ctx context.Context, user domain.User, watch domain.Wa
 		Unit:   b.catalog.T(user.Locale, "watch.days_unit"),
 	}
 	if watch.DateFrom != nil {
-		from := watch.DateFrom.In(luxmed.Location())
+		from := watch.DateFrom.In(model.Location())
 		pass.Figure, pass.Unit = strconv.Itoa(from.Day()), strings.Split(b.catalog.T(user.Locale, "slot.months"), ",")[from.Month()-1]
 	}
 	if watch.LastError != "" {
@@ -1948,7 +1890,7 @@ func (b *Bot) tryRedeemInvite(ctx context.Context, user domain.User, code string
 	if user.Status != domain.UserStatusPendingInvite || code == "" {
 		return
 	}
-	ok, err := b.db.RedeemInviteForUser(ctx, code, user.ID)
+	ok, err := core.RedeemInvite(ctx, b.db, user, code)
 	if err != nil {
 		b.send(user, b.catalog.T(user.Locale, "errors.generic"), nil)
 		return
@@ -1973,13 +1915,13 @@ func (b *Bot) createInvite(ctx context.Context, user domain.User, args string) {
 			maxUses = parsed
 		}
 	}
-	code := randomCode()
-	if err := b.db.CreateInvite(ctx, code, user.ID, maxUses, nil); err != nil {
+	code, err := core.CreateInvite(ctx, b.db, user, maxUses, nil)
+	if err != nil {
 		b.send(user, b.catalog.T(user.Locale, "errors.generic"), nil)
 		return
 	}
 	text := b.catalog.T(user.Locale, "flow.invite.code", code)
-	if username := b.api.Self.UserName; username != "" {
+	if username := b.username; username != "" {
 		text += "\nhttps://t.me/" + username + "?start=" + code
 	}
 	msg := tgbotapi.NewMessage(user.TelegramChatID, text)

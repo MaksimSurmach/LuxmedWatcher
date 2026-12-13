@@ -13,60 +13,18 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed/links"
 )
 
 const (
-	portalURL          = "https://portalpacjenta.luxmed.pl"
-	ReservationPageURL = portalURL + "/PatientPortal/NewPortal/Page/Reservation"
+	portalURL          = links.Origin
+	ReservationPageURL = links.ReservationPageURL
 	LoginURL           = "/PatientPortal/Account/LogIn"
 	XsrfTokenURL       = "/PatientPortal/NewPortal/security/getforgerytoken"
 	maxResponseSize    = 8 << 20
 	maxRetryWait       = 3 * time.Second
 )
-
-var (
-	ErrAuthentication      = errors.New("luxmed authentication required or rejected")
-	ErrCredentialsRejected = fmt.Errorf("luxmed login rejected: %w", ErrAuthentication)
-	ErrUnavailable         = errors.New("luxmed temporarily unavailable")
-	ErrBrowserBusy         = errors.New("luxmed browser is busy")
-	ErrResponse            = errors.New("unexpected luxmed response")
-)
-
-// HTTPError reports an upstream status without including query parameters or response data.
-type HTTPError struct {
-	StatusCode     int
-	RetryAfter     time.Duration
-	path           string
-	login          bool
-	bookingNotSent bool
-}
-
-// RetryAfter returns the longest upstream retry delay in an error chain.
-func RetryAfter(err error) time.Duration {
-	switch value := err.(type) {
-	case *HTTPError:
-		return value.RetryAfter
-	case interface{ Unwrap() []error }:
-		var delay time.Duration
-		for _, cause := range value.Unwrap() {
-			delay = max(delay, RetryAfter(cause))
-		}
-		return delay
-	default:
-		if cause := errors.Unwrap(err); cause != nil {
-			return RetryAfter(cause)
-		}
-		return 0
-	}
-}
-
-func (e *HTTPError) Error() string {
-	return fmt.Sprintf("luxmed %s: HTTP %d", e.path, e.StatusCode)
-}
-
-func (e *HTTPError) Is(target error) bool {
-	return target == ErrUnavailable && (e.StatusCode == http.StatusTooManyRequests || e.StatusCode >= http.StatusInternalServerError)
-}
 
 // HTTPClient holds one account's session and is intended for serial use.
 type HTTPClient struct {
@@ -181,7 +139,7 @@ func (c *HTTPClient) get(ctx context.Context, endpoint string) ([]byte, error) {
 		}
 	}
 	data, err := c.getWithRetry(ctx, endpoint)
-	var status *HTTPError
+	var status *responseError
 	if !errors.As(err, &status) || !status.login {
 		return data, err
 	}
@@ -283,9 +241,11 @@ func (c *HTTPClient) request(ctx context.Context, method, endpoint string, body 
 			login = err == nil && location.Host == req.URL.Host && location.Scheme == req.URL.Scheme &&
 				strings.HasSuffix(strings.ToLower(location.Path), "/account/login")
 		}
-		return nil, &HTTPError{
-			StatusCode:     resp.StatusCode,
-			RetryAfter:     parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
+		return nil, &responseError{
+			HTTPError: &HTTPError{
+				StatusCode: resp.StatusCode,
+				RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
+			},
 			path:           req.URL.Path,
 			login:          login,
 			bookingNotSent: c.browser && resp.Header.Get("X-Luxmed-Booking-Not-Sent") == "1",

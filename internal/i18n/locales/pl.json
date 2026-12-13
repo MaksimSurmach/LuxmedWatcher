@@ -1,4 +1,6 @@
 {
+  "link.done": "Połączono Telegram. Wpisz /start, aby otworzyć konto.",
+  "link.failed": "Nie udało się połączyć. Poproś o nowy kod w ustawieniach strony.",
   "slot.weekdays": "Nd,Pn,Wt,Śr,Cz,Pt,Sb",
   "slot.months": "sty,lut,mar,kwi,maj,cze,lip,sie,wrz,paź,lis,gru",
   "toast.checking": "Sprawdzam…",

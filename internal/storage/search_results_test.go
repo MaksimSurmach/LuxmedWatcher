@@ -40,7 +40,7 @@ func TestSearchWritesRequireCurrentCredentialRevision(t *testing.T) {
 
 		now := time.Now()
 		update := SearchHistoryUpdate{
-			WatchID: watchID, Complete: true, StartedAt: now,
+			WatchID: watchID, ConfigVersion: watch.ConfigVersion, Complete: true, StartedAt: now,
 			Appointments: []domain.Appointment{{Fingerprint: "fixture", DateTime: now.Add(time.Hour)}},
 		}
 		_, historyErr := db.SaveSearchHistory(ctx, user, update)
@@ -110,8 +110,10 @@ func TestPartialSearchWithdrawsOnlyVerifiedDays(t *testing.T) {
 		adjacent := put(watch, "tomorrow", day.AddDate(0, 0, 1))
 		duplicate := put(other, "tomorrow", day.AddDate(0, 0, 1))
 		gone := put(watch, "gone", day.Add(time.Hour))
+		current, err := db.Watch(ctx, watch)
+		must(err)
 		start := time.Now().Add(time.Second)
-		_, err = db.SaveSearchHistory(ctx, user, SearchHistoryUpdate{WatchID: watch, StartedAt: start, RenotifyAt: start.Add(-time.Hour), CompleteDays: []time.Time{day}})
+		_, err = db.SaveSearchHistory(ctx, user, SearchHistoryUpdate{WatchID: watch, ConfigVersion: current.ConfigVersion, StartedAt: start, RenotifyAt: start.Add(-time.Hour), CompleteDays: []time.Time{day}})
 		must(err)
 		if _, err := db.AppointmentHistoryByID(ctx, gone.ID); !errors.Is(err, sql.ErrNoRows) {
 			t.Fatalf("withdrawn row remains: %v", err)

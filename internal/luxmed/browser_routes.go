@@ -7,14 +7,12 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 )
 
 // BrowserRoute points to both services of one dedicated Chromium worker.
-type BrowserRoute struct {
-	API    string `json:"api"`
-	Viewer string `json:"viewer"`
-	Shared bool   `json:"-"`
-}
+type BrowserRoute = viewer.Route
 
 func ParseBrowserRoutes(raw string) (map[int64]BrowserRoute, error) {
 	raw = strings.TrimSpace(raw)

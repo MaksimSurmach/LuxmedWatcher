@@ -1,8 +1,10 @@
 # LuxmedWatcher
 
-LuxmedWatcher is a private Telegram bot that checks appointment availability in the LuxMed patient portal. Each user connects their own account, sets up a watch and receives a summary when matching slots appear. Book appointments in LuxMed.
+LuxmedWatcher checks appointment availability and coordinates bookings through the LuxMed patient portal. Use the [Go library](docs/CORE.md), [standalone web dashboard](docs/WEB_AUTH.md), Telegram, or a combination. The default [Docker image](docs/DEPLOYMENT.md) includes the watcher and its Chromium worker. The optional web gateway serves both the dashboard and the interactive sign-in viewer.
 
-## Run
+**v0 database reset.** Start this version with an empty SQLite path or PostgreSQL schema and fresh browser profiles. Old databases are rejected. There is no automatic conversion or deletion. Keep the old volume and key for rollback.
+
+## Run with Telegram
 
 1. Create a Telegram bot with BotFather and run `cp .env.example .env`.
 2. Set `TELEGRAM_BOT_TOKEN` and `ADMIN_TELEGRAM_IDS` (comma-separated numeric Telegram user IDs). Use `openssl rand -base64 32` for `APP_MASTER_KEY`. Keep the same key across restarts and backups.
@@ -21,7 +23,7 @@ Use one running watcher per database and Telegram token. The readiness probe is 
 
 ### PostgreSQL
 
-Set `DATABASE_URL` to a PostgreSQL URL to select PostgreSQL. If the URL is empty, `DATABASE_PATH` selects the SQLite file. Use an existing database with a dedicated role that can create and update tables in its schema. For a remote database, use TLS with server verification, for example `sslmode=verify-full`. The app creates and updates its schema on startup.
+Set `DATABASE_URL` to a PostgreSQL URL to select PostgreSQL. If the URL is empty, `DATABASE_PATH` selects the SQLite file. Use an existing database with a dedicated role that can create and update tables in its schema. For a remote database, use TLS with server verification, for example `sslmode=verify-full`. The app initializes an empty schema and checks the version on subsequent starts.
 
 Selecting another database starts from the data already in that database. Keep the SQLite volume if it contains accounts or watches you want to retain. Back up the database and keep `APP_MASTER_KEY` separately.
 
@@ -39,23 +41,25 @@ After four confirmed Telegram 403 responses, delivery retries at most weekly whi
 - After connecting, use `/new` to choose a city, service, doctor or clinic filters and a check interval.
 - Use `/watches` to review, change, pause or manually check a watch. `/history` opens appointment history. `/logout_luxmed` removes the saved credentials and pauses active watches.
 - Tap **Book** on a found time in Telegram or the Mini App. A confirmed visit gets a separate card with a reminder switch. If LUX MED requires a questionnaire, referral or payment, complete the visit in the patient portal.
-- Enable **Auto-booking** when you create or edit a search. The first matching visit that LUX MED confirms stops that search and enables reminders 24 hours and 2 hours before the visit. Reminder times that have already passed are skipped.
+- Save a search first, then confirm **Auto-booking** for that version. Editing the filters revokes prior consent. The first matching visit that LUX MED confirms stops that search and enables reminders 24 hours and 2 hours before the visit. Reminder times that have already passed are skipped.
 
 The default minimum between checks of the same connected account is two minutes. `DATA_RETENTION_DAYS` defaults to 180 for appointment and notification history. Set it to 0 to disable cleanup.
 
 ### Optional doctor ratings
 
-In the Mini App settings or `/settings`, enable **Doctor ratings** and select **ZnanyLekarz**. Ratings are off by default. A match adds a score out of five, review count and profile link to selected doctors and available times, including notifications for searches with any doctor. Ratings have no effect on booking or slot order.
+In the web dashboard, Mini App settings or `/settings`, enable **Doctor ratings** and select **ZnanyLekarz**. Ratings are off by default. A match adds a score out of five, review count and profile link to selected doctors and available times, including notifications for searches with any doctor. Ratings have no effect on booking or slot order.
 
 The watcher requests a public profile by a name-based URL. It never sends account data, city, procedure or appointment details to ZnanyLekarz. It requires a matching full name, city and specialty, even for an exact doctor selection. Services without a recognized specialty are skipped without a profile request. Different LUX MED IDs observed for the same full name in one city suppress the rating. This collision check lives in memory for seven days after the last observation or until restart. A name and city cannot uniquely identify every doctor. Profiles with alternate URLs, missing details or a different primary city may be skipped. The integration depends on public JSON-LD markup and can stop matching if the site changes.
 
 SQLite and PostgreSQL share the same cache design. Each source and profile slug has one row across users. A rating expires after seven days, a missing or unrated profile after 24 hours, and a temporary error after 15 minutes. HTTP 403 or 429 pauses the source for one hour in the running process. Concurrent lookups share one request, with at most two new requests per second. A page or notification waits up to two seconds in total. Notifications skip enrichment unless there is time for a full two-second lookup plus ten seconds each for the Telegram widget and text fallback. Cold lookups recheck consent before waiting for a request slot. Turning off either switch cancels outstanding requests for that user. It cannot retract data already sent. The /watches list only reads cached ratings, with a 200 ms budget for the list. Slower lookups can populate the cache for the next view.
 
+Embedded clients can [enable the same ratings service](docs/CORE.md#doctor-ratings) for slot views, doctor selection and notification previews.
+
 Run `TEST_ZNANYLEKARZ=1 go test -count=1 -v ./internal/ratings -run TestPublicProfiles` to check two public examples. Normal tests use local responses.
 
 ## Architecture and verification
 
-A single Go process runs the scheduler. LuxMed supplies slots through the HTTP client, storage supplies the same repository on SQLite or PostgreSQL, and Telegram handles interactions and notification delivery. The app assembles these adapters at startup.
+One Go engine coordinates requests and background checks across clients. Storage, portal and delivery use independent contracts. [Signed webhooks](adapters/webhook/README.md) can forward notices to an external integration. The [core guide](docs/CORE.md) covers the API, schema, driver conformance tests and crash recovery.
 
 ```sh
 go test -race ./...

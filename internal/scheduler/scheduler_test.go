@@ -23,6 +23,8 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 )
 
 type fakeLuxMed struct {
@@ -42,33 +44,29 @@ func (f *fakeLuxMed) SearchAppointments(ctx context.Context, _ domain.Watch) (lu
 	return luxmed.SearchResult{Appointments: apps, Checked: err == nil}, err
 }
 
-type notifyFunc func(context.Context, domain.User, domain.Watch, []domain.AppointmentHistory, int) (int, error)
-
-func (n notifyFunc) NotifyAppointments(ctx context.Context, user domain.User, watch domain.Watch, items []domain.AppointmentHistory, count int) (int, error) {
-	return n(ctx, user, watch, items, count)
+func claimSlots(t *testing.T, db *storage.DB, at time.Time, outcome delivery.Outcome) (delivery.Destination, []domain.AppointmentHistory) {
+	t.Helper()
+	ctx := t.Context()
+	c, ok, err := db.ClaimDelivery(ctx, delivery.Route{Channel: "telegram", Instance: "default"}, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		return delivery.Destination{}, nil
+	}
+	to, msg, send, err := db.BeginDelivery(ctx, c, at)
+	if err != nil || !send || msg.Kind != delivery.SlotsFound {
+		t.Fatalf("begin delivery: %v %v %s", send, err, msg.Kind)
+	}
+	if err = db.FinishDelivery(ctx, c, delivery.Result{Outcome: outcome, Receipt: "23"}, at); err != nil {
+		t.Fatal(err)
+	}
+	return to, msg.Slots
 }
 
 func TestRunnerPersistsBeforeDeliveryAndDoesNotRepeatSuccess(t *testing.T) {
-	ctx := context.Background()
-	var delivered int
-	var notifications int
-	var db *storage.DB
-	runner, database, watch := testRunner(t, notifyFunc(func(ctx context.Context, user domain.User, _ domain.Watch, items []domain.AppointmentHistory, total int) (int, error) {
-		history, err := db.RecentHistory(ctx, user.ID, 50, 0)
-		if err != nil || len(history) != 12 || len(items) != 10 || total != 12 {
-			t.Fatalf("history=%d, preview=%d, total=%d, error=%v", len(history), len(items), total, err)
-		}
-		if got := []string{items[0].Fingerprint, items[1].Fingerprint, items[2].Fingerprint}; !slices.Equal(got, []string{"2", "1", "0"}) {
-			t.Fatalf("order for slots at the same time = %v, want [2 1 0]", got)
-		}
-		notifications++
-		if notifications == 1 {
-			return 0, errors.New("temporary Telegram error")
-		}
-		delivered += total
-		return 23, nil
-	}))
-	db = database
+	ctx := t.Context()
+	runner, db, watch := testRunner(t, nil)
 	var slots []domain.Appointment
 	first := time.Now().Add(time.Hour)
 	for i := range 12 {
@@ -85,17 +83,35 @@ func TestRunnerPersistsBeforeDeliveryAndDoesNotRepeatSuccess(t *testing.T) {
 	runner.newClient = func(bool) luxmed.Client { return client }
 
 	count, err := runner.ManualCheck(ctx, watch)
-	if count != 12 || err == nil || delivered != 0 {
-		t.Fatalf("first check returned count=%d error=%v delivered=%d", count, err, delivered)
+	if count != 12 || err != nil {
+		t.Fatalf("check returned count=%d error=%v", count, err)
+	}
+	history, err := db.RecentHistory(ctx, watch.UserID, 50, 0)
+	if err != nil || len(history) != 12 {
+		t.Fatalf("history=%d before any sender ran, error=%v", len(history), err)
+	}
+	now := time.Now()
+	_, items := claimSlots(t, db, now, delivery.ProvenUnsent)
+	if len(items) != 12 {
+		t.Fatalf("expected full batch, got %d", len(items))
+	}
+	if got := []string{items[0].Fingerprint, items[1].Fingerprint, items[2].Fingerprint}; !slices.Equal(got, []string{"2", "1", "0"}) {
+		t.Fatalf("order = %v", got)
 	}
 	if count, err := runner.ManualCheck(ctx, watch); err != nil || count != 12 {
-		t.Fatalf("retry returned count=%d error=%v", count, err)
+		t.Fatalf("second search returned %d %v", count, err)
+	}
+	if _, items = claimSlots(t, db, now.Add(time.Second), delivery.Accepted); len(items) != 0 {
+		t.Fatal("search bypassed retry delay")
+	}
+	if _, items = claimSlots(t, db, now.Add(2*time.Minute), delivery.Accepted); len(items) != 12 {
+		t.Fatalf("retry batch: %d", len(items))
 	}
 	if err := runner.CheckWatch(ctx, watch); err != nil {
 		t.Fatal(err)
 	}
-	if notifications != 2 || delivered != 12 || client.logins != 1 {
-		t.Fatalf("notifications=%d delivered=%d logins=%d", notifications, delivered, client.logins)
+	if _, items = claimSlots(t, db, now.Add(3*time.Minute), delivery.Accepted); len(items) != 0 || client.logins != 1 {
+		t.Fatalf("duplicate slots=%d logins=%d", len(items), client.logins)
 	}
 }
 
@@ -154,7 +170,7 @@ func TestRejectedCredentialsAreNotRetried(t *testing.T) {
 	if _, err := db.SaveCredentials(ctx, runner.cryptor, owner, luxmed.Credentials{Login: "saved", Password: "password"}); err != nil {
 		t.Fatal(err)
 	}
-	runner.UseBrowsers(map[int64]*luxmed.Browser{42: {}})
+	runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: {}}))
 	for range 2 {
 		if _, err := runner.ManualCheck(ctx, watch); !errors.Is(err, luxmed.ErrAuthentication) {
 			t.Fatalf("check error = %v", err)
@@ -251,7 +267,7 @@ func TestSchedulerRenewsBrowserSessionBeforeHourlySearchIsDue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner.UseBrowsers(map[int64]*luxmed.Browser{42: browser})
+	runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: browser}))
 	scheduler := New(db, runner, time.Second, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	var workers sync.WaitGroup
 	workers.Go(func() { scheduler.Run(ctx) })
@@ -324,7 +340,7 @@ func TestBrowserChecksUseIndependentWorkers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		watch := domain.Watch{ID: watchID, UserID: user.ID, CityID: 1, ServiceID: int(telegramID), NextDays: 1}
+		watch := domain.Watch{ID: watchID, UserID: user.ID, CityID: 1, ServiceID: int(telegramID), NextDays: 1, ConfigVersion: 1}
 		if watchID == 0 {
 			watch.ID, err = db.CreateWatch(ctx, watch)
 		} else {
@@ -360,7 +376,7 @@ func TestBrowserChecksUseIndependentWorkers(t *testing.T) {
 		}
 		return browser
 	}
-	runner.UseBrowsers(map[int64]*luxmed.Browser{42: makeWorker(watchA), 84: makeWorker(watchB)})
+	runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: makeWorker(watchA), 84: makeWorker(watchB)}))
 	scheduler := New(db, runner, time.Second, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	var checks sync.WaitGroup
 	scheduler.tick(ctx, &checks, make(chan struct{}, cap(runner.capacity)))
@@ -462,7 +478,7 @@ func TestBrowserReconnectRetriesDeliveryAndResumesSavedSearches(t *testing.T) {
 		t.Fatal(err)
 	}
 	browsers := map[int64]*luxmed.Browser{42: browser}
-	runner.UseBrowsers(browsers)
+	runner.UseBrowsers(portal.Profiles(browsers))
 
 	assertReconnect := func(want bool) {
 		t.Helper()
@@ -506,10 +522,11 @@ func TestBrowserReconnectRetriesDeliveryAndResumesSavedSearches(t *testing.T) {
 
 	restart := func() *Runner {
 		started := NewRunner(db, nil, notifier, 0, time.Hour, false)
-		started.UseBrowsers(browsers)
+		started.UseBrowsers(portal.Profiles(browsers))
 		return started
 	}
 	runner = restart()
+	watch = refreshedWatch(t, db, watch.ID)
 	if _, err := runner.ManualCheck(ctx, watch); !errors.Is(err, luxmed.ErrAuthentication) {
 		t.Fatalf("expired session: %v", err)
 	}
@@ -532,6 +549,7 @@ func TestBrowserReconnectRetriesDeliveryAndResumesSavedSearches(t *testing.T) {
 		t.Fatal(err)
 	}
 	requestsBefore := requests.Load()
+	expired = refreshedWatch(t, db, expired.ID)
 	if count, err := runner.ManualCheck(ctx, expired); count != 0 || err != nil || requests.Load() != requestsBefore {
 		t.Fatalf("past date range should make no requests: count=%d, error=%v", count, err)
 	}
@@ -539,10 +557,12 @@ func TestBrowserReconnectRetriesDeliveryAndResumesSavedSearches(t *testing.T) {
 		t.Fatalf("skipped search acquired a check timestamp: %+v, %v", saved, err)
 	}
 	assertReconnect(true)
+	other.ConfigVersion++ // The temporary expiry edit committed.
 	if err := db.UpdateWatch(ctx, other); err != nil {
 		t.Fatal(err)
 	}
 
+	other = refreshedWatch(t, db, other.ID)
 	if _, err := runner.ManualCheck(ctx, other); !errors.Is(err, luxmed.ErrAuthentication) {
 		t.Fatalf("second search with expired session: %v", err)
 	}
@@ -703,7 +723,7 @@ func TestSessionProbeResumesWatchesWithoutBypassingSearchCooldown(t *testing.T) 
 	}
 	start := func() *Runner {
 		runner := NewRunner(db, nil, nil, minimum, time.Hour, false)
-		runner.UseBrowsers(map[int64]*luxmed.Browser{42: browser})
+		runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: browser}))
 		return runner
 	}
 
@@ -725,6 +745,7 @@ func TestSessionProbeResumesWatchesWithoutBypassingSearchCooldown(t *testing.T) 
 	if required, err := db.LuxMedReconnectRequired(ctx, watch.UserID); err != nil || !required {
 		t.Fatalf("session probe closed the episode during cooldown: required=%v, err=%v", required, err)
 	}
+	watch = refreshedWatch(t, db, watch.ID)
 	if _, err := start().ManualCheck(ctx, watch); !errors.Is(err, ErrRateLimited) || searches.Load() != 1 {
 		t.Fatalf("search bypassed the persisted cooldown: searches=%d, err=%v", searches.Load(), err)
 	}
@@ -773,13 +794,13 @@ func TestBrowserBusyReleasesOnlyUnusedSearchReservation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			runner.UseBrowsers(map[int64]*luxmed.Browser{42: browser})
+			runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: browser}))
 			if err := runner.CheckWatch(ctx, watch); !errors.Is(err, luxmed.ErrBrowserBusy) {
 				t.Fatalf("first check: %v", err)
 			}
 
 			restarted := NewRunner(db, nil, nil, runner.minimumInterval, time.Hour, false)
-			restarted.UseBrowsers(runner.browsers)
+			restarted.UseBrowsers(portal.Profiles(runner.browsers))
 			err = restarted.CheckWatch(ctx, other)
 			if test.busyOnRequest == 1 && (err != nil || requests.Load() < 2) {
 				t.Fatalf("unused reservation blocked retry: requests=%d err=%v", requests.Load(), err)
@@ -869,17 +890,7 @@ func TestReconnectDeliverySlowsAfterBlockedRetryLimit(t *testing.T) {
 func TestScheduledNotificationUsesLocaleChangedDuringSearch(t *testing.T) {
 	t.Parallel()
 
-	var deliveredFor string
-	runner, db, watch := testRunner(t, notifyFunc(func(
-		_ context.Context,
-		user domain.User,
-		_ domain.Watch,
-		_ []domain.AppointmentHistory,
-		_ int,
-	) (int, error) {
-		deliveredFor = user.Locale
-		return 23, nil
-	}))
+	runner, db, watch := testRunner(t, nil)
 	runner.newClient = func(bool) luxmed.Client {
 		return &fakeLuxMed{search: func(ctx context.Context) ([]domain.Appointment, error) {
 			if err := db.SetUserLocale(ctx, watch.UserID, "uk"); err != nil {
@@ -891,6 +902,8 @@ func TestScheduledNotificationUsesLocaleChangedDuringSearch(t *testing.T) {
 	if err := runner.CheckWatch(t.Context(), watch); err != nil {
 		t.Fatal(err)
 	}
+	to, _ := claimSlots(t, db, time.Now(), delivery.Accepted)
+	deliveredFor := to.Locale
 	if deliveredFor != "uk" {
 		t.Errorf("notification used %q after switching to Ukrainian", deliveredFor)
 	}
@@ -1092,13 +1105,7 @@ func TestConfirmedPartialSearchResolvesReconnect(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := t.Context()
-			delivered := 0
-			runner, db, watch := testRunner(t, notifyFunc(func(
-				_ context.Context, _ domain.User, _ domain.Watch, _ []domain.AppointmentHistory, count int,
-			) (int, error) {
-				delivered += count
-				return 23, nil
-			}))
+			runner, db, watch := testRunner(t, nil)
 			appointments := make([]domain.Appointment, 0, test.slots)
 			for i := range test.slots {
 				appointments = append(appointments, domain.Appointment{
@@ -1129,6 +1136,8 @@ func TestConfirmedPartialSearchResolvesReconnect(t *testing.T) {
 			}
 
 			count, err := runner.ManualCheck(ctx, watch)
+			_, batch := claimSlots(t, db, time.Now(), delivery.Accepted)
+			delivered := len(batch)
 			if !errors.Is(err, test.searchErr) || count != test.wantSlots || delivered != test.wantSlots {
 				t.Fatalf("search: slots=%d delivered=%d err=%v", count, delivered, err)
 			}
@@ -1530,7 +1539,7 @@ func TestBrowserRecoveryChecksAccessWithoutRestartingPausedOrExpiredSearch(t *te
 			t.Cleanup(worker.Close)
 			browser, err := luxmed.NewBrowser(worker.URL, "http://localhost:18769")
 			must(err)
-			runner.UseBrowsers(map[int64]*luxmed.Browser{42: browser})
+			runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: browser}))
 			user, err := db.UserByID(ctx, watch.UserID)
 			must(err)
 			if required, err := runner.CheckBrowserSession(ctx, user); err != nil || !required.VerificationPending || termsCalls.Load() != 0 {
@@ -1599,7 +1608,7 @@ func TestActiveLegacyRecoveryStaysQueuedAfterTerms503(t *testing.T) {
 	}
 	start := func() *Scheduler {
 		runner := NewRunner(db, nil, nil, 0, time.Hour, false)
-		runner.UseBrowsers(map[int64]*luxmed.Browser{42: browser})
+		runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: browser}))
 		return New(db, runner, time.Second, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	}
 	start().maintainReconnectSessions(ctx)
@@ -1665,7 +1674,7 @@ func TestAssignedBrowserVerifiesPausedLegacyErrorWithoutPasswordOrEpisode(t *tes
 	t.Cleanup(worker.Close)
 	browser, err := luxmed.NewBrowser(worker.URL, "http://localhost:18769")
 	must(err)
-	runner.UseBrowsers(map[int64]*luxmed.Browser{42: browser})
+	runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: browser}))
 	scheduler := New(db, runner, time.Second, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	user, err := db.UserByID(ctx, watch.UserID)
 	must(err)
@@ -1726,10 +1735,13 @@ func TestProtectedVerificationSurvivesEditingOnlyPausedSearch(t *testing.T) {
 	browser, err := luxmed.NewBrowser(worker.URL, "http://localhost:18769")
 	must(err)
 	browsers := map[int64]*luxmed.Browser{42: browser}
-	runner.UseBrowsers(browsers)
+	runner.UseBrowsers(portal.Profiles(browsers))
 	user, err := db.UserByID(ctx, watch.UserID)
 	must(err)
 
+	// Removing credentials paused the watch and changed its version.
+	watch, err = db.Watch(ctx, watch.ID)
+	must(err)
 	// Editing before the first manual check must also preserve legacy evidence.
 	watch.CityID, watch.ServiceID = 1, 12
 	must(db.UpdateWatch(ctx, watch))
@@ -1742,7 +1754,8 @@ func TestProtectedVerificationSurvivesEditingOnlyPausedSearch(t *testing.T) {
 		}
 	}
 	checkPending()
-
+	watch, err = db.Watch(ctx, watch.ID)
+	must(err)
 	watch.ServiceID = 34
 	must(db.UpdateWatch(ctx, watch))
 	saved, err := db.Watch(ctx, watch.ID)
@@ -1756,7 +1769,7 @@ func TestProtectedVerificationSurvivesEditingOnlyPausedSearch(t *testing.T) {
 	must(err)
 	t.Cleanup(func() { db.Close() })
 	runner = NewRunner(db, nil, nil, 0, time.Hour, false)
-	runner.UseBrowsers(browsers)
+	runner.UseBrowsers(portal.Profiles(browsers))
 	scheduler := New(db, runner, time.Second, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	checkPending()
@@ -1829,7 +1842,7 @@ func TestRejectedActiveFilterFallsBackToPausedSearchAfterCooldown(t *testing.T) 
 	t.Cleanup(worker.Close)
 	browser, err := luxmed.NewBrowser(worker.URL, "http://localhost:18769")
 	must(err)
-	runner.UseBrowsers(map[int64]*luxmed.Browser{42: browser})
+	runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: browser}))
 
 	user, err := db.UserByID(ctx, active.UserID)
 	must(err)
@@ -2111,7 +2124,7 @@ func TestSharedBrowserPathsShareRetryAfter(t *testing.T) {
 				API: worker.URL + "/accounts/42", Shared: true,
 			}, "http://localhost:18769", strings.Repeat("a", 64))
 			must(err)
-			runner.UseBrowsers(map[int64]*luxmed.Browser{42: browser})
+			runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: browser}))
 
 			before := time.Now()
 			if source == "slot search" {
@@ -2193,7 +2206,7 @@ func TestSessionRejectionRequiresSearchAccessToCloseEpisode(t *testing.T) {
 				API: worker.URL + "/accounts/42", Shared: true,
 			}, "http://localhost:18769", strings.Repeat("a", 64))
 			must(err)
-			runner.UseBrowsers(map[int64]*luxmed.Browser{42: browser})
+			runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: browser}))
 			must(runner.renewBrowserSession(ctx, 42, browser))
 			episodeID, err := db.LuxMedReconnectEpisode(ctx, watch.UserID)
 			must(err)
@@ -2295,7 +2308,7 @@ func TestEditedRejectedFilterResumesDespiteUnavailableFallback(t *testing.T) {
 			t.Cleanup(worker.Close)
 			browser, err := luxmed.NewBrowser(worker.URL, "http://localhost:18769")
 			must(err)
-			runner.UseBrowsers(map[int64]*luxmed.Browser{42: browser})
+			runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: browser}))
 			scheduler := New(db, runner, time.Second, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 			scheduler.maintainReconnectSessions(ctx)
@@ -2303,6 +2316,8 @@ func TestEditedRejectedFilterResumesDespiteUnavailableFallback(t *testing.T) {
 			if rejected.Load() != 1 || fallback.Load() != 1 {
 				t.Fatalf("expected initial rejection and unavailable fallback: rejected=%d fallback=%d", rejected.Load(), fallback.Load())
 			}
+			watch, err = db.Watch(ctx, watch.ID)
+			must(err)
 			watch.ServiceID = 34
 			must(db.UpdateWatch(ctx, watch))
 			runner.mu.Lock()
@@ -2434,20 +2449,8 @@ func TestSessionProbeRechecksActiveSearchesBeforeOpeningOrSending(t *testing.T) 
 
 func TestNamesakeBeyondNotificationPreview(t *testing.T) {
 	ctx := t.Context()
-	var svc *ratings.Service
-	calls := 0
-	runner, db, watch := testRunner(t, notifyFunc(func(ctx context.Context, u domain.User, w domain.Watch, items []domain.AppointmentHistory, total int) (int, error) {
-		calls++
-		svc.EnrichPreview(ctx, u, items, 5)
-		if len(items) != 10 || total != 11 {
-			t.Fatalf("preview=%d total=%d", len(items), total)
-		}
-		if items[0].Rating != nil {
-			t.Error("wrong rating on slot #1 despite same-city namesake on slot #11")
-		}
-		return 23, nil
-	}))
-	svc = ratings.New(ctx, db)
+	runner, db, watch := testRunner(t, nil)
+	svc := ratings.New(ctx, db, nil)
 	runner.ObserveDoctors = svc.ObserveAppointments
 	if _, err := db.UpdateRatings(ctx, watch.UserID, domain.RatingChanges{Enabled: new(true)}); err != nil {
 		t.Fatal(err)
@@ -2467,20 +2470,44 @@ func TestNamesakeBeyondNotificationPreview(t *testing.T) {
 	runner.newClient = func(bool) luxmed.Client {
 		return &fakeLuxMed{search: func(context.Context) ([]domain.Appointment, error) { return slots, nil }}
 	}
-	if _, err := runner.ManualCheck(ctx, watch); err != nil || calls != 1 {
-		t.Fatal(err, calls)
+	if _, err := runner.ManualCheck(ctx, watch); err != nil {
+		t.Fatal(err)
+	}
+	_, batch := claimSlots(t, db, time.Now(), delivery.Accepted)
+	if len(batch) != 11 {
+		t.Fatalf("batch=%d", len(batch))
+	}
+	u, err := db.UserByID(ctx, watch.UserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.EnrichPreview(ctx, u, batch[:10], 5)
+	if batch[0].Rating != nil {
+		t.Error("wrong rating on slot #1 despite same-city namesake on slot #11")
 	}
 
 	// A fresh process has the persisted profile but no in-memory ID observations.
 	// An unchanged search must rebuild them even when no notification is due.
-	svc = ratings.New(ctx, db)
+	svc = ratings.New(ctx, db, nil)
 	runner.ObserveDoctors = svc.ObserveAppointments
-	if _, err := runner.ManualCheck(ctx, watch); err != nil || calls != 1 {
-		t.Fatalf("repeat check: notifications=%d err=%v", calls, err)
+	if _, err := runner.ManualCheck(ctx, watch); err != nil {
+		t.Fatal(err)
+	}
+	if _, again := claimSlots(t, db, time.Now(), delivery.Accepted); len(again) > 0 {
+		t.Fatal("duplicate notice")
 	}
 	page := []domain.AppointmentHistory{{Appointment: slots[0]}}
 	svc.Enrich(ctx, domain.User{ID: watch.UserID, Ratings: domain.RatingSettings{Enabled: true, ZnanyLekarz: true}}, page)
 	if page[0].Rating != nil {
 		t.Error("unchanged search missed the namesake after restart")
 	}
+}
+
+func refreshedWatch(t *testing.T, db *storage.DB, id int64) domain.Watch {
+	t.Helper()
+	w, err := db.Watch(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w
 }

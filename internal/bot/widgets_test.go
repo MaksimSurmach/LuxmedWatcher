@@ -16,6 +16,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 )
 
 func TestAppointmentWidgetDelivery(t *testing.T) {
@@ -88,9 +89,9 @@ func TestAppointmentWidgetDelivery(t *testing.T) {
 				}
 			})
 			user := createUser(t, b, 101, domain.UserStatusActive)
-			b.cfg.Browsers = map[int64]*luxmed.Browser{101: {}}
+			b.cfg.Browsers = viewer.Profiles{101: &luxmed.Browser{}}
 			var err error
-			b.cfg.MiniApp, err = luxmed.NewMiniApp("http://localhost", "https://app.example", "")
+			b.cfg.MiniApp, err = viewer.New("http://localhost", "https://app.example", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -238,6 +239,8 @@ func TestAppointmentNotificationLanguages(t *testing.T) {
 					t.Errorf("unexpected Telegram method %s", r.URL.Path)
 				}
 			})
+			// Render the portal-only notification, without in-chat booking.
+			b.SetRunner(nil)
 			user := createUser(t, b, 101, domain.UserStatusActive)
 			user.Locale = tc.locale
 			watch := domain.Watch{ID: 30, UserID: user.ID, ServiceName: "Konsultacja dermatologiczna"}
@@ -320,7 +323,7 @@ func TestAppMenuUsesSavedLanguageForLabelAndLaunchURL(t *testing.T) {
 		fmt.Fprint(w, `{"ok":true,"result":true}`)
 	})
 	var err error
-	b.cfg.MiniApp, err = luxmed.NewMiniApp("http://localhost", "https://app.example", "")
+	b.cfg.MiniApp, err = viewer.New("http://localhost", "https://app.example", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +332,7 @@ func TestAppMenuUsesSavedLanguageForLabelAndLaunchURL(t *testing.T) {
 		{locale: "pl", label: "Otwórz aplikację"},
 		{locale: "uk", label: "Відкрити застосунок"},
 	} {
-		if err := b.db.SetUserPreferences(t.Context(), user.ID, tc.locale, domain.City{}); err != nil {
+		if err := b.testDB().SetUserPreferences(t.Context(), user.ID, tc.locale, domain.City{}); err != nil {
 			t.Fatal(err)
 		}
 		b.SyncAppMenu(t.Context(), user.ID)
@@ -392,12 +395,12 @@ func TestAppMenuRetriesTemporaryTelegramFailures(t *testing.T) {
 				}
 			})
 			var err error
-			b.cfg.MiniApp, err = luxmed.NewMiniApp("http://localhost", "https://app.example", "")
+			b.cfg.MiniApp, err = viewer.New("http://localhost", "https://app.example", "")
 			if err != nil {
 				t.Fatal(err)
 			}
 			user := createUser(t, b, 101, domain.UserStatusActive)
-			if err := b.db.SetUserPreferences(t.Context(), user.ID, "uk", domain.City{}); err != nil {
+			if err := b.testDB().SetUserPreferences(t.Context(), user.ID, "uk", domain.City{}); err != nil {
 				t.Fatal(err)
 			}
 			b.SyncAppMenu(t.Context(), user.ID)
@@ -410,11 +413,12 @@ func TestAppMenuRetriesTemporaryTelegramFailures(t *testing.T) {
 
 func TestCouponOpensSlotInMiniAppAndBooksOnPortal(t *testing.T) {
 	b := testBot(t)
+	b.SetRunner(nil) // Exercise the portal-only coupon.
 	item := domain.AppointmentHistory{ID: 77, Appointment: domain.Appointment{DateTime: time.Unix(0, 0), BookingURL: luxmed.ReservationPageURL}}
 	render := func() string {
 		t.Helper()
 		card := b.newWidgetCard("en", nil)
-		card.Slots = []widgetSlot{b.newWidgetSlot(domain.User{Locale: "en", TelegramUserID: 77}, item)}
+		card.Slots = []widgetSlot{b.newWidgetSlot(domain.User{Locale: "en", TelegramUserID: 11, ProfileKey: 77}, item)}
 		var out strings.Builder
 		if err := chatWidget.Execute(&out, card); err != nil {
 			t.Fatal(err)
@@ -425,14 +429,14 @@ func TestCouponOpensSlotInMiniAppAndBooksOnPortal(t *testing.T) {
 		t.Errorf("without a Mini App link the coupon must book on the portal: %s", markup)
 	}
 	var err error
-	if b.cfg.MiniApp, err = luxmed.NewMiniApp("http://localhost", "https://app.example", ""); err != nil {
+	if b.cfg.MiniApp, err = viewer.New("http://localhost", "https://app.example", ""); err != nil {
 		t.Fatal(err)
 	}
 	b.cfg.MiniAppLink = "https://t.me/watcher_bot/app"
 	if strings.Contains(render(), "?startapp=") {
 		t.Fatal("unassigned user got a Mini App link")
 	}
-	b.cfg.Browsers = map[int64]*luxmed.Browser{77: {}}
+	b.cfg.Browsers = viewer.Profiles{77: &luxmed.Browser{}}
 	markup := render()
 	for _, want := range []string{`href="https://t.me/watcher_bot/app?startapp=slot-77-1970-01-01" data-app`, `<a class="book" href="` + luxmed.ReservationPageURL + `"`, ">Book</a>"} {
 		if !strings.Contains(markup, want) {

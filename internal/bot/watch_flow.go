@@ -10,7 +10,8 @@ import (
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
 )
 
 func allowsFlowCallback(state *flow, data string) bool {
@@ -40,7 +41,7 @@ func allowsFlowCallback(state *flow, data string) bool {
 		return kind == flowWatchDays
 	case strings.HasPrefix(data, "interval:"):
 		return kind == flowWatchInterval
-	case data == "autobook:toggle" || strings.HasPrefix(data, "confirm:"):
+	case strings.HasPrefix(data, "autobook:toggle:") || strings.HasPrefix(data, "confirm:"):
 		return kind == flowWatchConfirm
 	default:
 		return true
@@ -55,9 +56,7 @@ func (b *Bot) handleDoctorChoice(ctx context.Context, user domain.User, state *f
 	}
 	if choice == "exact" {
 		if state.Doctors == nil {
-			directory, err := withLuxMedCatalog(ctx, b, user, func(client luxmed.Client) (domain.DoctorsAndFacilities, error) {
-				return client.GetDoctorsAndFacilities(ctx, state.Watch.CityID, state.Watch.ServiceID)
-			})
+			directory, err := b.directory(user).Providers(ctx, state.Watch.CityID, state.Watch.ServiceID)
 			state.Doctors = directory.Doctors
 			if err != nil {
 				b.sendWatchStep(user, b.catalog.T(user.Locale, "errors.generic"), doctorModeKeyboard(b.catalog, user.Locale))
@@ -140,7 +139,7 @@ func parseWatchDates(input string, now time.Time) (time.Time, time.Time, bool) {
 	if len(fields) != 2 {
 		return time.Time{}, time.Time{}, false
 	}
-	location := luxmed.Location()
+	location := model.Location()
 	start, startErr := time.ParseInLocation(time.DateOnly, fields[0], location)
 	end, endErr := time.ParseInLocation(time.DateOnly, fields[1], location)
 	now = now.In(location)
@@ -234,7 +233,7 @@ func (b *Bot) previewWatch(ctx context.Context, user domain.User, state *flow, i
 		}
 		summary += "\n\n" + b.catalog.T(user.Locale, "booking.auto_note")
 		rows = append([][]tgbotapi.InlineKeyboardButton{{tgbotapi.NewInlineKeyboardButtonData(
-			b.catalog.T(user.Locale, key), "autobook:toggle",
+			b.catalog.T(user.Locale, key), "autobook:toggle:"+state.Confirmation,
 		)}}, rows...)
 	}
 	if rating := b.cfg.Ratings.ForWatch(ctx, user, state.Watch); rating != nil {
@@ -277,6 +276,10 @@ func (b *Bot) watchSummary(user domain.User, watch domain.Watch) string {
 	return tr("flow.watch.preview", watch.ServiceName, watch.CityName, doctor, truncateMessage(facilities, 400), dates, days, hours, b.intervalText(user.Locale, watch.CheckIntervalSeconds))
 }
 
+func (b *Bot) watchService() watches.Service {
+	return watches.Service{Store: b.db, CheckAccount: b.checkWatchAccount, MinimumInterval: b.cfg.MinimumInterval}
+}
+
 func (b *Bot) finishWatch(ctx context.Context, user domain.User, token string) {
 	state := b.getFlow(user.TelegramUserID)
 	if state == nil || state.Kind != flowWatchConfirm || token == "" || token != state.Confirmation {
@@ -293,23 +296,35 @@ func (b *Bot) finishWatch(ctx context.Context, user domain.User, token string) {
 		b.sendWatchStep(user, b.catalog.T(user.Locale, key), markup)
 		return
 	}
+	service := b.watchService()
+	// The draft toggle authorizes this exact version only. A successful
+	// filter write starts disarmed, including edits to an armed search.
+	consent := watch.AutoBook && b.runner != nil
+	watch.AutoBook = false
 	key := "flow.watch.created"
 	var err error
 	if watch.ID == 0 {
-		_, err = b.db.CreateWatch(ctx, watch)
+		watch.ID, err = service.Create(ctx, user, watch)
 	} else {
 		key = "flow.watch.updated"
-		err = b.db.UpdateWatch(ctx, watch)
+		err = service.UpdateFilters(ctx, user, watch)
 	}
 	if err != nil {
 		b.send(user, b.catalog.T(user.Locale, "errors.generic"), nil)
 		return
 	}
 	b.clearFlow(user.TelegramUserID)
+	if consent {
+		if err := service.SetAutoBook(ctx, user, watch.ID, watch.ConfigVersion+1, true); err != nil {
+			b.send(user, b.catalog.T(user.Locale, "watch.step_expired"), mainKeyboard(b.catalog, user.Locale))
+			return
+		}
+	}
 	b.sendWatchStep(user, b.catalog.T(user.Locale, key), mainKeyboard(b.catalog, user.Locale))
 }
 
 func (b *Bot) editWatch(ctx context.Context, user domain.User, watch domain.Watch) {
+	watch.AutoBook = false
 	state := &flow{Kind: flowWatchCity, Watch: watch}
 	b.setFlow(user.TelegramUserID, state)
 	b.showCityPicker(ctx, user, false, 0)

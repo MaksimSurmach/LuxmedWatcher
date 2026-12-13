@@ -12,21 +12,48 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	provider "github.com/maksimsurmach/luxmed-watcher/adapters/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/adapters/postgres"
+	"github.com/maksimsurmach/luxmed-watcher/adapters/sqlite"
+	"github.com/maksimsurmach/luxmed-watcher/adapters/webhook"
+	"github.com/maksimsurmach/luxmed-watcher/adapters/znanylekarz"
 	"github.com/maksimsurmach/luxmed-watcher/internal/bot"
+	"github.com/maksimsurmach/luxmed-watcher/internal/core"
+	"github.com/maksimsurmach/luxmed-watcher/internal/engine"
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/miniapp"
 	"github.com/maksimsurmach/luxmed-watcher/internal/observability"
 	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
-	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
-	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
+	"github.com/maksimsurmach/luxmed-watcher/internal/webauth"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 )
+
+// applicationStore collects the capabilities used by the bundled executable.
+// An embedded engine only needs store.EngineBackend.
+type applicationStore interface {
+	store.EngineBackend
+	bindingStore
+	bot.Store
+	miniapp.DashboardStore
+	miniapp.ControlStore
+	ratings.Store
+	Ping(context.Context) error
+	SetReconnectJournalDirectory(string) error
+	Close() error
+}
 
 type App struct {
 	cfg    Config
@@ -41,14 +68,14 @@ func (a *App) Run(ctx context.Context) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	var db *storage.DB
+	var db applicationStore
 	var err error
 	backend := "sqlite"
 	if a.cfg.DatabaseURL != "" {
 		backend = "postgres"
-		db, err = storage.OpenPostgres(ctx, a.cfg.DatabaseURL)
+		db, err = postgres.Open(ctx, a.cfg.DatabaseURL)
 	} else {
-		db, err = storage.Open(ctx, a.cfg.DatabasePath)
+		db, err = sqlite.Open(ctx, a.cfg.DatabasePath)
 	}
 	if err != nil {
 		return err
@@ -66,19 +93,23 @@ func (a *App) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := db.EncryptLegacyLogins(ctx, cryptor); err != nil {
-		return fmt.Errorf("encrypt legacy LuxMed credentials: %w", err)
-	}
-	httpClient := &http.Client{
-		Timeout: time.Duration(a.cfg.PollTimeout+10) * time.Second,
-		// Keep delivery tracing scoped to a single Telegram request.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	api, err := tgbotapi.NewBotAPIWithClient(a.cfg.TelegramToken, tgbotapi.APIEndpoint, telegramHTTP{
-		ctx: ctx, client: httpClient,
-	})
-	if err != nil {
-		return errors.New("connect to Telegram Bot API: check the token and network")
+	var api *tgbotapi.BotAPI
+	if a.cfg.TelegramToken != "" {
+		httpClient := &http.Client{
+			Timeout: time.Duration(a.cfg.PollTimeout+10) * time.Second,
+			// Keep delivery tracing scoped to a single Telegram request.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
+		// Connecting to Telegram must not block opening the engine. Bot.Run
+		// verifies the bot identity and retries getMe before it polls.
+		prefix, secret, ok := strings.Cut(a.cfg.TelegramToken, ":")
+		id, parseErr := strconv.ParseInt(prefix, 10, 64)
+		if !ok || secret == "" || parseErr != nil || id <= 0 {
+			return errors.New("invalid TELEGRAM_BOT_TOKEN")
+		}
+		api = &tgbotapi.BotAPI{Token: a.cfg.TelegramToken, Self: tgbotapi.User{ID: id},
+			Client: telegramHTTP{ctx: ctx, client: httpClient}}
+		api.SetAPIEndpoint(tgbotapi.APIEndpoint)
 	}
 
 	var browsers map[int64]*luxmed.Browser
@@ -99,46 +130,121 @@ func (a *App) Run(ctx context.Context) error {
 			browsers[id] = browser
 		}
 	}
-	var miniApp *luxmed.MiniApp
+	launches := viewer.Launchers(browsers)
+	var miniApp *viewer.Client
 	if a.cfg.MiniAppURL != "" {
-		miniApp, err = luxmed.NewMiniApp(a.cfg.MiniAppAgentURL, a.cfg.MiniAppURL, a.cfg.MiniAppTicketKey)
+		miniApp, err = viewer.New(a.cfg.MiniAppAgentURL, a.cfg.MiniAppURL, a.cfg.MiniAppTicketKey)
 		if err != nil {
 			return err
 		}
 	}
-	profiles := ratings.New(ctx, db)
-	tgBot := bot.New(api, db, catalog, cryptor, bot.Config{
-		Ratings:          profiles,
-		DefaultLocale:    a.cfg.DefaultLocale,
-		AdminTelegramIDs: a.cfg.AdminTelegramIDs,
-		MinimumInterval:  a.cfg.MinimumInterval,
-		DefaultInterval:  a.cfg.DefaultInterval,
-		PollTimeout:      a.cfg.PollTimeout,
-		Browsers:         browsers,
-		MiniApp:          miniApp,
-		MiniAppLink:      a.cfg.MiniAppLink,
-		MenuClient:       telegramHTTP{ctx: ctx, client: &http.Client{Timeout: 3 * time.Second}},
-	}, a.logger)
-	runner := scheduler.NewRunner(db, cryptor, tgBot, a.cfg.MinimumInterval, a.cfg.NotificationCooldown, a.cfg.EnableRawLuxMedPayload)
-	runner.UseBrowsers(browsers)
-	runner.ObserveDoctors = profiles.ObserveAppointments
-	tgBot.SetRunner(runner)
-	watcher := scheduler.New(db, runner, 15*time.Second, a.cfg.HistoryRetention, a.logger)
+	var status observability.Adapters
+	for _, name := range []string{"telegram", "dashboard", "oidc", "control", "webhook"} {
+		status.Set(name, "disabled")
+	}
+	profiles := ratings.New(ctx, db, &znanylekarz.Client{})
+	opts := engine.Options{
+		Config: engine.Config{Factory: provider.New,
+			MinimumInterval: a.cfg.MinimumInterval, NotificationCooldown: a.cfg.NotificationCooldown,
+			HistoryRetention: a.cfg.HistoryRetention, Logger: a.logger, RecoverEpoch: a.cfg.RecoverEpoch,
+			Senders: map[delivery.Route]delivery.Sender{},
+		},
+		Browsers: portal.Profiles(browsers), RawPayloads: a.cfg.EnableRawLuxMedPayload,
+		Ratings: profiles,
+	}
+	if err = webhook.RegisterFromEnv(opts.Senders); err != nil {
+		profiles.Close()
+		return err
+	}
+	if len(opts.Senders) > 0 {
+		status.Set("webhook", "ready")
+	}
+	var tgConfig bot.Config
+	if api != nil {
+		status.Set("telegram", "starting")
+		tgConfig = bot.Config{
+			ReportState:      func(state string) { status.Set("telegram", state) },
+			Ratings:          profiles,
+			DefaultLocale:    a.cfg.DefaultLocale,
+			AdminTelegramIDs: a.cfg.AdminTelegramIDs,
+			MinimumInterval:  a.cfg.MinimumInterval,
+			DefaultInterval:  a.cfg.DefaultInterval,
+			PollTimeout:      a.cfg.PollTimeout,
+			Browsers:         launches,
+			MiniApp:          miniApp,
+			MiniAppLink:      a.cfg.MiniAppLink,
+			MenuClient:       telegramHTTP{ctx: ctx, client: &http.Client{Timeout: 3 * time.Second}},
+		}
+		sender := bot.NewSender(api, db, catalog, tgConfig, a.logger)
+		opts.Notifier = sender
+		opts.Senders[delivery.Route{Channel: "telegram", Instance: "default"}] = sender
+	}
+	host, err := engine.Open(ctx, db, cryptor, opts)
+	if err != nil {
+		profiles.Close()
+		return err
+	}
+	defer func() {
+		if err := host.Close(); err != nil {
+			a.logger.Error("release engine ownership", "err", err)
+		}
+	}()
+	ctx = host.Context()
+	var viewerIssuer core.ViewerIssuer
+	if miniApp != nil {
+		viewerIssuer = miniApp.Link
+	}
+	facade := core.Attach(host, opts.Browsers, viewerIssuer)
+	if err = a.provision(ctx, db); err != nil {
+		return err
+	}
+	runner := host.Runner
+	var tgBot *bot.Bot
+	if api != nil {
+		tgConfig.IsPrimary = db.IsPrimaryIdentity
 
+		tgConfig.Engine = facade
+		tgConfig.Commands = runner
+		tgBot = bot.New(api, db, catalog, tgConfig, a.logger)
+	}
 	dashboardCfg := miniapp.DashboardConfig{
+		Engine: facade, IsPrimary: db.IsPrimaryIdentity, AdminTelegramIDs: a.cfg.AdminTelegramIDs,
 		Ratings:         profiles,
 		MinimumInterval: a.cfg.MinimumInterval,
 		DefaultInterval: a.cfg.DefaultInterval,
-		SyncAppMenu:     tgBot.SyncAppMenu,
+	}
+	if tgBot != nil {
+		dashboardCfg.SyncAppMenu = tgBot.SyncAppMenu
+		dashboardCfg.BotID = api.Self.ID
 	}
 	var dashboard http.Handler
 	if miniApp != nil {
-		dashboardCfg.Origin, dashboardCfg.BotID = miniApp.Origin(), api.Self.ID
-		dashboard = miniapp.Dashboard(dashboardCfg, db, browsers, miniApp, runner)
+		dashboardCfg.Origin = miniApp.Origin()
+		dashboardCfg.ProfileKey = func(u model.User) int64 { return u.ProfileKey }
+		web, err := webauth.FromEnv(dashboardCfg.Origin)
+		if err != nil {
+			return err
+		}
+		if web != nil {
+			status.Set("oidc", "ready")
+			dashboardCfg.WebAuth = web
+			dashboardCfg.ResolveIdentity = a.resolveWeb(db)
+		}
+		status.Set("dashboard", "ready")
+		dashboard = duringOwnership(host, miniapp.Dashboard(dashboardCfg, db, launches, miniApp, runner))
 	}
 	var workers sync.WaitGroup
 	if a.cfg.ControlKey != "" {
-		if browsers[a.cfg.ControlTelegramID] == nil {
+		if a.cfg.ControlIssuer != "" {
+			resolve := a.resolveWeb(db)
+			dashboardCfg.ControlUser = func(ctx context.Context) (model.User, error) {
+				return resolve(ctx, a.cfg.ControlIssuer, a.cfg.ControlSubject)
+			}
+			owner, err := dashboardCfg.ControlUser(ctx)
+			if err != nil || browsers[owner.ProfileKey] == nil {
+				return errors.New("control API identity requires an active assigned profile")
+			}
+		} else if browsers[a.cfg.ControlTelegramID] == nil {
 			return errors.New("control API user needs an assigned browser")
 		}
 		listener, err := net.Listen("tcp", "127.0.0.1:8094")
@@ -146,7 +252,7 @@ func (a *App) Run(ctx context.Context) error {
 			return fmt.Errorf("listen for private control API: %w", err)
 		}
 		server := &http.Server{
-			Handler:           miniapp.Control(dashboardCfg, db, browsers, a.cfg.ControlTelegramID, a.cfg.ControlKey, runner),
+			Handler:           duringOwnership(host, miniapp.Control(dashboardCfg, db, launches, a.cfg.ControlTelegramID, a.cfg.ControlKey, runner)),
 			ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout:       10 * time.Second,
 			WriteTimeout:      30 * time.Second,
@@ -155,31 +261,32 @@ func (a *App) Run(ctx context.Context) error {
 		}
 		context.AfterFunc(ctx, func() { _ = server.Close() })
 		workers.Go(func() {
+			status.Set("control", "running")
 			a.logger.Info("private control API listening", "addr", listener.Addr())
 			if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				status.Set("control", "failed")
 				a.logger.Error("private control API stopped", "error", err)
 				stop()
 			}
 		})
 	}
-	workers.Add(2)
-	go func() {
-		defer workers.Done()
-		observability.RunHealth(ctx, a.cfg.HealthAddr, db.Ping, dashboard, a.logger)
-	}()
-	go func() {
-		defer workers.Done()
-		watcher.Run(ctx)
-	}()
-
-	a.logger.Info("luxmed watcher started", "bot", api.Self.UserName, "db", backend)
-	err = tgBot.Run(ctx)
+	workers.Go(func() { observability.RunHealth(ctx, a.cfg.HealthAddr, db.Ping, dashboard, a.logger, &status) })
+	if tgBot != nil {
+		workers.Go(func() {
+			if err := tgBot.Run(ctx); err != nil {
+				status.Set("telegram", "failed")
+				a.logger.Warn("Telegram polling stopped", "err", err)
+			}
+		})
+	}
+	a.logger.Info("watcher started", "telegram", tgBot != nil, "db", backend)
+	err = host.Run()
 	stop()
 	workers.Wait()
 	return err
 }
 
-func (a *App) configureReconnectJournal(db *storage.DB) error {
+func (a *App) configureReconnectJournal(db interface{ SetReconnectJournalDirectory(string) error }) error {
 	if a.cfg.ReconnectJournalDir == "-" && a.cfg.DatabaseURL != "" {
 		return nil
 	}
@@ -234,4 +341,18 @@ func (c telegramHTTP) Do(req *http.Request) (*http.Response, error) {
 		req = req.WithContext(c.ctx)
 	}
 	return c.client.Do(req)
+}
+
+// Shutdown stops accepting requests before releasing the database epoch.
+// Keep admitted requests counted until the handler has actually returned.
+func duringOwnership(h *engine.Host, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, done, err := h.Begin(r.Context())
+		if err != nil {
+			http.Error(w, "watcher stopping", http.StatusServiceUnavailable)
+			return
+		}
+		defer done()
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }

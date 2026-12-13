@@ -5,10 +5,12 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 )
 
 const reconnectRequiredQuery = `SELECT EXISTS (SELECT 1 FROM luxmed_reconnect WHERE user_id=$1)`
@@ -28,27 +30,15 @@ func (db *DB) LuxMedReconnectEpisode(ctx context.Context, userID int64) (string,
 	return episodeID, err
 }
 
-type LuxMedAccessStatus string
+type LuxMedAccessStatus = store.LuxMedAccessStatus
+type LuxMedAccessSnapshot = store.LuxMedAccessSnapshot
 
-const (
-	LuxMedAccessUnchecked  LuxMedAccessStatus = "unchecked"
-	LuxMedAccessConnected  LuxMedAccessStatus = "connected"
-	LuxMedAccessPending    LuxMedAccessStatus = "verification_pending"
-	LuxMedAccessRejected   LuxMedAccessStatus = "needs_login"
-	LuxMedAccessPaused     LuxMedAccessStatus = "search_paused"
-	LuxMedAccessNoSearches LuxMedAccessStatus = "no_saved_searches"
-)
-
-type LuxMedAccessSnapshot struct {
-	ConfirmedUnix          *int64
-	Status                 LuxMedAccessStatus
-	EpisodeID              string
-	SavedLogin             bool
-	HasCredentials         bool
-	CredentialRevision     int64
-	CredentialSaveRevision int64
-}
-
+const LuxMedAccessUnchecked = store.LuxMedAccessUnchecked
+const LuxMedAccessConnected = store.LuxMedAccessConnected
+const LuxMedAccessPending = store.LuxMedAccessPending
+const LuxMedAccessRejected = store.LuxMedAccessRejected
+const LuxMedAccessPaused = store.LuxMedAccessPaused
+const LuxMedAccessNoSearches = store.LuxMedAccessNoSearches
 const accessStatusSQL = `COALESCE((SELECT status FROM luxmed_access WHERE user_id=$1), '')`
 
 func (db *DB) SetLuxMedAccessStatus(ctx context.Context, userID int64, status LuxMedAccessStatus, requiresTerms bool) error {
@@ -146,7 +136,7 @@ func (db *DB) SetLuxMedAccessForMode(ctx context.Context, owner domain.User, sta
 }
 
 func (db *DB) beginLuxMedReconnect(ctx context.Context, tx *sql.Tx, userID int64) error {
-	first, end := luxmed.SearchDateBounds(time.Now())
+	first, end := model.SearchDateBounds(time.Now())
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO luxmed_reconnect (user_id, episode_id)
 		SELECT $1, $3
@@ -154,6 +144,9 @@ func (db *DB) beginLuxMedReconnect(ctx context.Context, tx *sql.Tx, userID int64
 		ON CONFLICT (user_id) DO NOTHING
 	`, userID, domain.WatchStatusActive, rand.Text(), first.UTC(), end.UTC())
 	if err != nil {
+		return err
+	}
+	if err = queueReconnectEvent(ctx, tx, userID); err != nil {
 		return err
 	}
 	return setLuxMedAccessStatus(ctx, tx, userID, LuxMedAccessRejected, true)
@@ -176,14 +169,10 @@ func hasWatchSignInError(active, paused string) string {
 		AND ` + watchSignInError + `)`
 }
 
-type LuxMedVerification struct {
-	EpisodeID       string
-	RequiresTerms   bool
-	HasSavedWatches bool
-}
+type LuxMedVerification = store.LuxMedVerification
 
 func (db *DB) LuxMedReconnectVerification(ctx context.Context, userID int64) (LuxMedVerification, error) {
-	return luxMedReconnectVerification(ctx, db.sql, userID)
+	return luxMedReconnectVerification(ctx, db.sql.DB, userID)
 }
 
 func luxMedReconnectVerification(ctx context.Context, reader interface {
@@ -201,38 +190,66 @@ func luxMedReconnectVerification(ctx context.Context, reader interface {
 	return verification, err
 }
 
-type ReconnectDeliveryClaim struct {
-	ID      string
-	Attempt int
-}
+type ReconnectDeliveryClaim = store.ReconnectDeliveryClaim
 
 const blockedReconnectRetry = 7 * 24 * time.Hour
 
-// On a database error the returned ID identifies the attempted reservation, even if it committed.
+// A retained Telegram episode can outlive the ordinary event TTL because
+// a verified 403 may stay blocked for a week. It still belongs exclusively
+// to the original destination and subscription revision.
+const telegramReconnectRecipient = `SELECT 1 FROM destinations d
+ JOIN user_identities i ON i.user_id=d.user_id AND i.issuer=d.channel AND i.subject=d.address
+ JOIN users u ON u.id=d.user_id
+ JOIN deliveries l ON l.destination_id=d.id AND l.destination_revision=d.revision AND l.status='journal'
+ JOIN events e ON e.id=l.event_id AND e.episode_id=luxmed_reconnect.episode_id
+ LEFT JOIN subscriptions s ON s.destination_id=d.id AND s.event_kind='reconnect_required'
+ WHERE d.user_id=$1 AND d.channel='telegram' AND d.instance='default'
+ AND l.subscription_revision=COALESCE(s.revision,0)
+ AND u.status='active' AND u.role<>'' AND e.credential_revision=u.credential_revision
+ AND d.verified_at IS NOT NULL AND d.enabled AND i.revoked_at IS NULL AND COALESCE(s.enabled,TRUE)`
+
 func (db *DB) ClaimLuxMedReconnectDelivery(ctx context.Context, userID int64, now time.Time) (ReconnectDeliveryClaim, error) {
-	return db.claimLuxMedReconnectDelivery(ctx, userID, now, nil)
-}
-
-func (db *DB) ClaimLuxMedReconnectDeliveryForMode(ctx context.Context, owner domain.User, now time.Time) (ReconnectDeliveryClaim, error) {
-	return db.claimLuxMedReconnectDelivery(ctx, owner.ID, now, &owner)
-}
-
-func (db *DB) claimLuxMedReconnectDelivery(ctx context.Context, userID int64, now time.Time, owner *domain.User) (ReconnectDeliveryClaim, error) {
-	claim := ReconnectDeliveryClaim{ID: rand.Text()}
-	first, end := luxmed.SearchDateBounds(now)
-	args := []any{userID, now.UTC(), claim.ID, domain.WatchStatusActive, first.UTC(), end.UTC()}
-	guard := ""
-	if owner != nil {
-		// Keep the revision check inside the reservation statement. Its claim ID
-		// remains journalable if the database applies the write but reports an error.
-		guard = ` AND EXISTS (SELECT 1 FROM users WHERE id=$1 AND credential_revision=$7 AND status=$8 AND role <> ''`
-		if db.postgres {
-			guard += ` FOR SHARE`
-		}
-		guard += `)`
-		args = append(args, owner.CredentialRevision, domain.UserStatusActive)
+	owner, err := db.UserByID(ctx, userID)
+	if err != nil {
+		return ReconnectDeliveryClaim{}, err
 	}
-	err := db.sql.QueryRowContext(ctx, `
+	return db.ClaimLuxMedReconnectDeliveryForMode(ctx, owner, now)
+}
+
+// On a database error the returned ID identifies the attempted reservation, even if it committed.
+func (db *DB) ClaimLuxMedReconnectDeliveryForMode(ctx context.Context, owner domain.User, now time.Time) (ReconnectDeliveryClaim, error) {
+	userID := owner.ID
+	claim := ReconnectDeliveryClaim{ID: rand.Text()}
+	first, end := model.SearchDateBounds(now)
+	address := strconv.FormatInt(owner.TelegramChatID, 10)
+	args := []any{userID, now.UTC(), claim.ID, domain.WatchStatusActive, first.UTC(), end.UTC(), owner.CredentialRevision, address}
+	guard := " AND EXISTS (" + telegramReconnectRecipient + " AND u.credential_revision=$7 AND d.address=$8)"
+	// SQLite serializes the single write statement. PostgreSQL needs the
+	// same destination lock as BeginDelivery, followed by a fresh snapshot.
+	queryRow := db.sql.DB.QueryRowContext
+	var tx *sql.Tx
+	if db.postgres {
+		var err error
+		tx, err = db.sql.BeginTx(ctx, nil)
+		if err != nil {
+			return claim, err
+		}
+		defer tx.Rollback()
+		var id int64
+		err = tx.QueryRowContext(ctx, `SELECT d.id FROM users u JOIN destinations d ON d.user_id=u.id
+  WHERE u.id=$1 AND d.channel='telegram' AND d.instance='default' AND d.address=$2
+  FOR SHARE OF u,d`, userID, address).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ReconnectDeliveryClaim{}, nil
+		}
+		if err != nil {
+			return claim, err
+		}
+		queryRow = tx.QueryRowContext
+	} else {
+		guard += db.sql.claimFence(&args)
+	}
+	err := queryRow(ctx, `
 		INSERT INTO luxmed_reconnect_delivery (user_id, attempts, claim_id)
 		SELECT user_id, 1, $3 FROM luxmed_reconnect WHERE user_id=$1 AND NOT notified
 		    AND `+db.hasCurrentReconnectSearch("$4", "$5", "$6")+guard+`
@@ -244,17 +261,21 @@ func (db *DB) claimLuxMedReconnectDelivery(ctx context.Context, userID int64, no
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReconnectDeliveryClaim{}, nil
 	}
+	if err == nil && tx != nil {
+		err = tx.Commit()
+	}
 	return claim, err
 }
 
 func (db *DB) LuxMedReconnectDeliveryDue(ctx context.Context, userID int64, now time.Time) (bool, error) {
 	var due bool
-	first, end := luxmed.SearchDateBounds(now)
+	first, end := model.SearchDateBounds(now)
 	err := db.sql.QueryRowContext(ctx, `
 		SELECT EXISTS (
-			SELECT 1 FROM luxmed_reconnect r
-			LEFT JOIN luxmed_reconnect_delivery d ON d.user_id=r.user_id
-			WHERE r.user_id=$1 AND NOT r.notified
+			SELECT 1 FROM luxmed_reconnect
+			LEFT JOIN luxmed_reconnect_delivery d ON d.user_id=luxmed_reconnect.user_id
+			WHERE luxmed_reconnect.user_id=$1 AND NOT luxmed_reconnect.notified
+                AND EXISTS (`+telegramReconnectRecipient+`)
 			    AND (d.user_id IS NULL OR `+db.dateTimeSQL("d.retry_at")+` <= `+db.dateTimeSQL("$2")+`)
 			    AND `+db.hasCurrentReconnectSearch("$3", "$4", "$5")+`
 		)
@@ -391,7 +412,7 @@ func (db *DB) resolveLuxMedReconnectTx(ctx context.Context, tx *sql.Tx, userID i
 		}
 	}
 	// Sign-in errors can outlive a search that was paused before an episode opened.
-	first, end := luxmed.SearchDateBounds(time.Now())
+	first, end := model.SearchDateBounds(time.Now())
 	current := `status=$2 AND ` + db.currentSearchWindow("$6", "$7")
 	_, err = tx.ExecContext(ctx, `
 		UPDATE watches

@@ -4,9 +4,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/maksimsurmach/luxmed-watcher/adapters/sqlite"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
-	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
 )
 
 func TestProcedureNameUsesSelectedLocaleOrExactPolishSource(t *testing.T) {
@@ -38,7 +38,7 @@ func TestProcedureNameUsesSelectedLocaleOrExactPolishSource(t *testing.T) {
 
 func TestSearchMatchesTranslationAndOriginalBeforePaging(t *testing.T) {
 	ctx := t.Context()
-	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "test.sqlite"))
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "test.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

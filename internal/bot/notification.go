@@ -10,8 +10,8 @@ import (
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/procedures"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 )
 
 const (
@@ -72,7 +72,7 @@ func (b *Bot) appointmentNotification(locale string, watch domain.Watch, histori
 		if newDate {
 			fmt.Fprintf(&piece, "\n<b>%s</b>", b.slotDate(locale, item.DateTime))
 		}
-		fmt.Fprintf(&piece, "\n%s", item.DateTime.In(luxmed.Location()).Format("15:04"))
+		fmt.Fprintf(&piece, "\n%s", item.DateTime.In(model.Location()).Format("15:04"))
 		if item.DoctorName != "" {
 			fmt.Fprintf(&piece, " · %s", html.EscapeString(truncateMessage(item.DoctorName, 80)))
 		}
@@ -124,7 +124,7 @@ func slotPlace(item domain.AppointmentHistory) notificationPlace {
 }
 
 func dayOf(item domain.AppointmentHistory) string {
-	return item.DateTime.In(luxmed.Location()).Format("02.01.2006")
+	return item.DateTime.In(model.Location()).Format("02.01.2006")
 }
 
 func compareSlotGroups(a, b domain.AppointmentHistory) int {
@@ -133,7 +133,7 @@ func compareSlotGroups(a, b domain.AppointmentHistory) int {
 		cmp.Compare(pa.city, pb.city),
 		cmp.Compare(pa.facility, pb.facility),
 		cmp.Compare(pa.address, pb.address),
-		cmp.Compare(a.DateTime.In(luxmed.Location()).Format("20060102"), b.DateTime.In(luxmed.Location()).Format("20060102")),
+		cmp.Compare(a.DateTime.In(model.Location()).Format("20060102"), b.DateTime.In(model.Location()).Format("20060102")),
 		a.DateTime.Compare(b.DateTime),
 		cmp.Compare(a.DoctorName, b.DoctorName),
 		cmp.Compare(a.ID, b.ID),

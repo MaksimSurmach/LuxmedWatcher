@@ -8,19 +8,20 @@ import (
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
 )
 
-var ErrCredentialsChanged = errors.New("account changed during sign-in")
+var ErrCredentialsChanged = access.ErrCredentialsChanged
 
 func (db *DB) SaveCredentials(ctx context.Context, key *security.Cryptor, owner domain.User, creds security.Credentials) (string, error) {
 	sealed, err := key.SealCredentials(owner.ID, creds)
 	if err != nil {
 		return "", err
 	}
-	return db.saveSealedCredentials(ctx, owner, sealed, nil)
+	return db.SaveSealedCredentials(ctx, owner, sealed, nil)
 }
 
-func (db *DB) saveSealedCredentials(ctx context.Context, owner domain.User, sealed string, beforeCommit func()) (string, error) {
+func (db *DB) SaveSealedCredentials(ctx context.Context, owner domain.User, sealed string, beforeCommit func()) (string, error) {
 	// Verification calls LUX MED outside the transaction. A later opt-out or
 	// logout takes precedence even when no credentials existed before that call.
 	tx, err := db.sql.BeginTx(ctx, nil)
@@ -113,37 +114,6 @@ func (db *DB) ConfirmBrowserLogin(ctx context.Context, owner domain.User) error 
 	return err
 }
 
-// ChooseBrowserLogin opens Chrome or cancels a specified, overlapping save.
-// An already committed save may be undone only if its exact ciphertext matches.
-func (db *DB) ChooseBrowserLogin(ctx context.Context, user domain.User, choice *ChromeChoice) error {
-	if choice == nil || choice.telegramID != user.TelegramUserID || choice.stale {
-		return ErrCredentialsChanged
-	}
-	// Order the transaction against newer local password submissions. The
-	// database still guards the saved row by revision and exact ciphertext.
-	choice.state.mu.Lock()
-	defer choice.state.mu.Unlock()
-	if choice.generation != choice.state.generation {
-		return ErrCredentialsChanged
-	}
-	if choice.attempt != nil && choice.attempt.candidate != nil {
-		candidate := choice.attempt.candidate
-		if candidate.owner.ID == user.ID && candidate.previous.UseSavedLogin == choice.switchMode {
-			err := db.chooseChromeDuringSave(ctx, candidate, choice.switchMode)
-			if !errors.Is(err, ErrCredentialsChanged) {
-				return err
-			}
-		}
-	}
-	if user.CredentialRevisions() != choice.revisions {
-		return ErrCredentialsChanged
-	}
-	if choice.switchMode {
-		return db.switchToBrowserLogin(ctx, user)
-	}
-	return db.ConfirmBrowserLogin(ctx, user)
-}
-
 // BrowserLoginMode reads the mode and revisions together for a sign-in menu.
 func (db *DB) BrowserLoginMode(ctx context.Context, userID int64) (revisions domain.CredentialRevisions, saved, stored bool, err error) {
 	err = db.sql.QueryRowContext(ctx, `
@@ -155,7 +125,7 @@ func (db *DB) BrowserLoginMode(ctx context.Context, userID int64) (revisions dom
 	return
 }
 
-func (db *DB) switchToBrowserLogin(ctx context.Context, owner domain.User) error {
+func (db *DB) SwitchToBrowserLogin(ctx context.Context, owner domain.User) error {
 	return db.withCredentialRevision(ctx, owner, func(tx *sql.Tx) error {
 		err := requireOneRow(tx.ExecContext(ctx, `
 			UPDATE users SET credential_revision=credential_revision+1,
@@ -184,8 +154,8 @@ func (db *DB) switchToBrowserLogin(ctx context.Context, owner domain.User) error
 	})
 }
 
-func (db *DB) chooseChromeDuringSave(ctx context.Context, candidate *credentialCandidate, switchMode bool) error {
-	owner, previous := candidate.owner, candidate.previous
+func (db *DB) ChooseChromeDuringSave(ctx context.Context, owner domain.User, previous domain.LuxMedAccount, attemptSeal string, switchMode bool) error {
+
 	tx, err := db.sql.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -222,7 +192,7 @@ func (db *DB) chooseChromeDuringSave(ctx context.Context, candidate *credentialC
 	if !committed && !switchMode {
 		return tx.Commit()
 	}
-	if committed && sealed != candidate.sealed || !committed && sealed != previous.EncryptedPassword {
+	if committed && sealed != attemptSeal || !committed && sealed != previous.EncryptedPassword {
 		return ErrCredentialsChanged
 	}
 	if !switchMode && previous.UserID == owner.ID {

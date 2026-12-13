@@ -17,9 +17,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	_ "time/tzdata"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 )
 
 const (
@@ -31,18 +31,7 @@ const (
 	wallTime             = "2006-01-02T15:04:05"
 )
 
-// ErrPartialResults means that any returned slots were verified but some requested days were not.
-var ErrPartialResults = errors.New("luxmed search has incomplete coverage")
-
-var warsaw = loadLocation()
-
-func loadLocation() *time.Location {
-	location, err := time.LoadLocation("Europe/Warsaw")
-	if err != nil {
-		panic(err)
-	}
-	return location
-}
+var warsaw = model.Location()
 
 // Location is the time zone used by the LuxMed Polish patient portal.
 func Location() *time.Location { return warsaw }
@@ -54,8 +43,7 @@ func SearchWindowOpen(watch domain.Watch, now time.Time) bool {
 
 // SearchDateBounds returns the first searchable day and the exclusive upper bound.
 func SearchDateBounds(now time.Time) (time.Time, time.Time) {
-	today := startOfDay(now)
-	return today, today.AddDate(0, 0, 91)
+	return model.SearchDateBounds(now)
 }
 
 // CheckTermsAccess validates the protected terms response without searching the saved schedule.
@@ -284,26 +272,7 @@ func termsQuery(watch domain.Watch, facilities []int, from, to time.Time) (url.V
 }
 
 func searchRange(watch domain.Watch, now time.Time) (time.Time, time.Time) {
-	today, end := SearchDateBounds(now)
-	horizon := end.AddDate(0, 0, -1)
-	from := today
-	if watch.DateFrom != nil {
-		if date := startOfDay(*watch.DateFrom); date.After(from) {
-			from = date
-		}
-	}
-	days := watch.NextDays
-	if days <= 0 {
-		days = 14
-	}
-	to := from.AddDate(0, 0, min(days, 90)-1)
-	if watch.DateTo != nil {
-		to = startOfDay(*watch.DateTo)
-	}
-	if to.After(horizon) {
-		to = horizon
-	}
-	return from, to
+	return model.SearchRange(watch, now)
 }
 
 func decodeCheckedTerms(watch domain.Watch, body []byte, raw bool) (termsPreview, bool, error) {

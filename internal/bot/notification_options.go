@@ -11,7 +11,7 @@ import (
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 )
 
 const (
@@ -74,14 +74,14 @@ func (b *Bot) handleNotificationOptions(ctx context.Context, user domain.User, d
 		return
 	}
 	if action.HideID > 0 {
-		if err := b.db.HideAppointmentHistory(ctx, user.ID, action.HideID); err != nil {
+		if err := b.db.HideNotificationOption(ctx, user, action.WatchID, int64(action.MessageID), action.HideID, time.Now()); err != nil {
 			b.send(user, b.catalog.T(user.Locale, "errors.generic"), mainKeyboard(b.catalog, user.Locale))
 			return
 		}
 		action.HideID = 0
 	}
 	before := action.Direction == optionsBefore || action.Direction == optionsAtOrBefore
-	cursor := storage.NotificationOptionsCursor{
+	cursor := model.NotificationOptionsCursor{
 		DateTime:  time.Unix(action.Seconds, int64(action.Nanos)),
 		ID:        action.CursorID,
 		Before:    before,
@@ -89,7 +89,7 @@ func (b *Bot) handleNotificationOptions(ctx context.Context, user domain.User, d
 	}
 	now := time.Now()
 	items, err := b.db.AvailableNotificationOptions(
-		ctx, user.ID, action.WatchID, int64(action.MessageID), now, historyPageSize+1, cursor,
+		ctx, user, action.WatchID, int64(action.MessageID), now, historyPageSize+1, cursor,
 	)
 	if err != nil {
 		b.send(user, b.catalog.T(user.Locale, "errors.generic"), mainKeyboard(b.catalog, user.Locale))

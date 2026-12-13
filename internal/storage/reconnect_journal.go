@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -24,7 +25,7 @@ type reconnectJournalKey struct {
 	claimID string
 }
 
-var ErrReconnectJournalUnreadable = errors.New("reconnect journal unreadable")
+var ErrReconnectJournalUnreadable = store.ErrReconnectJournalUnreadable
 
 // SetReconnectJournalDirectory selects a persistent local directory before workers start.
 func (db *DB) SetReconnectJournalDirectory(directory string) error {

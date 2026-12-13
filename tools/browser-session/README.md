@@ -28,6 +28,28 @@ The planner can keep a browser profile on the same trusted host that runs the br
 
 This prototype checks readiness only. The discovery of slots and the Telegram connection flow still use the existing Go code. Run `npm test` to exercise sign-in, profile restart and session expiration against a local fixture.
 
+## Shared worker (`shared-server.mjs`)
+
+The shared worker serves every browser account of one watcher: the portal API on port 8091 and the screencast viewer on port 8092. By default the main watcher image runs it inside the watcher container, supervised by `deploy/container/entrypoint.sh`; `Dockerfile.shared` builds it as a separate container (`compose.browser.shared.yml`). See [docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md) for both setups.
+
+`worker-config.mjs` reads its settings from the environment and fails fast (exit code 78) on invalid values:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `LUXMED_WORKER_KEY` | required | 32-byte hex bearer key shared with the watcher and gateway |
+| `LUXMED_BROWSER_LISTEN_HOST` | `0.0.0.0` (the built-in supervisor sets `127.0.0.1`) | IP address both listeners bind to; a non-loopback address needs a fixed key |
+| `LUXMED_BROWSER_API_PORT` | `8091` | Portal API port |
+| `LUXMED_BROWSER_VIEWER_PORT` | `8092` | Screencast viewer port |
+| `LUXMED_VIEWER_URL` | `http://localhost:18769` | Origin the viewer accepts WebSocket connections from |
+| `LUXMED_PROFILE_DIR` | `/profiles` | Saved browser profiles (sign-in state); keep it on a private volume, mode 700 |
+| `LUXMED_BROWSER_BACKEND` | `chromium` | `chromium` (bundled headless shell) or `steel` |
+| `LUXMED_CHROMIUM_PATH` | Playwright's browser | Explicit Chromium executable |
+| `STEEL_BASE_URL`, `STEEL_CDP_URL` | unset | Steel backend endpoints |
+
+On SIGTERM or SIGINT the worker stops accepting requests, reports `503` on `/healthz`, waits for in-flight portal requests and saves open profiles, then exits within 25 seconds. A second signal exits immediately.
+
+Run the tests with `npm ci && npm test` (or `node --test`).
+
 ## Single-account Docker MVP
 
 From the repository root, prepare `.env` with the bot token, app master key and exactly one `ADMIN_TELEGRAM_IDS` value. Start both services:

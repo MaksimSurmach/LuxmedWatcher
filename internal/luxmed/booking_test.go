@@ -34,6 +34,7 @@ func TestBookingPortalHoldAndConfirmation(t *testing.T) {
 			`{"hasErrors":false,"value":{"reservationId":987}}`, nil, []string{lockTermURL, confirmTermURL}},
 		{"lost response after confirm", `{"hasErrors":false,"value":{"temporaryReservationId":127,"valuations":[{"valuationType":1,"price":0}]}}`,
 			`{"hasErrors":false,"value":null}`, ErrBookingUnknown, []string{lockTermURL, confirmTermURL}},
+		{"malformed response before confirmation", "invalid", "", ErrBookingNotSent, []string{lockTermURL}},
 		{"already taken", `{"hasErrors":true,"errors":[{"code":11000083}],"value":null}`,
 			"", ErrSlotTaken, []string{lockTermURL}},
 		{"malformed hold", `{"hasErrors":false,"value":{"temporaryReservationId":127,"askForReferral":"true","valuations":[{"valuationType":1,"price":0}]}}`,

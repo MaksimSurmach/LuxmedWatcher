@@ -11,9 +11,10 @@ import (
 	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/maksimsurmach/luxmed-watcher/internal/core"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
-	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
+	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed/links"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 )
 
 func bookingCallback(data string) (string, int64) {
@@ -30,7 +31,7 @@ func bookingCallback(data string) (string, int64) {
 
 func (b *Bot) handleBookingAction(ctx context.Context, user domain.User, action string, id int64) string {
 	if action != "book" {
-		visit, err := b.db.SetBookingReminders(ctx, user.ID, id, action == "remind", time.Now())
+		visit, err := core.UpdateReminders(ctx, b.db, user, id, action == "remind")
 		if err != nil {
 			return b.catalog.T(user.Locale, "booking.unavailable")
 		}
@@ -59,7 +60,11 @@ func (b *Bot) handleBookingAction(ctx context.Context, user domain.User, action 
 		defer func() { <-b.manualChecks }()
 		ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 		defer cancel()
-		visit, existing, err := b.runner.BookSlot(ctx, user, id)
+		current, err := b.db.UserByTelegramID(ctx, user.TelegramUserID)
+		if err != nil || current.ID != user.ID || !current.IsActive() {
+			return
+		}
+		visit, existing, err := core.BookSlot(ctx, b.runner, current, id)
 		key := ""
 		switch {
 		case err == nil && existing:
@@ -72,15 +77,15 @@ func (b *Bot) handleBookingAction(ctx context.Context, user domain.User, action 
 		case err == nil:
 			// The scheduler sends the durable confirmation or unknown outcome.
 			return
-		case errors.Is(err, luxmed.ErrSlotTaken) || errors.Is(err, sql.ErrNoRows):
+		case errors.Is(err, portal.ErrSlotTaken) || errors.Is(err, sql.ErrNoRows):
 			key = "booking.unavailable"
-		case errors.Is(err, luxmed.ErrBookingInPortal):
+		case errors.Is(err, portal.ErrBookingInPortal):
 			key = "booking.portal"
-		case errors.Is(err, luxmed.ErrBookingUnknown):
+		case errors.Is(err, portal.ErrBookingUnknown):
 			key = "booking.unknown"
-		case errors.Is(err, luxmed.ErrBrowserBusy):
+		case errors.Is(err, portal.ErrBrowserBusy):
 			key = "booking.busy"
-		case errors.Is(err, luxmed.ErrAuthentication) || errors.Is(err, scheduler.ErrNoAccount):
+		case errors.Is(err, portal.ErrAuthentication) || errors.Is(err, portal.ErrNoAccount):
 			key = "booking.sign_in"
 		default:
 			key = "errors.generic"
@@ -88,7 +93,7 @@ func (b *Bot) handleBookingAction(ctx context.Context, user domain.User, action 
 		var markup any
 		if key == "booking.portal" || key == "booking.unknown" {
 			markup = tgbotapi.NewInlineKeyboardMarkup(tgbotapi.NewInlineKeyboardRow(
-				tgbotapi.NewInlineKeyboardButtonURL(b.catalog.T(user.Locale, "button.book_portal"), luxmed.ReservationPageURL),
+				tgbotapi.NewInlineKeyboardButtonURL(b.catalog.T(user.Locale, "button.book_portal"), links.ReservationPageURL),
 			))
 		}
 		b.send(user, b.catalog.T(user.Locale, key), markup)
@@ -105,11 +110,16 @@ func (b *Bot) reminderButton(locale string, visit domain.Booking) miniAppButton 
 }
 
 func (b *Bot) NotifyBooking(ctx context.Context, user domain.User, visit domain.Booking, kind string) error {
+	_, err := b.notifyBooking(ctx, user, visit, kind)
+	return err
+}
+
+func (b *Bot) notifyBooking(ctx context.Context, user domain.User, visit domain.Booking, kind string) (int, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return 0, err
 	}
 	if user.ID != visit.UserID || !user.IsActive() || user.TelegramUserID <= 0 || user.TelegramChatID != user.TelegramUserID {
-		return errors.New("booking recipient has no private chat")
+		return 0, errors.New("booking recipient has no private chat")
 	}
 	key := "booking." + kind
 	if kind == "confirmed_watch_kept" {
@@ -134,7 +144,7 @@ func (b *Bot) NotifyBooking(ctx context.Context, user domain.User, visit domain.
 		}
 	case "unknown":
 		actions = [][]miniAppButton{{{InlineKeyboardButton: tgbotapi.NewInlineKeyboardButtonURL(
-			b.catalog.T(user.Locale, "button.book_portal"), luxmed.ReservationPageURL)}}}
+			b.catalog.T(user.Locale, "button.book_portal"), links.ReservationPageURL)}}}
 	}
 	if len(actions) > 0 {
 		msg.ReplyMarkup = map[string][][]miniAppButton{"inline_keyboard": actions}
@@ -150,8 +160,5 @@ func (b *Bot) NotifyBooking(ctx context.Context, user domain.User, visit domain.
 	if visit.Automatic && kind == "confirmed" {
 		card.BookingHint = b.catalog.T(user.Locale, "booking.watch_stopped")
 	}
-	if _, err := b.sendWidget(ctx, card, caption, msg); err != nil {
-		return errors.New("telegram booking message delivery failed")
-	}
-	return nil
+	return b.sendWidget(ctx, card, caption, msg)
 }

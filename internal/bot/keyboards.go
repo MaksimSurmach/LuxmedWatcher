@@ -2,6 +2,7 @@ package bot
 
 import (
 	"fmt"
+	"strconv"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
@@ -87,10 +88,14 @@ func timeWindowKeyboard(c *i18n.Catalog, locale string) tgbotapi.InlineKeyboardM
 	)
 }
 
+func statusAction(action string, id, version int64) string {
+	return fmt.Sprintf("watch:%s:%d:%s", action, id, strconv.FormatInt(version, 36))
+}
+
 func watchKeyboard(c *i18n.Catalog, locale string, watch domain.Watch) tgbotapi.InlineKeyboardMarkup {
-	statusButton := tgbotapi.NewInlineKeyboardButtonData(c.T(locale, "button.pause"), fmt.Sprintf("watch:pause:%d", watch.ID))
+	statusButton := tgbotapi.NewInlineKeyboardButtonData(c.T(locale, "button.pause"), statusAction("pause", watch.ID, watch.ConfigVersion))
 	if watch.Status == domain.WatchStatusPaused {
-		statusButton = tgbotapi.NewInlineKeyboardButtonData(c.T(locale, "button.resume"), fmt.Sprintf("watch:resume:%d", watch.ID))
+		statusButton = tgbotapi.NewInlineKeyboardButtonData(c.T(locale, "button.resume"), statusAction("resume", watch.ID, watch.ConfigVersion))
 	}
 	return tgbotapi.NewInlineKeyboardMarkup(
 		tgbotapi.NewInlineKeyboardRow(statusButton, tgbotapi.NewInlineKeyboardButtonData(c.T(locale, "button.check_now"), fmt.Sprintf("watch:check:%d", watch.ID))),

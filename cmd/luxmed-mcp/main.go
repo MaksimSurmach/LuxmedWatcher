@@ -21,7 +21,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -66,7 +66,7 @@ func newCore(rawURL, key string) (*core, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !luxmed.ValidTicketKey(key) {
+	if !security.ValidTicketKey(key) {
 		return nil, errors.New("LUXMED_CONTROL_KEY must be exactly 64 hex characters")
 	}
 	return &core{base, key, &http.Client{
@@ -158,33 +158,36 @@ type (
 		To      string `json:"to" jsonschema:"End time HH:MM."`
 	}
 	searchIn struct {
-		ID           int64    `json:"id,omitempty" jsonschema:"Existing search ID to update; omit to create a new active search."`
-		CityID       int      `json:"city_id" jsonschema:"City ID from list_cities."`
-		ServiceID    int      `json:"service_id" jsonschema:"Service ID from search_procedures."`
-		DoctorID     int      `json:"doctor_id,omitempty" jsonschema:"Doctor ID from list_providers; omit for any doctor."`
-		FacilityIDs  []int    `json:"facility_ids,omitempty" jsonschema:"Facility IDs from list_providers; omit for any facility."`
-		DateFrom     string   `json:"date_from,omitempty" jsonschema:"Earliest date, ISO YYYY-MM-DD."`
-		DateTo       string   `json:"date_to,omitempty" jsonschema:"Latest date, ISO YYYY-MM-DD."`
-		NextDays     int      `json:"next_days,omitempty" jsonschema:"Rolling window of 1 to 90 days. Provide this or both date fields."`
-		TimeWindows  []window `json:"time_windows,omitempty" jsonschema:"Allowed weekday/time windows; omit for any time."`
-		CheckMinutes int      `json:"check_minutes" jsonschema:"How often to check, in minutes. Use the workspace minimum."`
+		ConfigVersion int64    `json:"config_version,omitempty" jsonschema:"Required on edit. Copy ConfigVersion from get_workspace."`
+		ID            int64    `json:"id,omitempty" jsonschema:"Existing search ID to update; omit to create a new active search."`
+		CityID        int      `json:"city_id" jsonschema:"City ID from list_cities."`
+		ServiceID     int      `json:"service_id" jsonschema:"Service ID from search_procedures."`
+		DoctorID      int      `json:"doctor_id,omitempty" jsonschema:"Doctor ID from list_providers; omit for any doctor."`
+		FacilityIDs   []int    `json:"facility_ids,omitempty" jsonschema:"Facility IDs from list_providers; omit for any facility."`
+		DateFrom      string   `json:"date_from,omitempty" jsonschema:"Earliest date, ISO YYYY-MM-DD."`
+		DateTo        string   `json:"date_to,omitempty" jsonschema:"Latest date, ISO YYYY-MM-DD."`
+		NextDays      int      `json:"next_days,omitempty" jsonschema:"Rolling window of 1 to 90 days. Provide this or both date fields."`
+		TimeWindows   []window `json:"time_windows,omitempty" jsonschema:"Allowed weekday/time windows; omit for any time."`
+		CheckMinutes  int      `json:"check_minutes" jsonschema:"How often to check, in minutes. Use the workspace minimum."`
 	}
 	statusIn struct {
-		ID     int64  `json:"id" jsonschema:"Search ID from get_workspace."`
-		Status string `json:"status" jsonschema:"Either active or paused."`
+		ConfigVersion int64  `json:"config_version" jsonschema:"Copy the current ConfigVersion from get_workspace."`
+		ID            int64  `json:"id" jsonschema:"Search ID from get_workspace."`
+		Status        string `json:"status" jsonschema:"Either active or paused."`
 	}
 	// Wire formats; keys match the core's documented HTTP bodies.
 	searchBody struct {
-		ID           int64    `json:"ID,omitempty"`
-		CityID       int      `json:"CityID"`
-		ServiceID    int      `json:"ServiceID"`
-		DoctorID     int      `json:"DoctorID,omitempty"`
-		FacilityIDs  []int    `json:"FacilityIDs,omitempty"`
-		DateFrom     string   `json:"DateFrom,omitempty"`
-		DateTo       string   `json:"DateTo,omitempty"`
-		NextDays     int      `json:"NextDays,omitempty"`
-		TimeWindows  []window `json:"TimeWindows,omitempty"`
-		CheckMinutes int      `json:"CheckMinutes"`
+		ConfigVersion int64    `json:"ConfigVersion,omitempty"`
+		ID            int64    `json:"ID,omitempty"`
+		CityID        int      `json:"CityID"`
+		ServiceID     int      `json:"ServiceID"`
+		DoctorID      int      `json:"DoctorID,omitempty"`
+		FacilityIDs   []int    `json:"FacilityIDs,omitempty"`
+		DateFrom      string   `json:"DateFrom,omitempty"`
+		DateTo        string   `json:"DateTo,omitempty"`
+		NextDays      int      `json:"NextDays,omitempty"`
+		TimeWindows   []window `json:"TimeWindows,omitempty"`
+		CheckMinutes  int      `json:"CheckMinutes"`
 	}
 )
 
@@ -226,7 +229,7 @@ func register(s *mcp.Server, c *core) {
 			if in.Status != "active" && in.Status != "paused" {
 				return nil, errors.New("status must be active or paused")
 			}
-			return mutate(ctx, "/v1/searches/status", map[string]any{"ID": in.ID, "Status": in.Status})
+			return mutate(ctx, "/v1/searches/status", map[string]any{"ID": in.ID, "ConfigVersion": in.ConfigVersion, "Status": in.Status})
 		})
 }
 

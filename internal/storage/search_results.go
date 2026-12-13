@@ -3,21 +3,14 @@ package storage
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 )
 
-type SearchHistoryUpdate struct {
-	WatchID        int64
-	Appointments   []domain.Appointment
-	Complete       bool
-	CompleteDays   []time.Time
-	WatchUpdatedAt time.Time
-	StartedAt      time.Time
-	RenotifyAt     time.Time
-}
+type SearchHistoryUpdate = store.SearchHistoryUpdate
 
 // SaveSearchHistory persists results only while the search's sign-in mode is current.
 func (db *DB) SaveSearchHistory(
@@ -28,16 +21,17 @@ func (db *DB) SaveSearchHistory(
 	pending := make([]domain.AppointmentHistory, 0, len(update.Appointments))
 	err := db.withCredentialRevision(ctx, owner, func(tx *sql.Tx) error {
 		// Serialize with edits/resumes so an old in-flight response cannot refill a changed watch.
-		query := "SELECT updated_at FROM watches WHERE id=$1 AND user_id=$2 AND status=$3"
+		query := "SELECT config_version,auto_book FROM watches WHERE id=$1 AND user_id=$2 AND status=$3"
 		if db.postgres {
 			query += " FOR UPDATE"
 		}
-		var revision time.Time
-		if err := tx.QueryRowContext(ctx, query, update.WatchID, owner.ID, domain.WatchStatusActive).Scan(&revision); err != nil {
+		var revision int64
+		var held bool
+		if err := tx.QueryRowContext(ctx, query, update.WatchID, owner.ID, domain.WatchStatusActive).Scan(&revision, &held); err != nil {
 			return err
 		}
-		if !update.WatchUpdatedAt.IsZero() && !revision.Equal(update.WatchUpdatedAt) {
-			return errors.New("watch changed during search")
+		if revision != update.ConfigVersion {
+			return model.ErrWatchChanged
 		}
 		booked, err := bookingFingerprints(ctx, tx, owner.ID, update.StartedAt)
 		if err != nil {
@@ -76,7 +70,10 @@ func (db *DB) SaveSearchHistory(
 		_, err = tx.ExecContext(ctx, `DELETE FROM appointment_history WHERE watch_id=$1 AND status=$2
 			AND (last_notified_at IS NULL OR `+db.dateTimeSQL("last_notified_at")+` <= `+db.dateTimeSQL("$3")+`)`,
 			update.WatchID, domain.HistoryStatusExpired, update.RenotifyAt.UTC())
-		return err
+		if err != nil || !update.Enqueue {
+			return err
+		}
+		return queueSlots(ctx, tx, owner, update, held, pending)
 	})
 	return pending, err
 }

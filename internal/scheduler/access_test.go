@@ -13,6 +13,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 )
 
 type catalogClient struct {
@@ -39,7 +40,7 @@ func TestCatalogManualCheckAndSaveShareAuthenticationAndRetryAfter(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner.UseBrowsers(map[int64]*luxmed.Browser{user.TelegramUserID: {}})
+	runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{user.TelegramUserID: {}}))
 	creds := luxmed.Credentials{Login: "fixture", Password: "replacement"}
 	previous := luxmed.Credentials{Login: creds.Login, Password: "previous"}
 	if _, err := db.SaveCredentials(ctx, runner.cryptor, user, previous); err != nil {
@@ -150,7 +151,7 @@ func TestCredentialVerificationCannotCommitAfterDeadlineOrChromeChoice(t *testin
 				t.Fatal(err)
 			}
 			// Legacy credentials must never opt the account into saved-login mode.
-			runner.UseBrowsers(map[int64]*luxmed.Browser{user.TelegramUserID: {}})
+			runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{user.TelegramUserID: {}}))
 			client := &catalogClient{authenticate: func(probe context.Context) error {
 				deadline, ok := probe.Deadline()
 				if !ok || time.Until(deadline) > 12*time.Second {
@@ -208,7 +209,7 @@ func TestPasswordSearchResultCannotCrossChromeSwitch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			runner.UseBrowsers(map[int64]*luxmed.Browser{user.TelegramUserID: {}})
+			runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{user.TelegramUserID: {}}))
 			if err := db.BeginLuxMedReconnect(ctx, user.ID); err != nil {
 				t.Fatal(err)
 			}
@@ -335,6 +336,7 @@ func TestPausedSearchLoginBackoffExpiresWithoutReplacingCredentials(t *testing.T
 	if err := db.SetWatchStatus(ctx, watch.ID, domain.WatchStatusActive); err != nil {
 		t.Fatal(err)
 	}
+	watch = refreshedWatch(t, db, watch.ID)
 	if _, err := runner.ManualCheck(ctx, watch); err != nil || client.logins != 2 {
 		t.Fatalf("search did not resume after backoff: err=%v logins=%d", err, client.logins)
 	}
@@ -371,9 +373,10 @@ func TestOpeningChromeKeepsInFlightChromeSearch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner.UseBrowsers(map[int64]*luxmed.Browser{user.TelegramUserID: browser})
+	runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{user.TelegramUserID: browser}))
 	runner.minimumInterval = time.Minute
 
+	watch = refreshedWatch(t, db, watch.ID)
 	if _, err := runner.ManualCheck(ctx, watch); err != nil {
 		t.Fatalf("Chrome search was interrupted: %v", err)
 	}
@@ -420,7 +423,7 @@ func TestRejectedPasswordSubmissionKeepsAcceptedChromeChoice(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			choice := db.SelectBrowserLogin(user.TelegramUserID, "", user.CredentialRevisions(), false)
+			choice := db.SelectBrowserLogin(user.ID, "", user.CredentialRevisions(), false)
 			submitted := user
 			expected := storage.ErrCredentialsChanged
 			if busy {
@@ -444,11 +447,11 @@ func TestRejectedPasswordSubmissionKeepsAcceptedChromeChoice(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			stale := db.SelectBrowserLogin(user.TelegramUserID, "rejected", user.CredentialRevisions(), false)
+			stale := db.SelectBrowserLogin(user.ID, "rejected", user.CredentialRevisions(), false)
 			if err := db.ChooseBrowserLogin(ctx, current, stale); !errors.Is(err, storage.ErrCredentialsChanged) {
 				t.Fatalf("old choice reused the previous save revision: %v", err)
 			}
-			retry := db.SelectBrowserLogin(user.TelegramUserID, "", current.CredentialRevisions(), false)
+			retry := db.SelectBrowserLogin(user.ID, "", current.CredentialRevisions(), false)
 			if err := db.ChooseBrowserLogin(ctx, current, retry); err != nil {
 				t.Fatalf("a rejected submission blocked reopening the current Chrome mode: %v", err)
 			}
@@ -473,7 +476,7 @@ func checkChatCredentialSave(t *testing.T, withChrome bool) {
 		t.Fatal(err)
 	}
 	if withChrome {
-		runner.UseBrowsers(map[int64]*luxmed.Browser{user.TelegramUserID: {}})
+		runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{user.TelegramUserID: {}}))
 	}
 	cityCalls := 0
 	client := &catalogClient{

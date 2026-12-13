@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -18,13 +17,6 @@ const (
 	lockTermURL    = "/PatientPortal/NewPortal/Reservation/LockTerm"
 	confirmTermURL = "/PatientPortal/NewPortal/Reservation/Confirm"
 	releaseTermURL = "/PatientPortal/NewPortal/Reservation/ReleaseTerm"
-)
-
-var (
-	ErrSlotTaken       = errors.New("luxmed slot is no longer available")
-	ErrBookingInPortal = errors.New("luxmed requires the patient portal")
-	ErrBookingUnknown  = errors.New("luxmed booking outcome is unknown")
-	ErrPortalOnlySlot  = fmt.Errorf("luxmed slot requires a portal-only step: %w", ErrBookingInPortal)
 )
 
 type bookingTerm struct {
@@ -95,14 +87,14 @@ func (c *HTTPClient) BookAppointment(ctx context.Context, slot domain.Appointmen
 		return "", ErrBookingInPortal
 	}
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return "", errors.Join(ErrBookingNotSent, err)
 	}
 	// Closing the UI cannot revoke a booking that was already initiated.
 	bookingCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
 	defer cancel()
 	hold, err := c.bookingPost(bookingCtx, lockTermURL, slot.BookingDetails)
 	if err != nil {
-		return "", err
+		return "", errors.Join(ErrBookingNotSent, err)
 	}
 	var reserved struct {
 		ID             json.RawMessage   `json:"temporaryReservationId"`
@@ -146,10 +138,10 @@ func (c *HTTPClient) BookAppointment(ctx context.Context, slot domain.Appointmen
 	release = false
 	confirmed, err := c.bookingPost(bookingCtx, confirmTermURL, body)
 	if err != nil {
-		status, fromHTTP := errors.AsType[*HTTPError](err)
+		status, fromHTTP := errors.AsType[*responseError](err)
 		if errors.Is(err, ErrAuthentication) || errors.Is(err, ErrBrowserBusy) || fromHTTP && status.bookingNotSent {
 			release = true
-			return "", err
+			return "", errors.Join(ErrBookingNotSent, err)
 		}
 		return "", errors.Join(ErrBookingUnknown, err)
 	}
@@ -172,7 +164,7 @@ func (c *HTTPClient) bookingPost(ctx context.Context, path string, body []byte) 
 		return reply, ErrBookingInPortal
 	}
 	data, err := c.request(ctx, http.MethodPost, path, body)
-	if status, ok := errors.AsType[*HTTPError](err); ok {
+	if status, ok := errors.AsType[*responseError](err); ok {
 		switch {
 		case status.login:
 			return reply, errors.Join(ErrAuthentication, err)

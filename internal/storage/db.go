@@ -12,55 +12,15 @@ import (
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 )
 
-func (db *DB) UpsertTelegramUser(ctx context.Context, user domain.User) (domain.User, error) {
-	now := time.Now().UTC()
-	if user.Locale == "" {
-		user.Locale = "ru"
-	}
-	if user.Status == "" {
-		user.Status = domain.UserStatusPendingInvite
-	}
-	if user.Role == "" {
-		user.Role = domain.UserRoleUser
-	}
-	_, err := db.sql.ExecContext(ctx, `
-		INSERT INTO users (telegram_user_id, telegram_chat_id, telegram_username, display_name, locale, status, role, created_at, updated_at, last_seen_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		ON CONFLICT(telegram_user_id) DO UPDATE SET
-			telegram_chat_id=excluded.telegram_chat_id,
-			telegram_username=excluded.telegram_username,
-			display_name=excluded.display_name,
-			updated_at=excluded.updated_at,
-			last_seen_at=excluded.last_seen_at
-	`, user.TelegramUserID, user.TelegramChatID, user.Username, user.DisplayName, user.Locale, user.Status, user.Role, now, now, now)
-	if err != nil {
-		return domain.User{}, err
-	}
-	return db.UserByTelegramID(ctx, user.TelegramUserID)
-}
-
-func (db *DB) UserByTelegramID(ctx context.Context, telegramID int64) (domain.User, error) {
-	row := db.sql.QueryRowContext(ctx, `
-		SELECT id, telegram_user_id, telegram_chat_id, telegram_username, display_name, locale, preferred_city_id, preferred_city_name, status, role, created_at, updated_at, last_seen_at, credential_revision, credential_save_revision, ratings_enabled, ratings_znanylekarz
-		FROM users WHERE telegram_user_id=$1
-	`, telegramID)
-	return scanUser(row)
-}
-
-func (db *DB) UserByID(ctx context.Context, id int64) (domain.User, error) {
-	row := db.sql.QueryRowContext(ctx, `
-		SELECT id, telegram_user_id, telegram_chat_id, telegram_username, display_name, locale, preferred_city_id, preferred_city_name, status, role, created_at, updated_at, last_seen_at, credential_revision, credential_save_revision, ratings_enabled, ratings_znanylekarz
-		FROM users WHERE id=$1
-	`, id)
-	return scanUser(row)
-}
-
 func (db *DB) SetUserActive(ctx context.Context, userID int64, role domain.UserRole) error {
-	_, err := db.sql.ExecContext(ctx, `UPDATE users SET status=$1, role=$2, updated_at=$3 WHERE id=$4`, domain.UserStatusActive, role, time.Now().UTC(), userID)
-	return err
+	if role != domain.UserRoleUser && role != domain.UserRoleAdmin {
+		return sql.ErrNoRows
+	}
+	return requireOneRow(db.sql.ExecContext(ctx, `UPDATE users SET status=$1, role=$2, updated_at=$3
+ WHERE id=$4 AND status IN ('pending_invite','active')`, domain.UserStatusActive, role, time.Now().UTC(), userID))
 }
 
 func (db *DB) SetUserLocale(ctx context.Context, userID int64, locale string) error {
@@ -105,15 +65,12 @@ func (db *DB) CreateInvite(ctx context.Context, code string, createdBy int64, ma
 	return err
 }
 
-func (db *DB) RedeemInvite(ctx context.Context, code string) (bool, error) {
-	return db.redeemInvite(ctx, code, 0)
-}
-
+// RedeemInviteForUser consumes an invitation only if the same transaction
+// can activate its intended pending account.
 func (db *DB) RedeemInviteForUser(ctx context.Context, code string, userID int64) (bool, error) {
-	return db.redeemInvite(ctx, code, userID)
-}
-
-func (db *DB) redeemInvite(ctx context.Context, code string, userID int64) (bool, error) {
+	if userID <= 0 {
+		return false, nil
+	}
 	tx, err := db.sql.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -132,15 +89,13 @@ func (db *DB) redeemInvite(ctx context.Context, code string, userID int64) (bool
 		}
 		return false, err
 	}
-	if userID != 0 {
-		res, err := tx.ExecContext(ctx, `UPDATE users SET status=$1, updated_at=$2 WHERE id=$3 AND status=$4`,
-			domain.UserStatusActive, now, userID, domain.UserStatusPendingInvite)
-		if err := requireOneRow(res, err); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return false, nil
-			}
-			return false, err
+	res, err = tx.ExecContext(ctx, `UPDATE users SET status=$1, updated_at=$2 WHERE id=$3 AND status=$4`,
+		domain.UserStatusActive, now, userID, domain.UserStatusPendingInvite)
+	if err := requireOneRow(res, err); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
 		}
+		return false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err
@@ -228,7 +183,7 @@ func (db *DB) finalizeLuxMedAccountSave(ctx context.Context, tx *sql.Tx, userID 
 	if verified {
 		return db.resolveLuxMedReconnectTx(ctx, tx, userID, true)
 	}
-	first, end := luxmed.SearchDateBounds(time.Now())
+	first, end := model.SearchDateBounds(time.Now())
 	_, err := tx.ExecContext(ctx, `
 		UPDATE watches SET last_checked_at=NULL WHERE user_id=$1 AND status=$2
 			AND `+db.currentSearchWindow("$3", "$4")+`
@@ -338,7 +293,7 @@ func (db *DB) removeCredentials(ctx context.Context, userID int64, revisions *do
 		}
 	}
 	if pauseWatches {
-		if _, err := tx.ExecContext(ctx, `UPDATE watches SET status=$1, updated_at=$2 WHERE user_id=$3 AND status=$4`, domain.WatchStatusPaused, time.Now().UTC(), userID, domain.WatchStatusActive); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE watches SET status=$1, updated_at=$2, config_version=config_version+1 WHERE user_id=$3 AND status=$4`, domain.WatchStatusPaused, time.Now().UTC(), userID, domain.WatchStatusActive); err != nil {
 			return err
 		}
 		if err := setLuxMedAccessStatus(ctx, tx, userID, LuxMedAccessUnchecked, false); err != nil {
@@ -362,6 +317,13 @@ func (db *DB) CreateWatch(ctx context.Context, watch domain.Watch) (int64, error
 	return id, err
 }
 
+func watchWriteError(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return errors.Join(model.ErrWatchChanged, err)
+	}
+	return err
+}
+
 func (db *DB) UpdateWatch(ctx context.Context, watch domain.Watch) error {
 	tx, err := db.sql.BeginTx(ctx, nil)
 	if err != nil {
@@ -373,13 +335,13 @@ func (db *DB) UpdateWatch(ctx context.Context, watch domain.Watch) error {
 		UPDATE watches SET name=$1, city_id=$2, city_name=$3, service_id=$4, service_name=$5, doctor_id=$6,
 			doctor_name=$7, doctor_mode=$8, facility_mode=$9, facility_ids=$10, facility_names=$11, date_from=$12,
 			date_to=$13, next_days=$14, time_windows=$15, check_interval_seconds=$16, updated_at=$17,
-			last_checked_at=NULL, last_success_at=NULL, auto_book=$21,
+			last_checked_at=NULL, last_success_at=NULL, auto_book=FALSE, config_version=config_version+1,
 			last_error=CASE WHEN `+watchSignInError+` AND NOT `+hasAccountTermsRequirement("$19")+`
 				THEN last_error ELSE '' END
-		WHERE id=$18 AND user_id=$19 AND status <> $20
-	`, append(watchParameters(watch), time.Now().UTC(), watch.ID, watch.UserID, domain.WatchStatusDeleted, watch.AutoBook)...)
+		WHERE id=$18 AND user_id=$19 AND status <> $20 AND config_version=$21
+	`, append(watchParameters(watch), time.Now().UTC(), watch.ID, watch.UserID, domain.WatchStatusDeleted, watch.ConfigVersion)...)
 	if err = requireOneRow(res, err); err != nil {
-		return err
+		return watchWriteError(err)
 	}
 	if err = invalidateWatchAvailability(ctx, tx, watch.ID); err != nil {
 		return err
@@ -419,38 +381,13 @@ func watchesByUser(ctx context.Context, db watchQueryer, userID int64) ([]domain
 	return scanWatches(rows)
 }
 
-func (db *DB) ActiveBrowserWatchTelegramIDs(ctx context.Context) ([]int64, error) {
-	return db.activeWatchTelegramIDs(ctx, false, nil)
-}
-
-func (db *DB) ReconnectWatchTelegramIDs(ctx context.Context, browserIDs []int64) ([]int64, error) {
-	return db.activeWatchTelegramIDs(ctx, true, browserIDs)
-}
-
-func (db *DB) activeWatchTelegramIDs(ctx context.Context, reconnectOnly bool, browserIDs []int64) ([]int64, error) {
-	args := []any{domain.UserStatusActive, domain.WatchStatusActive, reconnectOnly, domain.AccountStatusActive, domain.WatchStatusPaused}
-	credentials := `EXISTS (SELECT 1 FROM luxmed_accounts a WHERE a.user_id=u.id AND a.status=$4)`
-	if len(browserIDs) != 0 {
-		params := make([]string, 0, len(browserIDs))
-		for _, id := range browserIDs {
-			args = append(args, id)
-			params = append(params, "$"+strconv.Itoa(len(args)))
-		}
-		credentials += ` OR u.telegram_user_id IN (` + strings.Join(params, ",") + `)`
-	}
+func (db *DB) ActiveBrowserWatchProfileKeys(ctx context.Context) ([]int64, error) {
 	rows, err := db.sql.QueryContext(ctx, `
-		SELECT u.telegram_user_id
-		FROM users u
+		SELECT b.profile_key FROM users u JOIN browser_bindings b ON b.user_id=u.id
 		WHERE u.status=$1 AND u.role <> ''
-			AND (($3 AND EXISTS (SELECT 1 FROM watches w WHERE w.user_id=u.id AND w.status IN ($2, $5)) AND (
-				EXISTS (SELECT 1 FROM luxmed_reconnect r WHERE r.user_id=u.id)
-				OR ((`+credentials+`)
-					AND (`+hasAccountTermsRequirement("u.id")+`
-						OR EXISTS (SELECT 1 FROM watches w WHERE w.user_id=u.id AND w.status IN ($2, $5) AND `+watchSignInError+`)))
-			))
-				OR (NOT $3 AND EXISTS (SELECT 1 FROM watches w WHERE w.user_id=u.id AND w.status=$2) AND NOT EXISTS (SELECT 1 FROM luxmed_accounts a WHERE a.user_id=u.id AND a.use_saved_login)))
-		ORDER BY u.telegram_user_id
-	`, args...)
+			AND EXISTS (SELECT 1 FROM watches w WHERE w.user_id=u.id AND w.status=$2)
+			AND NOT EXISTS (SELECT 1 FROM luxmed_accounts a WHERE a.user_id=u.id AND a.use_saved_login)
+		ORDER BY b.profile_key`, domain.UserStatusActive, domain.WatchStatusActive)
 	if err != nil {
 		return nil, err
 	}
@@ -466,9 +403,45 @@ func (db *DB) activeWatchTelegramIDs(ctx context.Context, reconnectOnly bool, br
 	return ids, rows.Err()
 }
 
+// ReconnectWatchUsers includes password-only accounts without browser bindings.
+// A profile key identifies a browser route, never an account or a login mode.
+func (db *DB) ReconnectWatchUsers(ctx context.Context, browserIDs []int64) ([]domain.User, error) {
+	args := []any{domain.UserStatusActive, domain.WatchStatusActive, domain.WatchStatusPaused, domain.AccountStatusActive}
+	credentials := `EXISTS (SELECT 1 FROM luxmed_accounts a WHERE a.user_id=u.id AND a.status=$4)`
+	if len(browserIDs) != 0 {
+		params := make([]string, 0, len(browserIDs))
+		for _, id := range browserIDs {
+			args = append(args, id)
+			params = append(params, "$"+strconv.Itoa(len(args)))
+		}
+		credentials += ` OR b.profile_key IN (` + strings.Join(params, ",") + `)`
+	}
+	rows, err := db.sql.QueryContext(ctx, userSelect+`
+		WHERE u.status=$1 AND u.role <> ''
+			AND EXISTS (SELECT 1 FROM watches w WHERE w.user_id=u.id AND w.status IN ($2,$3))
+			AND (EXISTS (SELECT 1 FROM luxmed_reconnect r WHERE r.user_id=u.id)
+				OR ((`+credentials+`)
+					AND (`+hasAccountTermsRequirement("u.id")+`
+						OR EXISTS (SELECT 1 FROM watches w WHERE w.user_id=u.id AND w.status IN ($2,$3) AND `+watchSignInError+`))))
+		ORDER BY b.profile_key,u.id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var users []domain.User
+	for rows.Next() {
+		user, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		users = append(users, user)
+	}
+	return users, rows.Err()
+}
+
 func (db *DB) DueWatches(ctx context.Context, limit int) ([]domain.Watch, error) {
 	now := time.Now()
-	first, end := luxmed.SearchDateBounds(now)
+	first, end := model.SearchDateBounds(now)
 	due := db.dateTimeSQL("last_checked_at") + ` <= ` + db.dateTimeSQL("$2") + ` - check_interval_seconds / 86400.0`
 	if db.postgres {
 		due = `last_checked_at + check_interval_seconds * interval '1 second' <= $2`
@@ -507,7 +480,7 @@ func (db *DB) Watch(ctx context.Context, id int64) (domain.Watch, error) {
 }
 
 func (db *DB) SetWatchStatus(ctx context.Context, id int64, status domain.WatchStatus) error {
-	_, err := db.sql.ExecContext(ctx, `UPDATE watches SET status=$1, updated_at=$2 WHERE id=$3`, status, time.Now().UTC(), id)
+	_, err := db.sql.ExecContext(ctx, `UPDATE watches SET status=$1, updated_at=$2, config_version=config_version+1 WHERE id=$3`, status, time.Now().UTC(), id)
 	return err
 }
 
@@ -517,7 +490,7 @@ func (db *DB) SetUserWatchStatus(ctx context.Context, userID, id int64, status d
 		return err
 	}
 	defer tx.Rollback()
-	if err := setUserWatchStatus(ctx, tx, userID, id, status); err != nil {
+	if err := setUserWatchStatus(ctx, tx, userID, id, 0, status); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -525,14 +498,25 @@ func (db *DB) SetUserWatchStatus(ctx context.Context, userID, id int64, status d
 
 func (db *DB) ResumeWatchForMode(ctx context.Context, owner domain.User, id int64) error {
 	return db.withCredentialRevision(ctx, owner, func(tx *sql.Tx) error {
-		return setUserWatchStatus(ctx, tx, owner.ID, id, domain.WatchStatusActive)
+		return setUserWatchStatus(ctx, tx, owner.ID, id, 0, domain.WatchStatusActive)
 	})
 }
 
-func setUserWatchStatus(ctx context.Context, tx *sql.Tx, userID, id int64, status domain.WatchStatus) error {
+// ChangeWatchStatus verifies the credentials used for the resume probe and
+// serializes any status change with edits, automatic booking and deletion.
+func (db *DB) ChangeWatchStatus(ctx context.Context, owner domain.User, id, version int64, status domain.WatchStatus) error {
+	if version <= 0 {
+		return sql.ErrNoRows
+	}
+	return db.withCredentialRevision(ctx, owner, func(tx *sql.Tx) error {
+		return watchWriteError(setUserWatchStatus(ctx, tx, owner.ID, id, version, status))
+	})
+}
+
+func setUserWatchStatus(ctx context.Context, tx *sql.Tx, userID, id, version int64, status domain.WatchStatus) error {
 	res, err := tx.ExecContext(ctx, `
-		UPDATE watches SET status=$1, updated_at=$2 WHERE id=$3 AND user_id=$4 AND status <> $5 AND status <> $1
-	`, status, time.Now().UTC(), id, userID, domain.WatchStatusDeleted)
+		UPDATE watches SET status=$1, updated_at=$2, config_version=config_version+1 WHERE id=$3 AND user_id=$4 AND status <> $5 AND status <> $1 AND (config_version=$6 OR $6=0)
+	`, status, time.Now().UTC(), id, userID, domain.WatchStatusDeleted, version)
 	if err != nil {
 		return err
 	}
@@ -542,8 +526,8 @@ func setUserWatchStatus(ctx context.Context, tx *sql.Tx, userID, id int64, statu
 	}
 	if n == 0 {
 		var exists int
-		return tx.QueryRowContext(ctx, "SELECT 1 FROM watches WHERE id=$1 AND user_id=$2 AND status=$3 AND status <> $4",
-			id, userID, status, domain.WatchStatusDeleted).Scan(&exists)
+		return tx.QueryRowContext(ctx, "SELECT 1 FROM watches WHERE id=$1 AND user_id=$2 AND status=$3 AND status <> $4 AND (config_version=$5 OR $5=0)",
+			id, userID, status, domain.WatchStatusDeleted, version).Scan(&exists)
 	}
 	return invalidateWatchAvailability(ctx, tx, id)
 }
@@ -574,18 +558,21 @@ func (db *DB) markWatchCheckedIfUnchanged(ctx context.Context, exec sqlExecutor,
 	// While the error is still present it keeps the account queued for verification.
 	update := markWatchChecked + ` CASE WHEN ` + watchSignInError + ` AND $3 NOT IN ` + signInErrorsSQL +
 		` THEN last_error ELSE ` + watchCheckError + ` END WHERE id=$4 AND status=$5`
-	query := update + ` AND updated_at=$6`
-	args := []any{time.Now().UTC(), success, errText, watch.ID, domain.WatchStatusActive, watch.UpdatedAt}
-	if !db.postgres {
-		// Older SQLite rows stored UTC timestamps in Go's default format.
-		query = update + ` AND updated_at IN ($6, $7)`
-		args = append(args, watch.UpdatedAt.UTC().String())
-	}
-	return requireOneRow(exec.ExecContext(ctx, query, args...))
+	return requireOneRow(exec.ExecContext(ctx, update+` AND config_version=$6`, time.Now().UTC(), success,
+		errText, watch.ID, domain.WatchStatusActive, watch.ConfigVersion))
 }
 
 func (db *DB) UpsertAppointmentHistory(ctx context.Context, watchID int64, app domain.Appointment) (domain.AppointmentHistory, bool, error) {
-	return db.upsertAppointmentHistory(ctx, db.sql, watchID, app)
+	tx, err := db.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return domain.AppointmentHistory{}, false, err
+	}
+	defer tx.Rollback()
+	h, fresh, err := db.upsertAppointmentHistory(ctx, tx, watchID, app)
+	if err != nil {
+		return h, fresh, err
+	}
+	return h, fresh, tx.Commit()
 }
 
 func (db *DB) upsertAppointmentHistory(ctx context.Context, reader sqlRowReader, watchID int64, app domain.Appointment) (domain.AppointmentHistory, bool, error) {
@@ -666,10 +653,7 @@ func (db *DB) AvailableHistoryCount(ctx context.Context, userID int64, asOf time
 	return count, err
 }
 
-type AvailableSlot struct {
-	ID       int64
-	DateTime time.Time
-}
+type AvailableSlot = model.AvailableSlot
 
 // AvailableHistoryIndex reads only IDs and times so counts cover every day before pagination.
 func (db *DB) AvailableHistoryIndex(ctx context.Context, userID int64, asOf time.Time) ([]AvailableSlot, error) {
@@ -736,28 +720,42 @@ func (db *DB) WatchHistory(ctx context.Context, userID, watchID int64, limit, of
 	`, userID, watchID, domain.HistoryStatusHidden, limit, offset)
 }
 
-type NotificationOptionsCursor struct {
-	DateTime  time.Time
-	ID        int64
-	Before    bool
-	Inclusive bool
+type NotificationOptionsCursor = model.NotificationOptionsCursor
+
+// A message ID is local to one Telegram chat. Recheck the current identity
+// and original destination, including when a delayed callback hides a slot.
+func (db *DB) telegramOptionFilter(owner model.User, watchID, messageID int64, now time.Time) (string, []any) {
+	filter := `watch_id=$2 AND status NOT IN ('hidden','expired')
+   AND ` + db.dateTimeSQL("date_time") + ` > ` + db.dateTimeSQL("$3") + `
+   AND EXISTS (
+    SELECT 1 FROM notification_history n
+    JOIN watches w ON w.id=n.watch_id AND w.config_version=n.config_version AND w.status='active'
+    JOIN users u ON u.id=w.user_id AND u.credential_revision=n.credential_revision
+    JOIN destinations d ON d.id=n.destination_id AND d.user_id=u.id AND d.revision=n.destination_revision
+    JOIN user_identities i ON i.user_id=d.user_id AND i.issuer=d.channel AND i.subject=d.address
+    WHERE u.id=$1 AND u.status='active' AND u.role<>'' AND d.channel='telegram'
+     AND d.instance='default' AND d.enabled AND i.revoked_at IS NULL
+     AND n.watch_id=$2 AND n.appointment_fingerprint=appointment_history.fingerprint
+     AND n.appointment_history_id=appointment_history.id AND n.message_id=$4 AND n.status='sent'
+     AND d.address=$5 AND i.subject=$6 AND u.credential_revision=$7
+     AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.user_id=$1 AND b.fingerprint=n.appointment_fingerprint)
+   )`
+	return filter, []any{owner.ID, watchID, now.UTC(), messageID, strconv.FormatInt(owner.TelegramChatID, 10),
+		strconv.FormatInt(owner.TelegramUserID, 10), owner.CredentialRevision}
+}
+
+func (db *DB) HideNotificationOption(ctx context.Context, owner model.User, watchID, messageID, slotID int64, now time.Time) error {
+	filter, args := db.telegramOptionFilter(owner, watchID, messageID, now)
+	return requireOneRow(db.sql.ExecContext(ctx, "UPDATE appointment_history SET status='hidden' WHERE "+filter+" AND id=$8", append(args, slotID)...))
 }
 
 func (db *DB) AvailableNotificationOptions(
-	ctx context.Context, userID, watchID, messageID int64, now time.Time, limit int, cursor NotificationOptionsCursor,
+	ctx context.Context, owner model.User, watchID, messageID int64, now time.Time, limit int, cursor NotificationOptionsCursor,
 ) ([]domain.AppointmentHistory, error) {
 	date := db.dateTimeSQL("date_time")
-	query := historySelect() + `
-		WHERE watch_id IN (SELECT id FROM watches WHERE user_id=$1 AND id=$2 AND status <> $3)
-			AND status NOT IN ($4, $5) AND ` + date + ` > ` + db.dateTimeSQL("$6") + `
-			AND EXISTS (
-				SELECT 1 FROM notification_history AS n
-				WHERE n.watch_id=$2 AND n.appointment_fingerprint=appointment_history.fingerprint
-					AND n.appointment_history_id=appointment_history.id AND n.message_id=$7 AND n.status=$8
-			)
-	`
-	args := []any{userID, watchID, domain.WatchStatusDeleted, domain.HistoryStatusHidden, domain.HistoryStatusExpired,
-		now.UTC(), messageID, domain.NotificationStatusSent, limit}
+	filter, args := db.telegramOptionFilter(owner, watchID, messageID, now)
+	query := historySelect() + " WHERE " + filter
+	args = append(args, limit)
 	order := " ASC"
 	if cursor.ID > 0 {
 		comparison := ">"
@@ -767,10 +765,10 @@ func (db *DB) AvailableNotificationOptions(
 		if cursor.Inclusive {
 			comparison += "="
 		}
-		query += " AND (" + date + ", id) " + comparison + " (" + db.dateTimeSQL("$10") + ", $11)"
+		query += " AND (" + date + ", id) " + comparison + " (" + db.dateTimeSQL("$9") + ", $10)"
 		args = append(args, cursor.DateTime.UTC(), cursor.ID)
 	}
-	query += " ORDER BY " + date + order + ", id" + order + " LIMIT $9"
+	query += " ORDER BY " + date + order + ", id" + order + " LIMIT $8"
 	return db.queryHistory(ctx, query, args...)
 }
 
@@ -819,10 +817,16 @@ func (db *DB) MarkNotifications(ctx context.Context, histories []domain.Appointm
 	}
 	defer tx.Rollback()
 	for _, h := range histories {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO notification_history (watch_id, appointment_history_id, appointment_fingerprint, sent_at, message_id, status, error)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)
-		`, h.WatchID, h.ID, h.Fingerprint, now, messageID, status, errText); err != nil {
+		if err := requireOneRow(tx.ExecContext(ctx, `
+   INSERT INTO notification_history (watch_id, appointment_history_id, appointment_fingerprint, sent_at, message_id, status, error,
+    destination_id,destination_revision,config_version,credential_revision)
+   SELECT w.id,$2,$3,$4,$5,$6,$7,d.id,d.revision,w.config_version,u.credential_revision
+   FROM watches w JOIN users u ON u.id=w.user_id
+   JOIN appointment_history h ON h.watch_id=w.id AND h.id=$2 AND h.fingerprint=$3
+   LEFT JOIN user_identities i ON i.user_id=u.id AND i.issuer='telegram' AND i.revoked_at IS NULL
+   LEFT JOIN destinations d ON d.user_id=u.id AND d.channel='telegram' AND d.instance='default' AND d.address=i.subject AND d.enabled
+   WHERE w.id=$1
+		`, h.WatchID, h.ID, h.Fingerprint, now, messageID, status, errText)); err != nil {
 			return err
 		}
 		if status == domain.NotificationStatusSent {
@@ -1316,7 +1320,7 @@ type scanner interface {
 func scanUser(row scanner) (domain.User, error) {
 	var u domain.User
 	var preferredCityID sql.NullInt64
-	err := row.Scan(&u.ID, &u.TelegramUserID, &u.TelegramChatID, &u.Username, &u.DisplayName, &u.Locale, &preferredCityID, &u.PreferredCityName, &u.Status, &u.Role, &u.CreatedAt, &u.UpdatedAt, &u.LastSeenAt, &u.CredentialRevision, &u.CredentialSaveRevision, &u.Ratings.Enabled, &u.Ratings.ZnanyLekarz)
+	err := row.Scan(&u.ID, &u.TelegramUserID, &u.TelegramChatID, &u.Username, &u.DisplayName, &u.Locale, &preferredCityID, &u.PreferredCityName, &u.Status, &u.Role, &u.CreatedAt, &u.UpdatedAt, &u.LastSeenAt, &u.CredentialRevision, &u.CredentialSaveRevision, &u.Ratings.Enabled, &u.Ratings.ZnanyLekarz, &u.ProfileKey)
 	if preferredCityID.Valid {
 		id := int(preferredCityID.Int64)
 		u.PreferredCityID = &id
@@ -1327,7 +1331,7 @@ func scanUser(row scanner) (domain.User, error) {
 func watchSelect() string {
 	return `SELECT id, user_id, name, status, city_id, city_name, service_id, service_name, doctor_id, doctor_name, doctor_mode,
 		facility_mode, facility_ids, facility_names, date_from, date_to, next_days, time_windows,
-		check_interval_seconds, last_checked_at, last_success_at, last_error, created_at, updated_at, auto_book FROM watches`
+		check_interval_seconds, last_checked_at, last_success_at, last_error, created_at, updated_at, auto_book, config_version FROM watches`
 }
 
 func scanWatches(rows *sql.Rows) ([]domain.Watch, error) {
@@ -1349,7 +1353,7 @@ func scanWatch(row scanner) (domain.Watch, error) {
 	var dateFrom, dateTo, lastChecked, lastSuccess sql.NullTime
 	err := row.Scan(&watch.ID, &watch.UserID, &watch.Name, &watch.Status, &watch.CityID, &watch.CityName, &watch.ServiceID, &watch.ServiceName,
 		&doctorID, &watch.DoctorName, &watch.DoctorMode, &watch.FacilityMode, &facilityIDs, &facilityNames, &dateFrom, &dateTo, &watch.NextDays,
-		&timeWindows, &watch.CheckIntervalSeconds, &lastChecked, &lastSuccess, &watch.LastError, &watch.CreatedAt, &watch.UpdatedAt, &watch.AutoBook)
+		&timeWindows, &watch.CheckIntervalSeconds, &lastChecked, &lastSuccess, &watch.LastError, &watch.CreatedAt, &watch.UpdatedAt, &watch.AutoBook, &watch.ConfigVersion)
 	if err != nil {
 		return domain.Watch{}, err
 	}

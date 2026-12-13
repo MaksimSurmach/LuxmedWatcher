@@ -3,16 +3,16 @@ package miniapp
 import (
 	"errors"
 	"net/http"
-	"time"
 
+	"github.com/maksimsurmach/luxmed-watcher/internal/core"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
-	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 )
 
 type bookingInput struct {
-	ID      int64
-	Enabled bool
+	ConfigVersion int64
+	ID            int64
+	Enabled       bool
 }
 
 func readBookingInput(w http.ResponseWriter, r *http.Request) (bookingInput, bool) {
@@ -32,16 +32,16 @@ func (d *dashboard) book(w http.ResponseWriter, r *http.Request, user domain.Use
 	if !ok {
 		return
 	}
-	visit, _, err := d.runner.BookSlot(r.Context(), user, input.ID)
+	visit, _, err := core.BookSlot(r.Context(), d.runner, user, input.ID)
 	switch {
-	case errors.Is(err, luxmed.ErrSlotTaken):
+	case errors.Is(err, portal.ErrSlotTaken):
 		reply(w, http.StatusOK, map[string]string{"Status": "taken"})
-	case errors.Is(err, luxmed.ErrBookingInPortal):
+	case errors.Is(err, portal.ErrBookingInPortal):
 		reply(w, http.StatusOK, map[string]string{"Status": "portal"})
-	case errors.Is(err, luxmed.ErrBookingUnknown):
+	case errors.Is(err, portal.ErrBookingUnknown):
 		reply(w, http.StatusOK, map[string]string{"Status": "unknown"})
-	case errors.Is(err, scheduler.ErrNoAccount):
-		dashboardResult(w, nil, luxmed.ErrAuthentication)
+	case errors.Is(err, portal.ErrNoAccount):
+		dashboardResult(w, nil, portal.ErrAuthentication)
 	default:
 		dashboardResult(w, visit, err)
 	}
@@ -50,14 +50,14 @@ func (d *dashboard) book(w http.ResponseWriter, r *http.Request, user domain.Use
 func (d *dashboard) autoBook(w http.ResponseWriter, r *http.Request, user domain.User) {
 	input, ok := readBookingInput(w, r)
 	if ok {
-		dashboardResult(w, nil, d.db.SetWatchAutoBook(r.Context(), user.ID, input.ID, input.Enabled))
+		dashboardResult(w, nil, d.watchService().SetAutoBook(r.Context(), user, input.ID, input.ConfigVersion, input.Enabled))
 	}
 }
 
 func (d *dashboard) reminders(w http.ResponseWriter, r *http.Request, user domain.User) {
 	input, ok := readBookingInput(w, r)
 	if ok {
-		visit, err := d.db.SetBookingReminders(r.Context(), user.ID, input.ID, input.Enabled, time.Now())
+		visit, err := core.UpdateReminders(r.Context(), d.personal, user, input.ID, input.Enabled)
 		dashboardResult(w, visit, err)
 	}
 }

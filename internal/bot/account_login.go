@@ -9,8 +9,8 @@ import (
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
-	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 )
 
 func loginExitCommand(command string) bool {
@@ -27,7 +27,7 @@ func (b *Bot) messageCommand(message *tgbotapi.Message, state *flow) string {
 	if message.Text == "/"+command {
 		return command
 	}
-	if username := b.api.Self.UserName; username != "" && strings.EqualFold(message.Text, "/"+command+"@"+username) {
+	if username := b.username; username != "" && strings.EqualFold(message.Text, "/"+command+"@"+username) {
 		return command
 	}
 	return ""
@@ -82,13 +82,18 @@ func credentialButton(action string) (mode string, revisions *domain.CredentialR
 	return mode, &domain.CredentialRevisions{CredentialRevision: revision, CredentialSaveRevision: save}
 }
 
-// Capture the choice before reading the database or acknowledging the callback.
-func (b *Bot) selectChrome(telegramID int64, action string) *storage.ChromeChoice {
+// Resolve the private Telegram subject to the same owner used by other
+// channels before acknowledging a click or canceling a credential attempt.
+func (b *Bot) selectChrome(ctx context.Context, telegramID int64, action string) *access.ChromeChoice {
 	mode, revisions := credentialButton(action)
-	if revisions == nil || (mode != "chrome" && mode != "switch") || b.cfg.Browsers[telegramID] == nil {
+	if revisions == nil || (mode != "chrome" && mode != "switch") || b.cfg.Browsers == nil {
 		return nil
 	}
-	return b.db.SelectBrowserLogin(telegramID, "", *revisions, mode == "switch")
+	owner, err := b.db.UserByTelegramID(ctx, telegramID)
+	if err != nil || !owner.IsActive() || b.cfg.Browsers[owner.ProfileKey] == nil {
+		return nil
+	}
+	return b.db.SelectBrowserLogin(owner.ID, "", *revisions, mode == "switch")
 }
 
 type loginNotice struct {
@@ -291,13 +296,13 @@ type loginVerification struct {
 	retry      *flow
 }
 
-func (b *Bot) submitLogin(parent context.Context, user domain.User, creds luxmed.Credentials) {
+func (b *Bot) submitLogin(parent context.Context, user domain.User, creds portal.Credentials) {
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	attempt, err := b.db.StartCredentialAttempt(ctx, user, "")
 	if err != nil {
 		cancel()
 		key := "errors.generic"
-		if errors.Is(err, storage.ErrCredentialAttemptBusy) {
+		if errors.Is(err, access.ErrCredentialAttemptBusy) {
 			key = "watch.browser_busy"
 		}
 		b.send(user, b.catalog.T(user.Locale, key), cancelKeyboard(b.catalog, user.Locale))
@@ -319,7 +324,7 @@ func (b *Bot) submitLogin(parent context.Context, user domain.User, creds luxmed
 			}
 			b.finishLogin(user.TelegramUserID, pending, retry, false)
 		}()
-		err := b.saveLogin(user, creds, attempt)
+		err := b.runner.VerifyCredentialAttempt(user, creds, attempt)
 		verification.err = err
 		if parent.Err() != nil || errors.Is(ctx.Err(), context.Canceled) ||
 			!b.ownsLogin(user.TelegramUserID, pending, false) {
@@ -328,11 +333,11 @@ func (b *Bot) submitLogin(parent context.Context, user domain.User, creds luxmed
 		if err != nil {
 			key := "errors.generic"
 			switch {
-			case errors.Is(err, luxmed.ErrUnavailable), errors.Is(err, context.DeadlineExceeded):
+			case errors.Is(err, portal.ErrUnavailable), errors.Is(err, context.DeadlineExceeded):
 				key = "errors.luxmed_unavailable"
-			case errors.Is(err, luxmed.ErrAuthentication):
+			case errors.Is(err, portal.ErrAuthentication):
 				key = "errors.auth_failed"
-			case errors.Is(err, luxmed.ErrBrowserBusy):
+			case errors.Is(err, portal.ErrBrowserBusy):
 				key = "watch.browser_busy"
 			}
 			retry = b.deliverLoginNotice(&loginNotice{
@@ -429,21 +434,4 @@ func (b *Bot) replaceCredentialFlowLocked(telegramID int64, next *flow) bool {
 		b.credentialFlows[telegramID] = next
 	}
 	return previous != nil
-}
-
-func (b *Bot) saveLogin(user domain.User, creds luxmed.Credentials, attempt *storage.CredentialAttempt) error {
-	if b.runner != nil {
-		return b.runner.VerifyCredentialAttempt(user, creds, attempt)
-	}
-	// A bot without a runner is used by the standalone bot tests.
-	defer attempt.Finish()
-	ctx := attempt.Context()
-	if err := b.db.PrepareCredentialAttempt(ctx, b.cryptor, user, creds, attempt); err != nil {
-		return err
-	}
-	if err := b.newClient(false).Authenticate(ctx, creds); err != nil {
-		return err
-	}
-	_, err := b.db.SaveCredentialAttempt(ctx, attempt)
-	return err
 }

@@ -2,6 +2,7 @@ package ratings
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -11,8 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maksimsurmach/luxmed-watcher/adapters/sqlite"
+	"github.com/maksimsurmach/luxmed-watcher/adapters/znanylekarz"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
 )
 
 const sample = `<script type="application/ld+json">
@@ -29,29 +31,30 @@ type transport func(*http.Request) (*http.Response, error)
 
 func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func testService(t *testing.T, status int, body string) (*Service, *atomic.Int32) {
+func testService(t *testing.T, status int, body string) (*Service, *atomic.Int32, *sqlite.DB) {
 	t.Helper()
-	db, err := storage.Open(t.Context(), filepath.Join(t.TempDir(), "ratings.sqlite"))
+	db, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "ratings.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
 	enableTestRatings(t, db)
-	s := New(t.Context(), db)
+	s := New(t.Context(), db, &znanylekarz.Client{})
+	t.Cleanup(s.Close)
 	calls := new(atomic.Int32)
-	s.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+	s.provider.(*znanylekarz.Client).Transport = transport(func(r *http.Request) (*http.Response, error) {
 		calls.Add(1)
 		if r.Method != "GET" || r.URL.String() != profileBase+"anna-zuk" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.Body != nil {
 			t.Errorf("unexpected profile request %v", r.URL)
 		}
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"Location": {"https://example.org/"}}}, nil
 	})
-	return s, calls
+	return s, calls, db
 }
 
 var enabled = domain.User{ID: 1, Ratings: domain.RatingSettings{Enabled: true, ZnanyLekarz: true}, Status: domain.UserStatusActive}
 
-func enableTestRatings(t *testing.T, db *storage.DB) {
+func enableTestRatings(t *testing.T, db *sqlite.DB) {
 	t.Helper()
 	u, err := db.UpsertTelegramUser(t.Context(), domain.User{TelegramUserID: 1, Status: domain.UserStatusActive})
 	if err != nil || u.ID != enabled.ID {
@@ -66,7 +69,7 @@ var watch = domain.Watch{DoctorMode: domain.DoctorModeExact, DoctorName: "lek. A
 
 func TestSharedProfileAndIdentity(t *testing.T) {
 	ctx := t.Context()
-	s, calls := testService(t, 200, sample)
+	s, calls, db := testService(t, 200, sample)
 	for _, prefs := range []domain.RatingSettings{{ZnanyLekarz: true}, {Enabled: true}} {
 		if s.ForWatch(ctx, domain.User{ID: enabled.ID, Ratings: prefs}, watch) != nil {
 			t.Fatal("disabled rating")
@@ -85,8 +88,8 @@ func TestSharedProfileAndIdentity(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	restarted := New(ctx, s.db)
-	restarted.client = s.client
+	restarted := New(ctx, db, s.provider)
+	t.Cleanup(restarted.Close)
 	items := make([]domain.AppointmentHistory, 6)
 	for i := range items {
 		items[i].DoctorName = "Anna Żuk"
@@ -106,10 +109,10 @@ func TestSharedProfileAndIdentity(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Errorf("got %d requests", calls.Load())
 	}
-	if _, err := s.db.DoctorProfile(ctx, source, "anna-zuk", time.Now().Add(6*24*time.Hour)); err != nil {
+	if _, err := db.DoctorProfile(ctx, source, "anna-zuk", time.Now().Add(6*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.db.SaveDoctorProfile(ctx, source, "anna-zuk", "{}", time.Now().Add(-time.Hour)); err != nil {
+	if err := db.SaveDoctorProfile(ctx, source, "anna-zuk", "{}", time.Now().Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if restarted.ForWatch(ctx, enabled, watch) == nil || calls.Load() != 2 {
@@ -134,7 +137,7 @@ func TestMissAndFailureCooldown(t *testing.T) {
 		{"limited", 429, "", time.Hour},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, calls := testService(t, tc.status, tc.body)
+			s, calls, db := testService(t, tc.status, tc.body)
 			ctx := t.Context()
 			for range 2 {
 				if r := s.ForWatch(ctx, enabled, watch); r != nil {
@@ -144,10 +147,10 @@ func TestMissAndFailureCooldown(t *testing.T) {
 			if calls.Load() != 1 {
 				t.Errorf("requests: %d", calls.Load())
 			}
-			if _, err := s.db.DoctorProfile(ctx, source, "anna-zuk", time.Now().Add(tc.ttl-time.Minute)); err != nil {
+			if _, err := db.DoctorProfile(ctx, source, "anna-zuk", time.Now().Add(tc.ttl-time.Minute)); err != nil {
 				t.Error(err)
 			}
-			if _, err := s.db.DoctorProfile(ctx, source, "anna-zuk", time.Now().Add(tc.ttl+time.Minute)); err == nil {
+			if _, err := db.DoctorProfile(ctx, source, "anna-zuk", time.Now().Add(tc.ttl+time.Minute)); err == nil {
 				t.Error("entry never expires")
 			}
 			if tc.status == 429 {
@@ -161,10 +164,10 @@ func TestMissAndFailureCooldown(t *testing.T) {
 }
 
 func TestSlowProviderDoesNotHoldDelivery(t *testing.T) {
-	s, _ := testService(t, 200, sample)
+	s, _, _ := testService(t, 200, sample)
 	started, release := make(chan struct{}), make(chan struct{})
-	rt := s.client.Transport
-	s.client.Transport = transport(func(r *http.Request) (*http.Response, error) { close(started); <-release; return rt.RoundTrip(r) })
+	rt := s.provider.(*znanylekarz.Client).Transport
+	s.provider.(*znanylekarz.Client).Transport = transport(func(r *http.Request) (*http.Response, error) { close(started); <-release; return rt.RoundTrip(r) })
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan *domain.DoctorRating, 1)
@@ -208,7 +211,7 @@ func TestPolishConsultations(t *testing.T) {
 }
 
 func TestKnownNamesakesSuppressCachedRatings(t *testing.T) {
-	s, calls := testService(t, 200, sample)
+	s, calls, _ := testService(t, 200, sample)
 	ctx := t.Context()
 	w := watch
 	w.CityID = 1
@@ -236,7 +239,7 @@ func TestKnownNamesakesSuppressCachedRatings(t *testing.T) {
 }
 
 func TestWatchListOnlyReadsLocalProfiles(t *testing.T) {
-	s, calls := testService(t, 200, sample)
+	s, calls, _ := testService(t, 200, sample)
 	ctx := t.Context()
 	other := watch
 	other.DoctorName = "Anna Kowalska"
@@ -263,7 +266,7 @@ func TestWatchListOnlyReadsLocalProfiles(t *testing.T) {
 }
 
 func TestUnknownServiceDoesNotContactProvider(t *testing.T) {
-	s, calls := testService(t, 200, sample)
+	s, calls, _ := testService(t, 200, sample)
 	w := watch
 	w.ServiceName = "USG jamy brzusznej"
 	if s.ForWatch(t.Context(), enabled, w) != nil {
@@ -277,7 +280,7 @@ func TestUnknownServiceDoesNotContactProvider(t *testing.T) {
 }
 
 func TestQueuedLookupStopsAfterOptOut(t *testing.T) {
-	s, calls := testService(t, 200, sample)
+	s, calls, db := testService(t, 200, sample)
 	ctx := t.Context()
 	// Hold the next request behind the rate limiter, then disable its source.
 	if !s.limit.Allow() {
@@ -293,14 +296,14 @@ func TestQueuedLookupStopsAfterOptOut(t *testing.T) {
 		t.Fatal("lookup did not queue")
 	}
 	changes := domain.RatingChanges{ZnanyLekarz: new(false)}
-	if _, err := s.db.UpdateRatings(ctx, enabled.ID, changes); err != nil {
+	if _, err := db.UpdateRatings(ctx, enabled.ID, changes); err != nil {
 		t.Fatal(err)
 	}
 	s.SettingsChanged(enabled.ID, changes)
 	if r := <-done; r != nil || calls.Load() != 0 {
 		t.Fatal("queued request contacted a disabled source")
 	}
-	if _, err := s.db.UpdateRatings(ctx, enabled.ID, domain.RatingChanges{ZnanyLekarz: new(true)}); err != nil {
+	if _, err := db.UpdateRatings(ctx, enabled.ID, domain.RatingChanges{ZnanyLekarz: new(true)}); err != nil {
 		t.Fatal(err)
 	}
 	if r := s.ForWatch(ctx, enabled, watch); r == nil || calls.Load() != 1 {
@@ -309,11 +312,11 @@ func TestQueuedLookupStopsAfterOptOut(t *testing.T) {
 }
 
 func TestOptOutDuringConnection(t *testing.T) {
-	s, calls := testService(t, 200, sample)
+	s, calls, db := testService(t, 200, sample)
 	ctx := t.Context()
 	connected := make(chan context.Context, 1)
-	base := s.client.Transport
-	s.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+	base := s.provider.(*znanylekarz.Client).Transport
+	s.provider.(*znanylekarz.Client).Transport = transport(func(r *http.Request) (*http.Response, error) {
 		connected <- r.Context()
 		<-r.Context().Done()
 		return nil, r.Context().Err()
@@ -332,7 +335,7 @@ func TestOptOutDuringConnection(t *testing.T) {
 	if request.Err() != nil {
 		t.Fatal("unrelated change canceled lookup")
 	}
-	if _, err := s.db.UpdateRatings(ctx, enabled.ID, changes); err != nil {
+	if _, err := db.UpdateRatings(ctx, enabled.ID, changes); err != nil {
 		t.Fatal(err)
 	}
 	s.SettingsChanged(enabled.ID, changes)
@@ -342,11 +345,11 @@ func TestOptOutDuringConnection(t *testing.T) {
 	if r := <-done; r != nil {
 		t.Fatal("canceled lookup returned rating")
 	}
-	s.client.Transport = base
+	s.provider.(*znanylekarz.Client).Transport = base
 	if r := s.ForWatch(ctx, enabled, watch); r != nil || calls.Load() != 0 {
 		t.Fatal("stale preferences bypassed opt-out")
 	}
-	if _, err := s.db.UpdateRatings(ctx, enabled.ID, domain.RatingChanges{Enabled: new(true)}); err != nil {
+	if _, err := db.UpdateRatings(ctx, enabled.ID, domain.RatingChanges{Enabled: new(true)}); err != nil {
 		t.Fatal(err)
 	}
 	if r := s.ForWatch(ctx, enabled, watch); r == nil || calls.Load() != 1 {
@@ -355,9 +358,9 @@ func TestOptOutDuringConnection(t *testing.T) {
 }
 
 func TestProviderCooldownAppliesToQueuedRequests(t *testing.T) {
-	s, _ := testService(t, http.StatusTooManyRequests, "")
+	s, _, _ := testService(t, http.StatusTooManyRequests, "")
 	var requests atomic.Int32
-	s.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+	s.provider.(*znanylekarz.Client).Transport = transport(func(r *http.Request) (*http.Response, error) {
 		requests.Add(1)
 		return &http.Response{StatusCode: http.StatusTooManyRequests, Body: http.NoBody}, nil
 	})
@@ -381,9 +384,9 @@ func (b optOutBody) Close() error {
 }
 
 func TestOptOutDoesNotDiscardProviderCooldown(t *testing.T) {
-	s, _ := testService(t, http.StatusTooManyRequests, "")
-	s.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
-		// The provider's status is already known when fetchProfile closes the body.
+	s, _, _ := testService(t, http.StatusTooManyRequests, "")
+	s.provider.(*znanylekarz.Client).Transport = transport(func(r *http.Request) (*http.Response, error) {
+		// The provider's status is already known when the adapter closes the body.
 		body := optOutBody{http.NoBody, func() {
 			s.SettingsChanged(enabled.ID, domain.RatingChanges{Enabled: new(false)})
 		}}
@@ -392,4 +395,64 @@ func TestOptOutDoesNotDiscardProviderCooldown(t *testing.T) {
 	if r := s.ForWatch(t.Context(), enabled, watch); r != nil || s.retryAfter.Load() < time.Now().Add(59*time.Minute).Unix() {
 		t.Fatal("cancellation lost the provider's 429")
 	}
+}
+
+type unavailableCache struct{ Store }
+
+func (unavailableCache) DoctorProfile(context.Context, string, string, time.Time) (string, error) {
+	return "", errors.New("profile cache unavailable")
+}
+
+func TestCacheOutageSuppressesProviderLookup(t *testing.T) {
+	s := New(t.Context(), unavailableCache{}, &znanylekarz.Client{})
+	s.provider.(*znanylekarz.Client).Transport = transport(func(*http.Request) (*http.Response, error) {
+		t.Error("external lookup on cache outage")
+		return nil, errors.New("offline")
+	})
+	if got := s.ForWatch(t.Context(), enabled, watch); got != nil {
+		t.Fatalf("unexpected rating: %v", got)
+	}
+}
+
+func TestCloseDrainsSharedLookupAfterDisplayCancellation(t *testing.T) {
+	s, _, _ := testService(t, 200, sample)
+	started, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	s.provider.(*znanylekarz.Client).Transport = transport(func(r *http.Request) (*http.Response, error) {
+		close(started)
+		<-r.Context().Done()
+		close(cancelled)
+		<-release
+		return nil, r.Context().Err()
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	display := make(chan struct{})
+	go func() { defer close(display); s.ForWatch(ctx, enabled, watch) }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("lookup did not start")
+	}
+	cancel()
+	<-display
+	closed := make(chan struct{})
+	go func() { s.Close(); close(closed) }()
+	select {
+	case <-cancelled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("lookup was not cancelled")
+	}
+	select {
+	case <-closed:
+		t.Fatal("Close returned before the transport exited")
+	default:
+	}
+	unblock()
+	<-closed
+	if s.startLookup(func() { t.Error("new worker after shutdown") }) {
+		t.Fatal("accepted lookup after shutdown")
+	}
+	s.Close()
 }

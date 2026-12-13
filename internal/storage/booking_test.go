@@ -40,6 +40,10 @@ func TestBookingPersistenceAndReminders(t *testing.T) {
 		if _, err = db.ClaimBooking(ctx, user, watch, slot, true); !errors.Is(err, sql.ErrNoRows) {
 			t.Fatalf("duplicate claim = %v", err)
 		}
+		// Late provider results must use the persisted attempt, even if a
+		// caller no longer has the original time or automation flag.
+		booked.DateTime = time.Time{}
+		watch.AutoBook = false
 		if err = db.FinishBooking(ctx, booked, watch, "confirmed-by-provider", now); err != nil {
 			t.Fatal(err)
 		}
@@ -142,8 +146,8 @@ func TestBookingWithEditedSearchAndMissedReminder(t *testing.T) {
 		must(db.FinishBooking(ctx, booking, original, "confirmed", now.Add(4*time.Minute)))
 		current, err := db.Watch(ctx, watchID)
 		must(err)
-		if current.Status != domain.WatchStatusActive || !current.AutoBook {
-			t.Fatalf("a late confirmation stopped an edited watch: %+v", current)
+		if current.Status != domain.WatchStatusActive || current.AutoBook {
+			t.Fatalf("a late confirmation changed an edited watch or restored its old consent: %+v", current)
 		}
 		notice, err = db.ClaimBookingMessage(ctx, now.Add(4*time.Minute))
 		must(err)
@@ -164,5 +168,57 @@ func TestBookingWithEditedSearchAndMissedReminder(t *testing.T) {
 		if notice.Kind != "two_hours" {
 			t.Fatalf("missing future reminder after re-enabling: %+v", notice)
 		}
+	})
+}
+
+func TestClaimBookingRechecksSlotAfterPortalLookup(t *testing.T) {
+	testStores(t, func(t *testing.T, ctx context.Context, db *DB) {
+		must := func(err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		user, err := db.ProvisionIdentity(ctx, "site", "subject", 0, "en")
+		must(err)
+		watchFor := func() domain.Watch {
+			id, err := db.CreateWatch(ctx, domain.Watch{UserID: user.ID, AutoBook: true})
+			must(err)
+			w, err := db.Watch(ctx, id)
+			must(err)
+			return w
+		}
+		w := watchFor()
+		other := watchFor()
+		add := func(fp string, delta time.Duration) domain.AppointmentHistory {
+			slot, _, err := db.UpsertAppointmentHistory(ctx, w.ID, domain.Appointment{Fingerprint: fp, DateTime: time.Now().UTC().Add(delta)})
+			must(err)
+			return slot
+		}
+		unavailable := func(watch domain.Watch, slot domain.AppointmentHistory) {
+			t.Helper()
+			for _, auto := range []bool{false, true} {
+				if _, err := db.ClaimBooking(ctx, user, watch, slot, auto); !errors.Is(err, sql.ErrNoRows) {
+					t.Fatalf("claimed unavailable slot %d for watch %d (auto=%t): %v", slot.ID, watch.ID, auto, err)
+				}
+			}
+		}
+		slot := add("current", time.Hour)
+		unavailable(other, slot)
+		stale := slot
+		stale.Fingerprint = "changed"
+		unavailable(w, stale)
+		must(db.HideAppointmentHistory(ctx, user.ID, slot.ID))
+		unavailable(w, slot)
+		unavailable(w, add("past", -time.Hour))
+		legacy := add("legacy", time.Hour)
+		legacy.LegacyFingerprint, legacy.Fingerprint = legacy.Fingerprint, "canonical"
+		booking, err := db.ClaimBooking(ctx, user, w, legacy, false)
+		must(err)
+		if !booking.DateTime.Equal(legacy.DateTime) {
+			t.Fatal("booking changed slot time")
+		}
+		legacy.Fingerprint = "legacy"
+		unavailable(w, legacy)
 	})
 }

@@ -10,8 +10,9 @@ import (
 	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/maksimsurmach/luxmed-watcher/internal/core"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 )
 
 const historyPageSize = 5
@@ -88,17 +89,9 @@ func (b *Bot) sendHistoryPage(
 	}
 	var bookable map[int64]bool
 	if b.runner != nil {
-		ids := make([]int64, 0, len(items))
-		for _, item := range items {
-			ids = append(ids, item.ID)
-		}
-		current, err := b.db.HistoryByIDs(ctx, user.ID, now, ids)
-		if err == nil {
-			bookable = make(map[int64]bool, len(current))
-			for _, item := range current {
-				bookable[item.ID] = true
-			}
-		}
+		history := core.History{Source: b.db, UserID: user.ID, AsOf: now}
+		// A failed availability check still permits viewing past visits.
+		bookable, _ = history.Bookable(ctx, items)
 	}
 	b.cfg.Ratings.Enrich(ctx, user, items)
 	var lines []string
@@ -108,7 +101,7 @@ func (b *Bot) sendHistoryPage(
 	var hide []tgbotapi.InlineKeyboardButton
 	for i, item := range items {
 		when := b.slotDateTime(user.Locale, item.DateTime)
-		if item.DateTime.Before(now) && item.DateTime.In(luxmed.Location()).Year() != now.In(luxmed.Location()).Year() {
+		if item.DateTime.Before(now) && item.DateTime.In(model.Location()).Year() != now.In(model.Location()).Year() {
 			when = appointmentDateTime(user.Locale, item.DateTime)
 		}
 		var details []string

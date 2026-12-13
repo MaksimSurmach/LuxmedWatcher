@@ -11,6 +11,7 @@ import (
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
 )
 
 type bookingTestClient struct {
@@ -30,8 +31,11 @@ func TestAutoBooksFirstSlotThatCanBeConfirmed(t *testing.T) {
 	}
 	var observed int
 	runner.ObserveDoctors = func(items []domain.Appointment) { observed = len(items) }
-	watch.NextDays, watch.AutoBook = 14, true
+	watch.NextDays = 14
 	if err := db.UpdateWatch(ctx, watch); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetWatchAutoBook(ctx, watch.UserID, watch.ID, watch.ConfigVersion+1, true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -147,12 +151,13 @@ func TestManualBookingHonorsRetryAfterAndWithdrawsMissingSlot(t *testing.T) {
 }
 
 func TestAutoBookingBoundsAttemptsAndSkipsRejectedSlots(t *testing.T) {
-	runner, db, watch := testRunner(t, notifyFunc(func(context.Context, domain.User, domain.Watch, []domain.AppointmentHistory, int) (int, error) {
-		return 101, nil
-	}))
+	runner, db, watch := testRunner(t, nil)
 	ctx := t.Context()
-	watch.NextDays, watch.AutoBook = 14, true
+	watch.NextDays = 14
 	if err := db.UpdateWatch(ctx, watch); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetWatchAutoBook(ctx, watch.UserID, watch.ID, watch.ConfigVersion+1, true); err != nil {
 		t.Fatal(err)
 	}
 	var slots []domain.Appointment
@@ -188,5 +193,81 @@ func TestAutoBookingBoundsAttemptsAndSkipsRejectedSlots(t *testing.T) {
 	}
 	if !slices.Equal(tried, []string{"0", "1", "2", "3"}) {
 		t.Fatalf("second pass retried excluded slots: %v", tried)
+	}
+}
+
+func TestAutoBookingDoesNotReleaseHeldBatchOnPartialSearch(t *testing.T) {
+	runner, db, watch := testRunner(t, nil)
+	ctx := t.Context()
+	if err := db.SetWatchAutoBook(ctx, watch.UserID, watch.ID, watch.ConfigVersion, true); err != nil {
+		t.Fatal(err)
+	}
+	slot := domain.Appointment{Fingerprint: "partial", DateTime: time.Now().Add(28 * time.Hour)}
+	var partial = true
+	runner.newClient = func(bool) luxmed.Client {
+		return &fakeLuxMed{search: func(context.Context) ([]domain.Appointment, error) {
+			if partial {
+				return []domain.Appointment{slot}, luxmed.ErrPartialResults
+			}
+			return []domain.Appointment{slot}, nil
+		}}
+	}
+	if err := runner.CheckWatch(ctx, watch); !errors.Is(err, luxmed.ErrPartialResults) {
+		t.Fatalf("partial search: %v", err)
+	}
+	if _, items := claimSlots(t, db, time.Now(), delivery.Accepted); len(items) > 0 {
+		t.Fatal("released incomplete batch")
+	}
+	partial = false
+	if err := runner.CheckWatch(ctx, watch); err != nil {
+		t.Fatal(err)
+	}
+	if _, items := claimSlots(t, db, time.Now(), delivery.Accepted); len(items) != 1 {
+		t.Fatal("lost batch after complete search")
+	}
+}
+
+func TestHiddenDuringManualRecheckNeverReachesBooking(t *testing.T) {
+	runner, db, watch := testRunner(t, nil)
+	ctx := t.Context()
+	app := domain.Appointment{Fingerprint: "slot", BookingDetails: []byte("{}"), DateTime: time.Now().Add(24 * time.Hour)}
+	slot, _, err := db.UpsertAppointmentHistory(ctx, watch.ID, app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := db.UserByID(ctx, watch.UserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden := false
+	runner.newClient = func(bool) luxmed.Client {
+		return &bookingTestClient{
+			fakeLuxMed: fakeLuxMed{search: func(ctx context.Context) ([]domain.Appointment, error) {
+				if err := db.HideAppointmentHistory(ctx, user.ID, slot.ID); err != nil {
+					t.Fatal(err)
+				}
+				hidden = true
+				return []domain.Appointment{app}, nil
+			}},
+			book: func(domain.Appointment) (string, error) {
+				t.Fatal("sent a booking for a hidden slot")
+				return "", nil
+			},
+		}
+	}
+	if _, _, err := runner.BookSlot(ctx, user, slot.ID); err == nil || !hidden {
+		t.Fatalf("expected rejected claim after hiding slot: hidden=%v err=%v", hidden, err)
+	}
+}
+
+func TestBookingMatchesLegacyFingerprintOnlyAtSameAddress(t *testing.T) {
+	slot := domain.AppointmentHistory{Appointment: domain.Appointment{Fingerprint: "old", Address: "Street 12"}}
+	fresh := domain.Appointment{Fingerprint: "new", LegacyFingerprint: "old", Address: "Street 13"}
+	if matchesBookingSlot(slot, fresh) {
+		t.Fatal("different clinic matched a legacy slot")
+	}
+	fresh.Address = " Street   12 "
+	if !matchesBookingSlot(slot, fresh) {
+		t.Fatal("same clinic did not match a legacy slot")
 	}
 }

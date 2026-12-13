@@ -13,9 +13,12 @@ import (
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 )
 
 type Config struct {
+	Bindings               []Binding
+	RecoverEpoch           int64
 	TelegramToken          string
 	DatabasePath           string
 	DatabaseURL            string
@@ -41,6 +44,8 @@ type Config struct {
 	MiniAppTicketKey       string
 	ControlKey             string
 	ControlTelegramID      int64
+	ControlIssuer          string
+	ControlSubject         string
 }
 
 func LoadConfig() (Config, error) {
@@ -73,13 +78,23 @@ func LoadConfig() (Config, error) {
 		return Config{}, err
 	}
 	cfg.MasterKey = key
+	cfg.Bindings, err = parseBindings(os.Getenv("WATCHER_IDENTITIES"))
+	if err != nil {
+		return Config{}, err
+	}
+	if raw := os.Getenv("WATCHER_RECOVER_OWNER_EPOCH"); raw != "" {
+		cfg.RecoverEpoch, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || cfg.RecoverEpoch <= 0 {
+			return Config{}, fmt.Errorf("expected a positive WATCHER_RECOVER_OWNER_EPOCH")
+		}
+	}
 
 	cfg.BrowserRoutes, err = luxmed.ParseBrowserRoutes(os.Getenv("LUXMED_BROWSER_ROUTES"))
 	if err != nil {
 		return Config{}, err
 	}
 	if os.Getenv("LUXMED_BROWSER_SHARED") == "1" {
-		if cfg.BrowserRoutes != nil || !luxmed.ValidTicketKey(cfg.BrowserWorkerKey) {
+		if cfg.BrowserRoutes != nil || !security.ValidTicketKey(cfg.BrowserWorkerKey) {
 			return Config{}, fmt.Errorf("shared workers require LUXMED_WORKER_KEY and account IDs")
 		}
 		cfg.BrowserRoutes, err = luxmed.SharedBrowserRoutes(cfg.BrowserAPIURL, os.Getenv("LUXMED_BROWSER_VIEWER_URL"),
@@ -100,34 +115,27 @@ func LoadConfig() (Config, error) {
 	}
 	if cfg.BrowserRoutes != nil {
 		adminAssigned := false
+		for _, b := range cfg.Bindings {
+			if b.Profile == 0 {
+				continue
+			}
+			if _, ok := cfg.BrowserRoutes[b.Profile]; !ok || cfg.AdminTelegramIDs[b.Profile] && b.TelegramID == 0 {
+				return Config{}, fmt.Errorf("profile requires a distinct browser route")
+			}
+			adminAssigned = true
+		}
 		for id := range cfg.AdminTelegramIDs {
 			_, assigned := cfg.BrowserRoutes[id]
 			adminAssigned = adminAssigned || assigned
 		}
-		if cfg.MiniAppURL == "" || !adminAssigned || !luxmed.ValidTicketKey(cfg.MiniAppTicketKey) {
-			return Config{}, fmt.Errorf("browser routes require the Mini App, a browser assigned to an admin and a 32-byte hex LUXMED_INTERNAL_KEY")
+		if cfg.MiniAppURL == "" || !adminAssigned || !security.ValidTicketKey(cfg.MiniAppTicketKey) {
+			return Config{}, fmt.Errorf("browser routes require the Mini App, an assigned browser profile and a 32-byte hex LUXMED_INTERNAL_KEY")
 		}
 	}
-	if cfg.ControlKey != "" {
-		if !luxmed.ValidTicketKey(cfg.ControlKey) {
-			return Config{}, fmt.Errorf("LUXMED_CONTROL_KEY must be a 32-byte hex key")
-		}
-		if raw := strings.TrimSpace(os.Getenv("LUXMED_CONTROL_TELEGRAM_ID")); raw != "" {
-			cfg.ControlTelegramID, err = strconv.ParseInt(raw, 10, 64)
-			if err != nil || cfg.ControlTelegramID <= 0 {
-				return Config{}, fmt.Errorf("invalid LUXMED_CONTROL_TELEGRAM_ID")
-			}
-		} else if len(cfg.AdminTelegramIDs) == 1 {
-			for id := range cfg.AdminTelegramIDs {
-				cfg.ControlTelegramID = id
-			}
-		} else {
-			return Config{}, fmt.Errorf("set LUXMED_CONTROL_TELEGRAM_ID to the assigned account")
-		}
+	if err := cfg.configureControl(); err != nil {
+		return Config{}, err
 	}
-	if cfg.TelegramToken == "" {
-		return Config{}, fmt.Errorf("TELEGRAM_BOT_TOKEN is required")
-	}
+
 	if !slices.Contains(i18n.SupportedLocales, cfg.DefaultLocale) {
 		return Config{}, fmt.Errorf("DEFAULT_LOCALE must be one of %s", strings.Join(i18n.SupportedLocales, ", "))
 	}
@@ -143,6 +151,48 @@ func LoadConfig() (Config, error) {
 		cfg.DefaultInterval = cfg.MinimumInterval
 	}
 	return cfg, nil
+}
+
+// A provider subject is opaque. Never normalize it, parse it as a Telegram ID,
+// or fall back to the sole admin when either half of the pair was supplied.
+func (cfg *Config) configureControl() error {
+	issuer, subject := os.Getenv("WATCHER_CONTROL_ISSUER"), os.Getenv("WATCHER_CONTROL_SUBJECT")
+	telegramID := strings.TrimSpace(os.Getenv("LUXMED_CONTROL_TELEGRAM_ID"))
+	if cfg.ControlKey == "" && issuer == "" && subject == "" {
+		return nil
+	}
+	if !security.ValidTicketKey(cfg.ControlKey) {
+		return fmt.Errorf("LUXMED_CONTROL_KEY must be a 32-byte hex key")
+	}
+	if issuer != "" || subject != "" {
+		if telegramID != "" || issuer == "" || subject == "" {
+			return fmt.Errorf("set WATCHER_CONTROL_ISSUER and WATCHER_CONTROL_SUBJECT together without LUXMED_CONTROL_TELEGRAM_ID")
+		}
+		for _, b := range cfg.Bindings {
+			if b.Issuer == issuer && b.Subject == subject && b.Profile > 0 {
+				if _, ok := cfg.BrowserRoutes[b.Profile]; ok {
+					cfg.ControlIssuer, cfg.ControlSubject = issuer, subject
+					return nil
+				}
+			}
+		}
+		return fmt.Errorf("control identity must match WATCHER_IDENTITIES with an assigned browser profile")
+	}
+	if telegramID != "" {
+		id, err := strconv.ParseInt(telegramID, 10, 64)
+		if err != nil || id <= 0 {
+			return fmt.Errorf("invalid LUXMED_CONTROL_TELEGRAM_ID")
+		}
+		cfg.ControlTelegramID = id
+		return nil
+	}
+	if len(cfg.AdminTelegramIDs) != 1 {
+		return fmt.Errorf("set LUXMED_CONTROL_TELEGRAM_ID or both WATCHER_CONTROL_ISSUER and WATCHER_CONTROL_SUBJECT")
+	}
+	for id := range cfg.AdminTelegramIDs {
+		cfg.ControlTelegramID = id
+	}
+	return nil
 }
 
 func envString(key, fallback string) string {

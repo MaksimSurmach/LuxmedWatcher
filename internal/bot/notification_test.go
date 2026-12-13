@@ -14,6 +14,7 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 )
 
 var widgetButton = regexp.MustCompile(`<button[^>]*data-callback="([^"]+)"[^>]*>([^<]+)</button>`)
@@ -131,9 +132,9 @@ func TestMultiSlotNotificationShowsCouponsAndHistoryListsAddresses(t *testing.T)
 		fmt.Fprint(w, `{"ok":true,"result":{"message_id":7}}`)
 	})
 	user := createUser(t, b, 101, domain.UserStatusActive)
-	b.cfg.Browsers = map[int64]*luxmed.Browser{101: {}}
+	b.cfg.Browsers = viewer.Profiles{101: &luxmed.Browser{}}
 	var err error
-	if b.cfg.MiniApp, err = luxmed.NewMiniApp("http://localhost", "https://app.example", ""); err != nil {
+	if b.cfg.MiniApp, err = viewer.New("http://localhost", "https://app.example", ""); err != nil {
 		t.Fatal(err)
 	}
 	watchID, err := b.db.CreateWatch(ctx, domain.Watch{UserID: user.ID, Name: "W", CityID: 1, ServiceID: 12, CheckIntervalSeconds: 300})
@@ -148,7 +149,7 @@ func TestMultiSlotNotificationShowsCouponsAndHistoryListsAddresses(t *testing.T)
 	for i := range items {
 		items[i].Fingerprint = fmt.Sprint("f", i)
 		items[i].Appointment.Fingerprint = items[i].Fingerprint
-		if _, _, err := b.db.UpsertAppointmentHistory(ctx, watchID, items[i].Appointment); err != nil {
+		if _, _, err := b.testDB().UpsertAppointmentHistory(ctx, watchID, items[i].Appointment); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -226,7 +227,7 @@ func TestAllOptionsCallbackShowsAvailableSlotsFromItsNotification(t *testing.T) 
 	}
 	insert := func(watchID int64, name string, at time.Time) domain.AppointmentHistory {
 		t.Helper()
-		h, _, err := b.db.UpsertAppointmentHistory(ctx, watchID, domain.Appointment{
+		h, _, err := b.testDB().UpsertAppointmentHistory(ctx, watchID, domain.Appointment{
 			Fingerprint: name, DateTime: at, CityName: "Warsaw", FacilityName: "Clinic",
 			DoctorName: "Dr A", Address: name,
 		})
@@ -248,7 +249,7 @@ func TestAllOptionsCallbackShowsAvailableSlotsFromItsNotification(t *testing.T) 
 	for i := range 5 {
 		previous = append(previous, insert(watch.ID, fmt.Sprintf("Previously shown %d", i), now.Add(time.Duration(i+1)*time.Minute)))
 	}
-	if err := b.db.MarkNotifications(ctx, previous, 6, domain.NotificationStatusSent, ""); err != nil {
+	if err := b.testDB().MarkNotifications(ctx, previous, 6, domain.NotificationStatusSent, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -271,14 +272,14 @@ func TestAllOptionsCallbackShowsAvailableSlotsFromItsNotification(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := b.db.MarkNotifications(ctx, append(batch, otherWatch), notificationID, domain.NotificationStatusSent, ""); err != nil {
+	if err := b.testDB().MarkNotifications(ctx, append(batch, otherWatch), notificationID, domain.NotificationStatusSent, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.db.MarkMissingAppointments(ctx, watch.ID, time.Now().Add(time.Second), time.Time{}); err != nil {
+	if err := b.testDB().MarkMissingAppointments(ctx, watch.ID, time.Now().Add(time.Second), time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, item := range append(append(previous, items...), past) {
-		if _, _, err := b.db.UpsertAppointmentHistory(ctx, watch.ID, item.Appointment); err != nil {
+		if _, _, err := b.testDB().UpsertAppointmentHistory(ctx, watch.ID, item.Appointment); err != nil {
 			t.Fatal(err)
 		}
 	}

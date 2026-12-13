@@ -15,7 +15,8 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 )
 
 type telegramUpdate struct {
@@ -48,12 +49,12 @@ func (b *Bot) getUpdates(config tgbotapi.UpdateConfig) ([]telegramUpdate, error)
 
 func (b *Bot) handleWidgetQuery(ctx context.Context, query *widgetQuery) {
 	if query.ID == "" || query.MessageID <= 0 || query.WidgetID != "" || query.Type.Type != "data" ||
-		!privateChat(query.Chat, query.From) || (b.cfg.Browsers != nil && b.cfg.Browsers[query.From.ID] == nil) ||
+		!privateChat(query.Chat, query.From) || !b.permittedChat(ctx, query.From.ID) ||
 		!validWidgetAction(query.Data) {
 		return
 	}
 	defer b.deliverDeleteWarnings(query.From.ID, b.readyDeleteWarning(query.From.ID))
-	attempt := b.selectChrome(query.From.ID, query.Data)
+	attempt := b.selectChrome(ctx, query.From.ID, query.Data)
 	ctx, data := actionContext(ctx, query.Data, query.MessageID)
 	params := tgbotapi.Params{"widget_query_id": query.ID}
 	action, _ := bookingCallback(data)
@@ -92,6 +93,14 @@ func validWidgetAction(action string) bool {
 	}
 	for _, prefix := range []string{"watch:pause:", "watch:resume:", "watch:show:", "watch:check:", "watch:history:", "watch:edit:", "watch:delete:"} {
 		if value, ok := strings.CutPrefix(action, prefix); ok {
+			if prefix == "watch:pause:" || prefix == "watch:resume:" {
+				raw, revision, ok := strings.Cut(value, ":")
+				v, err := strconv.ParseInt(revision, 36, 64)
+				if !ok || err != nil || v <= 0 {
+					return false
+				}
+				value = raw
+			}
 			id, err := strconv.ParseInt(value, 10, 64)
 			return err == nil && id > 0
 		}
@@ -140,7 +149,7 @@ func (b *Bot) newWidgetCard(locale string, actions [][]miniAppButton) widgetCard
 
 func (b *Bot) newWidgetSlot(user domain.User, item domain.AppointmentHistory) widgetSlot {
 	locale := user.Locale
-	local := item.DateTime.In(luxmed.Location())
+	local := item.DateTime.In(model.Location())
 	place := item.Address
 	if place == "" {
 		place = slotPlace(item).facility
@@ -155,7 +164,7 @@ func (b *Bot) newWidgetSlot(user domain.User, item domain.AppointmentHistory) wi
 		Place:   truncateMessage(place, 64),
 		URL:     portalURL(item.BookingURL),
 	}
-	if b.cfg.MiniApp != nil && b.cfg.MiniAppLink != "" && b.cfg.Browsers[user.TelegramUserID] != nil && item.ID > 0 {
+	if b.cfg.MiniApp != nil && b.cfg.MiniAppLink != "" && b.cfg.Browsers[user.ProfileKey] != nil && item.ID > 0 {
 		slot.AppURL = b.cfg.MiniAppLink + "?startapp=slot-" + strconv.FormatInt(item.ID, 10) + "-" + local.Format(time.DateOnly)
 		slot.Book = b.catalog.T(locale, "button.book")
 	}
@@ -232,7 +241,7 @@ w.request(b.dataset.callback).then(a=>{b.disabled=false;if(a.result){status.text
 func (b *Bot) sendWidget(ctx context.Context, card widgetCard, caption string, fallback tgbotapi.MessageConfig) (int, error) {
 	var markup strings.Builder
 	if err := chatWidget.Execute(&markup, card); err != nil {
-		return 0, err
+		return 0, &widgetFailure{delivery.Result{Outcome: delivery.Rejected}}
 	}
 	params := tgbotapi.Params{
 		"chat_id":       strconv.FormatInt(fallback.ChatID, 10),
@@ -242,29 +251,32 @@ func (b *Bot) sendWidget(ctx context.Context, card widgetCard, caption string, f
 	}
 	params.AddNonEmpty("parse_mode", fallback.ParseMode)
 	params["show_caption_above_media"] = "true"
-	// The client exposes Telegram errors and discards the HTTP status.
+	// Each request gets a fresh trace, so the widget's HTTP status and
+	// Retry-After cannot be mistaken for the fallback's response.
 	api := *b.api
-	client := &reconnectHTTP{HTTPClient: api.Client, ctx: ctx}
-	api.Client = client
+	attempt := func() (*reconnectHTTP, context.CancelFunc) {
+		request, cancel := context.WithTimeout(ctx, 10*time.Second)
+		client := &reconnectHTTP{HTTPClient: b.api.Client, ctx: request}
+		api.Client = client
+		return client, cancel
+	}
+	client, cancel := attempt()
 	res, err := api.MakeRequest("sendWidget", params)
-	if err != nil {
-		apiErr, rejected := errors.AsType[*tgbotapi.Error](err)
-		if !rejected || client.status != apiErr.Code || (apiErr.Code != http.StatusBadRequest && apiErr.Code != http.StatusNotFound) {
-			return 0, err
-		}
+	cancel()
+	if apiErr, rejected := errors.AsType[*tgbotapi.Error](err); rejected && client.status == apiErr.Code &&
+		(apiErr.Code == http.StatusBadRequest || apiErr.Code == http.StatusNotFound) {
+		client, cancel = attempt()
 		res, err = api.Request(fallback)
-		if err != nil {
-			return 0, err
-		}
+		cancel()
+	}
+	if err != nil || client.status < 200 || client.status >= 300 {
+		return 0, client.widgetFailure(err)
 	}
 	var sent struct {
 		MessageID int `json:"message_id"`
 	}
-	if err := json.Unmarshal(res.Result, &sent); err != nil {
-		return 0, err
-	}
-	if sent.MessageID <= 0 {
-		return 0, fmt.Errorf("Telegram delivery response has no message ID")
+	if json.Unmarshal(res.Result, &sent) != nil || sent.MessageID <= 0 {
+		return 0, &widgetFailure{delivery.Result{Outcome: delivery.Unknown}}
 	}
 	return sent.MessageID, nil
 }

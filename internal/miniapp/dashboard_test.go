@@ -17,17 +17,20 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/maksimsurmach/luxmed-watcher/adapters/sqlite"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
-	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 )
 
 func TestDashboardUsesTelegramIdentityAndExistingUserData(t *testing.T) {
 	ctx := t.Context()
-	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "database.sqlite"))
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "database.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,10 +80,11 @@ func TestDashboardUsesTelegramIdentityAndExistingUserData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	browsers := map[int64]*luxmed.Browser{owner.TelegramUserID: {}, other.TelegramUserID: browser}
+	workers := map[int64]*luxmed.Browser{owner.TelegramUserID: browser, other.TelegramUserID: browser}
 	runner := scheduler.NewRunner(db, nil, nil, 2*time.Minute, time.Hour, false)
-	runner.UseBrowsers(browsers)
-	d := &dashboard{db: db, key: pub, sessions: newSessions(),
+	runner.UseBrowsers(portal.Profiles(workers))
+	browsers := viewer.Launchers(workers)
+	d := &dashboard{db: db, personal: db, key: pub, sessions: newSessions(),
 		browsers: browsers, runner: runner, checkAccount: runner.CheckBrowserSession,
 		cfg: DashboardConfig{Origin: origin, BotID: 12, MinimumInterval: 2 * time.Minute}}
 	failConnect := true
@@ -149,7 +153,7 @@ func TestDashboardUsesTelegramIdentityAndExistingUserData(t *testing.T) {
 		auth string
 		want int
 	}{
-		{token, http.StatusNoContent}, {otherToken, http.StatusUnauthorized}, {"", http.StatusUnauthorized},
+		{token, http.StatusOK}, {otherToken, http.StatusUnauthorized}, {"", http.StatusUnauthorized},
 	} {
 		req := httptest.NewRequest(http.MethodPost, dashboardPrefix+"viewer-access", nil)
 		req.Header.Set("Origin", origin)
@@ -278,7 +282,7 @@ func TestDashboardUsesTelegramIdentityAndExistingUserData(t *testing.T) {
 	if !errors.Is(chatAttempt.Context().Err(), context.Canceled) {
 		t.Fatal("Mini App did not cancel the active chat request")
 	}
-	if _, err := db.SaveCredentialAttempt(ctx, chatAttempt); !errors.Is(err, storage.ErrCredentialsChanged) {
+	if _, err := db.SaveCredentialAttempt(ctx, chatAttempt); !errors.Is(err, access.ErrCredentialsChanged) {
 		t.Fatalf("late chat login crossed the Mini App Chrome choice: %v", err)
 	}
 	chatAttempt.Finish()
@@ -427,7 +431,7 @@ func TestDashboardUsesTelegramIdentityAndExistingUserData(t *testing.T) {
 		}
 
 		if status == domain.WatchStatusPaused {
-			body := fmt.Sprintf(`{"ID":%d,"Status":"active"}`, otherWatch)
+			body := fmt.Sprintf(`{"ID":%d,"Status":"active","ConfigVersion":%d}`, otherWatch, saved.ConfigVersion)
 			request("status", body, origin, otherToken, http.StatusNoContent)
 			saved, err = db.Watch(ctx, otherWatch)
 			if err != nil || saved.Status != domain.WatchStatusActive || saved.LastError != "" {
@@ -467,7 +471,11 @@ func TestDashboardUsesTelegramIdentityAndExistingUserData(t *testing.T) {
 	if err != nil || episodeID == "" {
 		t.Fatalf("expected an open episode: %q, %v", episodeID, err)
 	}
-	request("status", fmt.Sprintf(`{"ID":%d,"Status":"deleted"}`, otherWatch), origin, otherToken, http.StatusNoContent)
+	toDelete, err := db.Watch(ctx, otherWatch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request("status", fmt.Sprintf(`{"ID":%d,"Status":"deleted","ConfigVersion":%d}`, otherWatch, toDelete.ConfigVersion), origin, otherToken, http.StatusNoContent)
 	for _, endpoint := range []struct{ name, statusField string }{
 		{"load", "AccountStatus"},
 		{"account", "state"},
@@ -502,16 +510,26 @@ func TestDashboardUsesTelegramIdentityAndExistingUserData(t *testing.T) {
 	}
 	id := view.Watches[0].ID
 	request("status", fmt.Sprintf(`{"ID":%d,"Status":"deleted"}`, otherWatch), origin, token, http.StatusNotFound)
-	request("status", fmt.Sprintf(`{"ID":%d,"Status":"paused"}`, id), origin, token, http.StatusNoContent)
-	request("watch", fmt.Sprintf(`{"ID":%d,"CityID":1,"ServiceID":2,"NextDays":7,"CheckMinutes":10}`, id), origin, token, http.StatusNoContent)
+	request("status", fmt.Sprintf(`{"ID":%d,"Status":"paused","ConfigVersion":1}`, id), origin, token, http.StatusNoContent)
+	request("watch", fmt.Sprintf(`{"ID":%d,"ConfigVersion":2,"CityID":1,"ServiceID":2,"NextDays":7,"CheckMinutes":10}`, id), origin, token, http.StatusNoContent)
 	watch, err := db.Watch(ctx, id)
 	if err != nil || watch.Status != domain.WatchStatusPaused || watch.NextDays != 7 {
 		t.Fatalf("editing a paused watch: %+v, %v", watch, err)
 	}
-	request("status", fmt.Sprintf(`{"ID":%d,"Status":"active"}`, id), origin, token, http.StatusNoContent)
+	request("status", fmt.Sprintf(`{"ID":%d,"Status":"active","ConfigVersion":3}`, id), origin, token, http.StatusNoContent)
 	watch, err = db.Watch(ctx, id)
 	if err != nil || watch.Status != domain.WatchStatusActive {
 		t.Fatalf("Mini App did not resume the Chrome watch locally: %+v, %v", watch, err)
+	}
+	// A stale browser must not authorize booking again after another client withdraws it.
+	request("autobook", fmt.Sprintf(`{"ID":%d,"ConfigVersion":4,"Enabled":true}`, id), origin, token, http.StatusNoContent)
+	request("autobook", fmt.Sprintf(`{"ID":%d,"ConfigVersion":5,"Enabled":false}`, id), origin, token, http.StatusNoContent)
+	request("watch", fmt.Sprintf(`{"ID":%d,"CityID":1,"ServiceID":2,"NextDays":14,"CheckMinutes":10,"AutoBook":true}`, id), origin, token, http.StatusPreconditionRequired)
+	request("watch", fmt.Sprintf(`{"ID":%d,"ConfigVersion":5,"CityID":1,"ServiceID":2,"NextDays":14,"CheckMinutes":10}`, id), origin, token, http.StatusPreconditionFailed)
+	request("autobook", fmt.Sprintf(`{"ID":%d,"ConfigVersion":5,"Enabled":true}`, id), origin, token, http.StatusPreconditionFailed)
+	watch, err = db.Watch(ctx, id)
+	if err != nil || watch.AutoBook || watch.NextDays != 7 || watch.ConfigVersion != 6 {
+		t.Fatalf("stale edit restored consent or changed filters: %+v, %v", watch, err)
 	}
 	item := domain.Appointment{Fingerprint: "slot", DateTime: time.Now().AddDate(0, 0, 1), ServiceName: "Konsultacja okulistyczna  - bez badania dna oka", RawPayload: "private record"}
 	if _, _, err := db.UpsertAppointmentHistory(ctx, id, item); err != nil {
@@ -569,7 +587,7 @@ func TestDashboardHistoryKeepsPageOrderWhenAvailabilityChanges(t *testing.T) {
 func testDashboardHistoryPageOrder(t *testing.T, change string) {
 	t.Helper()
 	ctx := t.Context()
-	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "database.sqlite"))
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "database.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -607,8 +625,8 @@ func testDashboardHistoryPageOrder(t *testing.T, change string) {
 	}
 
 	const origin = "https://app.example"
-	d := &dashboard{db: db, sessions: newSessions(), cfg: DashboardConfig{Origin: origin},
-		browsers: map[int64]*luxmed.Browser{user.TelegramUserID: {}}}
+	d := &dashboard{db: db, personal: db, sessions: newSessions(), cfg: DashboardConfig{Origin: origin},
+		browsers: viewer.Profiles{user.TelegramUserID: &luxmed.Browser{}}}
 	handler := d.handler()
 	token := d.sessions.issue(user.TelegramUserID, now)
 	type page struct {
@@ -715,16 +733,17 @@ func testDashboardHistoryPageOrder(t *testing.T, change string) {
 
 func TestDashboardProcedurePicksUseOwnSearchesAndBrowser(t *testing.T) {
 	ctx := t.Context()
-	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "database.sqlite"))
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "database.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
 	const origin = "https://app.example"
-	d := &dashboard{db: db, sessions: newSessions(), cfg: DashboardConfig{Origin: origin},
-		browsers: make(map[int64]*luxmed.Browser)}
+	d := &dashboard{db: db, personal: db, sessions: newSessions(), cfg: DashboardConfig{Origin: origin},
+		browsers: make(viewer.Profiles)}
 	d.runner = scheduler.NewRunner(db, nil, nil, 0, 0, false)
-	d.runner.UseBrowsers(d.browsers)
+
+	profiles := make(map[int64]*luxmed.Browser)
 	addUser := func(id int64, serve http.HandlerFunc) domain.User {
 		t.Helper()
 		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: id, Status: domain.UserStatusActive, Locale: "pl"})
@@ -733,7 +752,9 @@ func TestDashboardProcedurePicksUseOwnSearchesAndBrowser(t *testing.T) {
 		}
 		worker := httptest.NewServer(serve)
 		t.Cleanup(worker.Close)
-		d.browsers[id], err = luxmed.NewBrowser(worker.URL, origin)
+		profiles[id], err = luxmed.NewBrowser(worker.URL, origin)
+		d.browsers = viewer.Launchers(profiles)
+		d.runner.(*scheduler.Runner).UseBrowsers(portal.Profiles(profiles))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -918,12 +939,12 @@ func TestDashboardProcedurePicksUseOwnSearchesAndBrowser(t *testing.T) {
 
 func TestCouponResolvesAvailableRowOutsideVisiblePage(t *testing.T) {
 	ctx := t.Context()
-	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "coupons.sqlite"))
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "coupons.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	d := dashboard{db: db}
+	d := dashboard{db: db, personal: db}
 	owner := func(telegramID int64) domain.User {
 		t.Helper()
 		u, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: telegramID, Status: domain.UserStatusActive})
