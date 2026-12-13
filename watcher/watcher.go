@@ -163,13 +163,17 @@ func (s *Session) Slots(ctx context.Context, limit, offset int) ([]model.Appoint
 		return nil, err
 	}
 	defer done()
-	if limit < 1 || limit > 100 || offset < 0 {
+	if !validPage(limit, offset) {
 		return nil, watches.ErrInvalid
 	}
 	items, err := s.h.DB.RecentHistory(ctx, u.ID, limit, offset)
 	for i := range items {
 		items[i].BookingDetails = nil
 		items[i].RawPayload = ""
+		items[i].BookingURL = ""
+		items[i].ExternalID = ""
+		items[i].Fingerprint = ""
+		items[i].LegacyFingerprint = ""
 	}
 	return items, err
 }
@@ -281,7 +285,14 @@ func catalog[T any](ctx context.Context, s *Session, lookup func(context.Context
 }
 
 func (s *Session) Cities(ctx context.Context) ([]model.City, error) {
-	return catalog(ctx, s, func(ctx context.Context, c portal.Client) ([]model.City, error) { return c.GetCities(ctx) })
+	return catalog(ctx, s, func(ctx context.Context, c portal.Client) ([]model.City, error) {
+		cities, err := c.GetCities(ctx)
+		if err != nil {
+			return nil, err
+		}
+		// Preferences and favorites resolve names via the local catalog.
+		return cities, s.h.DB.UpsertCities(ctx, cities)
+	})
 }
 
 func (s *Session) Services(ctx context.Context) ([]model.Service, error) {
