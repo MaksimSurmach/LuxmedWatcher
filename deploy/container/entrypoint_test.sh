@@ -232,18 +232,8 @@ expect_exit 78
 grep -q 'no built-in browser' "$T/out" || fail "missing no-browser error"
 finish_case
 
-# --- Root is refused unless explicitly allowed.
-shim=$(mktemp -d "${TMPDIR:-/tmp}/luxmed-id.XXXXXX")
-printf '#!/bin/sh\necho 0\n' >"$shim/id"
-chmod +x "$shim/id"
-saved_path=$PATH
-PATH=$shim:$PATH
-start root FAKE_WATCHER_EXIT_AFTER=0 -- luxmed-watcher
-expect_exit 78
-grep -q 'refusing to run the watcher as root' "$T/out" || fail "root was not refused"
-finish_case
-PATH=$saved_path
-rm -rf "$shim"
+# Root refusal is tested in the real image. BusyBox resolves its built-in
+# id applet before PATH, so an id shim cannot simulate another UID here.
 
 if [ "$failures" -ne 0 ]; then
 	echo "entrypoint tests: $failures failure(s)" >&2

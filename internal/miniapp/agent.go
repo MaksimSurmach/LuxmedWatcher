@@ -335,11 +335,16 @@ func (a *app) viewer(w http.ResponseWriter, r *http.Request) {
 	// A logout, expiry or account change between ticket exchange and the
 	// WebSocket handshake must not open the former patient's browser.
 	if binding != "" {
-		id, status := a.webAccess(r.Context(), webCookieHeader(r), binding)
+		cookie := webCookieHeader(r)
+		id, status := a.webAccess(r.Context(), cookie, binding)
 		if status != http.StatusOK || a.workers[id] != browser {
 			reply(w, http.StatusForbidden, nil)
 			return
 		}
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		r = r.WithContext(ctx)
+		go a.guardViewer(ctx, cancel, cookie, binding, browser, 10*time.Second)
 	}
 	workerToken, err := a.workerTicket(r.Context(), browser)
 	if err != nil {
@@ -390,5 +395,26 @@ func reply(w http.ResponseWriter, status int, body any) {
 	w.WriteHeader(status)
 	if body != nil {
 		json.NewEncoder(w).Encode(body)
+	}
+}
+
+// A reverse proxy keeps the upstream WebSocket until the request context
+// ends. Recheck a web session during the stream as well as at upgrade.
+func (a *app) guardViewer(ctx context.Context, stop context.CancelFunc, cookie, binding string, browser *worker, interval time.Duration) {
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+			id, status := a.webAccess(probe, cookie, binding)
+			cancel()
+			if status != http.StatusOK || a.workers[id] != browser {
+				stop()
+				return
+			}
+		}
 	}
 }

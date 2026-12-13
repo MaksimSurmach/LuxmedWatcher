@@ -44,6 +44,15 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: Check module boundaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          go list -deps ./watcher ./internal/bot ./internal/miniapp > "$RUNNER_TEMP/adapter-deps"
+          if grep -E '/internal/storage$|modernc.org/sqlite|github.com/lib/pq' "$RUNNER_TEMP/adapter-deps"; then exit 1; fi
+          go list -deps ./watcher > "$RUNNER_TEMP/core-deps"
+          if grep -E '/internal/(app|bot|miniapp|webauth)$|go-telegram-bot-api' "$RUNNER_TEMP/core-deps"; then exit 1; fi
+
       - name: Test SQLite and PostgreSQL
         run: go test -race ./...
 
@@ -119,7 +128,6 @@ jobs:
     name: Docker images
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: [browser-worker]
     steps:
       - uses: actions/checkout@v4
 
@@ -145,6 +153,14 @@ jobs:
           tags: luxmed-watcher:ci-slim
           cache-from: type=gha,scope=slim
           cache-to: type=gha,mode=max,scope=slim
+
+      - name: Build standalone gateway
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: tools/miniapp/Dockerfile
+          push: false
+          tags: luxmed-watcher:ci-gateway
 
       - name: Smoke test images
         run: |

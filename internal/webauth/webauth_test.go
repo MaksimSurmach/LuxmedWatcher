@@ -698,3 +698,20 @@ func TestExpiredKeysFailClosedDuringRefreshFailure(t *testing.T) {
 		t.Fatalf("expired keys accepted after refresh failure: %d", res.StatusCode)
 	}
 }
+
+func TestLogoutRevokesCookieOnServer(t *testing.T) {
+	f := newFakeIdP(t)
+	s := f.service(t, nil)
+	state, cookie := f.login(t, s)
+	session := findCookie(callback(s, okQuery(state), cookie), SessionCookie)
+	if _, ok := s.Identity(requestWith(session)); !ok {
+		t.Fatal("missing initial session")
+	}
+	req := httptest.NewRequest(http.MethodPost, testOrigin+"/api/dashboard/web/logout", nil)
+	req.AddCookie(session)
+	req.Header.Set("Origin", testOrigin)
+	s.Logout(httptest.NewRecorder(), req)
+	if _, ok := s.Identity(requestWith(session)); ok {
+		t.Fatal("logout allowed replay")
+	}
+}

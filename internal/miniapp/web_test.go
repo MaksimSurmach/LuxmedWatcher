@@ -274,3 +274,17 @@ func TestGatewayWebSessionExchangesTicketWithoutTelegram(t *testing.T) {
 		t.Fatalf("dashboard proxy did not forward the session cookie: %v", seenCookies)
 	}
 }
+
+func TestWebViewerStopsOnRevocation(t *testing.T) {
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
+	defer core.Close()
+	a := &app{client: core.Client(), config: Config{DashboardAPI: core.URL}}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	go a.guardViewer(ctx, stop, "session", "proof", &worker{}, time.Millisecond)
+	select {
+	case <-ctx.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("revocation left viewer active")
+	}
+}

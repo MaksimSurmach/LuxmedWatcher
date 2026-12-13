@@ -83,6 +83,11 @@ type Service struct {
 	provider       *providerMetadata
 	retryDiscovery time.Time
 
+	// Single process ownership makes this the authoritative session list.
+	// Store only cookie digests and expiry. Restart invalidates old logins.
+	sessionsMu sync.Mutex
+	active     map[[32]byte]int64
+
 	keysMu      sync.Mutex
 	keys        []verificationKey
 	keysFetched time.Time
@@ -243,10 +248,11 @@ func (s *Service) Origin() string { return s.origin }
 func (s *Service) now() time.Time { return s.clock() }
 
 type loginState struct {
-	State    string `json:"s"`
-	Nonce    string `json:"n"`
-	Verifier string `json:"v"`
-	Expires  int64  `json:"e"`
+	Previous [32]byte `json:"previous"`
+	State    string   `json:"s"`
+	Nonce    string   `json:"n"`
+	Verifier string   `json:"v"`
+	Expires  int64    `json:"e"`
 }
 
 type sessionClaims struct {
@@ -276,6 +282,9 @@ func (s *Service) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st := loginState{State: randomToken(), Nonce: randomToken(), Verifier: randomToken(), Expires: s.now().Add(stateLifetime).Unix()}
+	if old, err := r.Cookie(SessionCookie); err == nil {
+		st.Previous = sha256.Sum256([]byte(old.Value))
+	}
 	sealed, err := s.states.seal(stateCookie, st)
 	if err != nil {
 		fail(w, http.StatusInternalServerError)
@@ -364,11 +373,34 @@ func (s *Service) Callback(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError)
 		return
 	}
+	if !s.register(st.Previous, sealed, now.Unix(), expires.Unix()) {
+		fail(w, http.StatusServiceUnavailable)
+		return
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name: SessionCookie, Value: sealed, Path: "/", MaxAge: int(s.ttl / time.Second), Expires: expires,
 		HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode,
 	})
 	http.Redirect(w, r, s.afterLogin, http.StatusSeeOther)
+}
+
+func (s *Service) register(previous [32]byte, token string, now, expires int64) bool {
+	s.sessionsMu.Lock()
+	defer s.sessionsMu.Unlock()
+	if s.active == nil {
+		s.active = make(map[[32]byte]int64)
+	}
+	for id, end := range s.active {
+		if end <= now {
+			delete(s.active, id)
+		}
+	}
+	delete(s.active, previous)
+	if len(s.active) >= 4096 {
+		return false
+	}
+	s.active[sha256.Sum256([]byte(token))] = expires
+	return true
 }
 
 // Logout clears the session. Only same-origin POST requests are accepted.
@@ -383,6 +415,11 @@ func (s *Service) Logout(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusForbidden)
 		return
 	}
+	if cookie, err := r.Cookie(SessionCookie); err == nil {
+		s.sessionsMu.Lock()
+		delete(s.active, sha256.Sum256([]byte(cookie.Value)))
+		s.sessionsMu.Unlock()
+	}
 	expireCookie(w, SessionCookie, http.SameSiteStrictMode)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -392,6 +429,12 @@ func (s *Service) Logout(w http.ResponseWriter, r *http.Request) {
 func (s *Service) Identity(r *http.Request) (Identity, bool) {
 	cookie, err := r.Cookie(SessionCookie)
 	if err != nil {
+		return Identity{}, false
+	}
+	s.sessionsMu.Lock()
+	expiry, active := s.active[sha256.Sum256([]byte(cookie.Value))]
+	s.sessionsMu.Unlock()
+	if !active || expiry <= s.now().Unix() {
 		return Identity{}, false
 	}
 	var claims sessionClaims

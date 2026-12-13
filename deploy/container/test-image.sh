@@ -2,6 +2,10 @@
 # Exercise the exact bundled worker, browser, UID and sandbox used by Compose.
 set -eu
 image=${1:?expected watcher image}
+code=0
+output=$(docker run --rm --user 0:0 "$image" 2>&1) || code=$?
+test "$code" -eq 78
+printf '%s\n' "$output" | grep -q 'refusing to run the watcher as root'
 cid=$(docker create --security-opt no-new-privileges:true \
   --security-opt seccomp=./deploy/homelab/chromium-seccomp.json \
   --cap-drop ALL --cap-add SYS_CHROOT --shm-size 512m \
