@@ -131,7 +131,7 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	var tgBot *bot.Bot
 	if api != nil {
-		tgBot = bot.New(api, db, catalog, cryptor, bot.Config{
+		tgBot = bot.New(api, db, catalog, bot.Config{
 			Ratings:          profiles,
 			DefaultLocale:    a.cfg.DefaultLocale,
 			AdminTelegramIDs: a.cfg.AdminTelegramIDs,
@@ -175,7 +175,7 @@ func (a *App) Run(ctx context.Context) error {
 	var dashboard http.Handler
 	if miniApp != nil {
 		dashboardCfg.Origin = miniApp.Origin()
-		dashboard = miniapp.Dashboard(dashboardCfg, db, browsers, miniApp, runner)
+		dashboard = duringOwnership(host, miniapp.Dashboard(dashboardCfg, db, browsers, miniApp, runner))
 	}
 	var workers sync.WaitGroup
 	if a.cfg.ControlKey != "" {
@@ -187,7 +187,7 @@ func (a *App) Run(ctx context.Context) error {
 			return fmt.Errorf("listen for private control API: %w", err)
 		}
 		server := &http.Server{
-			Handler:           miniapp.Control(dashboardCfg, db, browsers, a.cfg.ControlTelegramID, a.cfg.ControlKey, runner),
+			Handler:           duringOwnership(host, miniapp.Control(dashboardCfg, db, browsers, a.cfg.ControlTelegramID, a.cfg.ControlKey, runner)),
 			ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout:       10 * time.Second,
 			WriteTimeout:      30 * time.Second,
@@ -273,4 +273,18 @@ func (c telegramHTTP) Do(req *http.Request) (*http.Response, error) {
 		req = req.WithContext(c.ctx)
 	}
 	return c.client.Do(req)
+}
+
+// Shutdown stops accepting requests before releasing the database epoch.
+// Keep admitted requests counted until the handler has actually returned.
+func duringOwnership(h *engine.Host, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, done, err := h.Begin(r.Context())
+		if err != nil {
+			http.Error(w, "watcher stopping", http.StatusServiceUnavailable)
+			return
+		}
+		defer done()
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }

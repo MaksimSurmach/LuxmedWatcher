@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/engine"
+	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
@@ -25,6 +26,9 @@ type Backend = store.EngineBackend
 var ErrAlreadyRun = engine.ErrAlreadyRun
 
 type Config struct {
+	Workers                                                 map[int64]BrowserWorker
+	Viewer                                                  ViewerIssuer
+	RecoverEpoch                                            int64
 	MasterKey                                               []byte
 	MinimumInterval, NotificationCooldown, HistoryRetention time.Duration
 	Logger                                                  *slog.Logger
@@ -32,7 +36,11 @@ type Config struct {
 	Senders                                                 map[delivery.Route]delivery.Sender
 }
 
-type Engine struct{ host *engine.Host }
+type Engine struct {
+	host    *engine.Host
+	workers map[int64]*luxmed.Browser
+	viewer  ViewerIssuer
+}
 
 // Open acquires exclusive ownership. Parent cancellation stops both workers
 // and renewal. Call Run once, then Close even if Run reports a lost epoch.
@@ -44,13 +52,17 @@ func Open(parent context.Context, db Backend, cfg Config) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	h, err := engine.Open(parent, db, key, engine.Options{Config: engine.Config{
+	browsers, err := workers(cfg)
+	if err != nil {
+		return nil, err
+	}
+	h, err := engine.Open(parent, db, key, engine.Options{Browsers: browsers, Config: engine.Config{RecoverEpoch: cfg.RecoverEpoch,
 		MinimumInterval: cfg.MinimumInterval, NotificationCooldown: cfg.NotificationCooldown,
 		HistoryRetention: cfg.HistoryRetention, Logger: cfg.Logger, Factory: cfg.Factory, Senders: cfg.Senders}})
 	if err != nil {
 		return nil, err
 	}
-	return &Engine{host: h}, nil
+	return &Engine{host: h, workers: browsers, viewer: cfg.Viewer}, nil
 }
 
 func (e *Engine) Run() error { return e.host.Run() }
@@ -62,13 +74,15 @@ func (e *Engine) Close() error { return e.host.Close() }
 // Session carries a verified external identity, never an owner ID from input.
 // Every operation checks that the binding and user are still active.
 type Session struct {
+	workers         map[int64]*luxmed.Browser
+	viewer          ViewerIssuer
 	h               *engine.Host
 	issuer, subject string
 	owner           int64
 }
 
 func (e *Engine) Session(ctx context.Context, issuer, subject string) (*Session, error) {
-	s := &Session{h: e.host, issuer: issuer, subject: subject}
+	s := &Session{h: e.host, workers: e.workers, viewer: e.viewer, issuer: issuer, subject: subject}
 	_, u, done, err := s.begin(ctx)
 	if err != nil {
 		return nil, err

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 
+	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
 )
@@ -15,6 +16,9 @@ type EngineBackend interface {
 	Destinations
 	Catalog
 	watches.Store
+	BrowserLoginMode(context.Context, int64) (model.CredentialRevisions, bool, bool, error)
+	SelectBrowserLogin(int64, string, model.CredentialRevisions, bool) *access.ChromeChoice
+	ChooseBrowserLogin(context.Context, model.User, *access.ChromeChoice) error
 	ResolveIdentity(context.Context, string, string) (model.User, error)
 	ForgetCredentials(context.Context, model.User) error
 	RecentHistory(context.Context, int64, int, int) ([]model.AppointmentHistory, error)
