@@ -1010,15 +1010,9 @@ async function settingsScreen(id) {
       <div class="preference-options"></div>
     </dialog></div>`);
   const form = main.querySelector('#preferences');
-  // Telegram may change either setting while this form is open. Record
-  // explicit edits, including reversals after a failed save or reload.
-  const ratingEdits = {};
+  const ratingSwitches = { Enabled: form.elements.ratings, ZnanyLekarz: form.elements.znany };
   const syncRatings = () => { form.elements.znany.disabled = !form.elements.ratings.checked; };
-  form.elements.ratings.onchange = () => {
-    ratingEdits.Enabled = form.elements.ratings.checked;
-    syncRatings();
-  };
-  form.elements.znany.onchange = () => { ratingEdits.ZnanyLekarz = form.elements.znany.checked; };
+  form.elements.ratings.onchange = syncRatings;
   syncRatings();
   const syncPreference = bindPreferencePicker(form, main.querySelector('.preference-sheet'));
   const error = form.querySelector('[data-error]');
@@ -1058,16 +1052,24 @@ async function settingsScreen(id) {
   form.onsubmit = (event) => {
     event.preventDefault();
     void run(form.querySelector('[type="submit"]'), async () => {
-      const submitted = { ...ratingEdits };
-      await api('settings', {
-        Locale: form.elements.locale.value, CityID: Number(form.elements.city.value),
-        Ratings: submitted,
-      });
-      // The write succeeded even if the subsequent snapshot fails.
-      for (const [key, value] of Object.entries(submitted)) {
-        if (ratingEdits[key] === value) delete ratingEdits[key];
+      // Preserve concurrent changes in Telegram, including a switch the
+      // user toggled twice here before saving the language or city.
+      const changes = {};
+      for (const [key, input] of Object.entries(ratingSwitches)) {
+        if (input.checked !== input.defaultChecked) changes[key] = input.checked;
       }
-      await update('settings');
+      form.inert = true;
+      try {
+        await api('settings', {
+          Locale: form.elements.locale.value, CityID: Number(form.elements.city.value),
+          Ratings: changes,
+        });
+        // The write succeeded even if the subsequent snapshot fails.
+        for (const [key, value] of Object.entries(changes)) ratingSwitches[key].defaultChecked = value;
+        await update('settings');
+      } finally {
+        form.inert = false;
+      }
       flash(t('settings.saved'));
     }, error);
   };

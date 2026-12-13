@@ -162,9 +162,6 @@ func (s *Service) lookup(userID int64, slug string) profile {
 		return profile{}
 	}
 	p, err := fetchProfile(ctx, s.client, slug)
-	if ctx.Err() != nil {
-		return profile{}
-	}
 	ttl := 7 * 24 * time.Hour
 	switch {
 	case errors.Is(err, errLimited):
@@ -174,6 +171,10 @@ func (s *Service) lookup(userID int64, slug string) profile {
 		ttl = 15 * time.Minute
 	case p.Reviews == 0:
 		ttl = 24 * time.Hour
+	}
+	// A user's cancellation cannot undo an already received provider cooldown.
+	if ctx.Err() != nil {
+		return profile{}
 	}
 	data, _ := json.Marshal(p)
 	if err := s.db.SaveDoctorProfile(ctx, source, slug, string(data), time.Now().Add(ttl)); err != nil {

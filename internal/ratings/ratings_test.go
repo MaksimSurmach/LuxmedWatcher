@@ -369,3 +369,27 @@ func TestProviderCooldownAppliesToQueuedRequests(t *testing.T) {
 		t.Fatalf("requests despite cooldown: %d", requests.Load())
 	}
 }
+
+type optOutBody struct {
+	io.ReadCloser
+	onClose func()
+}
+
+func (b optOutBody) Close() error {
+	b.onClose()
+	return b.ReadCloser.Close()
+}
+
+func TestOptOutDoesNotDiscardProviderCooldown(t *testing.T) {
+	s, _ := testService(t, http.StatusTooManyRequests, "")
+	s.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+		// The provider's status is already known when fetchProfile closes the body.
+		body := optOutBody{http.NoBody, func() {
+			s.SettingsChanged(enabled.ID, domain.RatingChanges{Enabled: new(false)})
+		}}
+		return &http.Response{StatusCode: http.StatusTooManyRequests, Body: body}, nil
+	})
+	if r := s.ForWatch(t.Context(), enabled, watch); r != nil || s.retryAfter.Load() < time.Now().Add(59*time.Minute).Unix() {
+		t.Fatal("cancellation lost the provider's 429")
+	}
+}
