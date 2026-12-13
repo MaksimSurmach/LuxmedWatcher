@@ -27,6 +27,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
 	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 )
 
 func testBot(t *testing.T) *Bot {
@@ -101,7 +102,7 @@ func TestCityPagesEditTheCurrentPickerAndRejectStaleButtons(t *testing.T) {
 	})
 	ctx := t.Context()
 	user := createUser(t, b, 33, domain.UserStatusActive)
-	if err := b.db.UpsertCities(ctx, []domain.City{{ID: 1, Name: "Warszawa"}}); err != nil {
+	if err := b.testDB().UpsertCities(ctx, []domain.City{{ID: 1, Name: "Warszawa"}}); err != nil {
 		t.Fatal(err)
 	}
 	b.setFlow(user.TelegramUserID, &flow{Kind: flowWatchCity, lastWatchMessageID: 42})
@@ -207,7 +208,7 @@ func TestFirstPasswordLoginSavesCredentialsWhenHistoryIsUnavailable(t *testing.T
 		fmt.Fprint(w, `{"ok":true,"result":{"message_id":99}}`)
 	})
 	user := createUser(t, b, 10, domain.UserStatusActive)
-	b.runner.UsePortal(func(bool) luxmed.Client { return authClient{historyErr: luxmed.ErrUnavailable} })
+	b.runner.(*scheduler.Runner).UsePortal(func(bool) luxmed.Client { return authClient{historyErr: luxmed.ErrUnavailable} })
 	b.setFlow(user.TelegramUserID, &flow{Kind: flowAccountPass, Login: "example"})
 	const command = "/logout_luxmed"
 	const password = command + " fixture"
@@ -264,7 +265,7 @@ func TestPasswordLoginDuringCooldownSavesCredentialsAndQueuesOnlyActiveSearches(
 	}
 
 	b.setFlow(user.TelegramUserID, &flow{Kind: flowAccountPass, Login: "example"})
-	b.runner.UsePortal(func(bool) luxmed.Client { return authClient{err: errors.New("login failed")} })
+	b.runner.(*scheduler.Runner).UsePortal(func(bool) luxmed.Client { return authClient{err: errors.New("login failed")} })
 	b.handleText(ctx, user, "example password")
 	b.workers.Wait()
 	if _, err := b.testDB().LuxMedAccount(ctx, user.ID); !errors.Is(err, sql.ErrNoRows) {
@@ -277,7 +278,7 @@ func TestPasswordLoginDuringCooldownSavesCredentialsAndQueuesOnlyActiveSearches(
 	if retry == nil || retry.Kind != flowAccountRetry {
 		t.Fatal("failed login did not offer a retry")
 	}
-	b.runner.UsePortal(func(bool) luxmed.Client { return authClient{} })
+	b.runner.(*scheduler.Runner).UsePortal(func(bool) luxmed.Client { return authClient{} })
 	b.handleAction(ctx, user.TelegramUserID, "login:retry:"+retry.retryToken, nil)
 	loginMessage(b, ctx, user, "example", 1)
 	loginMessage(b, ctx, user, "example password", 2)
@@ -321,7 +322,7 @@ func TestFailedCredentialMessageDeletionStopsSignIn(t *testing.T) {
 	})
 	user := createUser(t, b, 42, domain.UserStatusActive)
 	b.setFlow(user.TelegramUserID, &flow{Kind: flowAccountPass, Login: "fixture"})
-	b.runner.UsePortal(func(bool) luxmed.Client { t.Fatal("unexpected authentication"); return nil })
+	b.runner.(*scheduler.Runner).UsePortal(func(bool) luxmed.Client { t.Fatal("unexpected authentication"); return nil })
 	if err := b.testDB().Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -419,7 +420,7 @@ func TestCreateWatchThroughTelegramCallbacks(t *testing.T) {
 	b := testBot(t)
 	b.cfg.MinimumInterval = 2*time.Minute + 500*time.Millisecond
 	b.cfg.DefaultInterval = b.cfg.MinimumInterval
-	b.runner.UsePortal(func(bool) luxmed.Client { return watchCatalogClient{} })
+	b.runner.(*scheduler.Runner).UsePortal(func(bool) luxmed.Client { return watchCatalogClient{} })
 	pending := createUser(t, b, 10, domain.UserStatusPendingInvite)
 	admin := createUser(t, b, 20, domain.UserStatusActive)
 	if err := b.db.CreateInvite(ctx, "example", admin.ID, 1, nil); err != nil {
@@ -653,7 +654,7 @@ func TestAdminInviteLinkActivatesItsRecipient(t *testing.T) {
 		replies <- reply{r.FormValue("text"), r.FormValue("disable_web_page_preview")}
 		fmt.Fprint(w, `{"ok":true,"result":{"message_id":13}}`)
 	})
-	b.api.Self.UserName = "test_watcher_bot"
+	b.username = "test_watcher_bot"
 	b.cfg.AdminTelegramIDs = map[int64]bool{101: true}
 	send := func(user int64, command, arg string) {
 		t.Helper()
@@ -873,7 +874,7 @@ func TestTelegramBrowserAccountCheckLeavesSearchVerificationPending(t *testing.T
 	}
 	b.cfg.Browsers = map[int64]*luxmed.Browser{user.TelegramUserID: browser}
 	runner := scheduler.NewRunner(b.testDB(), testCryptor(t), nil, time.Minute, time.Hour, false)
-	runner.UseBrowsers(b.cfg.Browsers)
+	runner.UseBrowsers(portal.Profiles(b.cfg.Browsers))
 	b.SetRunner(runner)
 
 	if err := b.checkWatchAccount(ctx, user); err != nil {
@@ -928,7 +929,7 @@ func TestTelegramChromeCancelsInFlightPasswordVerification(t *testing.T) {
 		releaseLogin()
 		b.workers.Wait()
 	}()
-	b.runner.UsePortal(func(bool) luxmed.Client { return blockedLoginClient{started: started, release: release} })
+	b.runner.(*scheduler.Runner).UsePortal(func(bool) luxmed.Client { return blockedLoginClient{started: started, release: release} })
 	b.setFlow(user.TelegramUserID, &flow{Kind: flowAccountPass, Login: "fixture"})
 	from := &tgbotapi.User{ID: user.TelegramUserID}
 	chat := &tgbotapi.Chat{ID: user.TelegramChatID, Type: "private"}
@@ -995,7 +996,7 @@ func TestTelegramLogoutCancelsPasswordVerificationAndPausesSearches(t *testing.T
 		releaseLogin()
 		b.workers.Wait()
 	}()
-	b.runner.UsePortal(func(bool) luxmed.Client { return blockedLoginClient{started: started, release: release} })
+	b.runner.(*scheduler.Runner).UsePortal(func(bool) luxmed.Client { return blockedLoginClient{started: started, release: release} })
 	b.setFlow(user.TelegramUserID, &flow{Kind: flowAccountPass, Login: "fixture"})
 	b.handleText(ctx, user, "fixture")
 	select {
@@ -1140,7 +1141,7 @@ func TestTelegramRoutesCommandsDuringPasswordVerification(t *testing.T) {
 		releaseLogin()
 		b.workers.Wait()
 	}()
-	b.runner.UsePortal(func(bool) luxmed.Client { return blockedLoginClient{started: started, release: release} })
+	b.runner.(*scheduler.Runner).UsePortal(func(bool) luxmed.Client { return blockedLoginClient{started: started, release: release} })
 	b.setFlow(user.TelegramUserID, &flow{Kind: flowAccountPass, Login: "fixture"})
 	b.handleText(ctx, user, "fixture")
 	select {
@@ -1285,7 +1286,7 @@ func TestResumeWatchUsesSavedLoginWithChromeConfigured(t *testing.T) {
 	user := createUser(t, b, 42, domain.UserStatusActive)
 	b.cfg.Browsers = map[int64]*luxmed.Browser{user.TelegramUserID: {}}
 	runner := scheduler.NewRunner(b.testDB(), testCryptor(t), nil, time.Minute, time.Hour, false)
-	runner.UseBrowsers(b.cfg.Browsers)
+	runner.UseBrowsers(portal.Profiles(b.cfg.Browsers))
 	b.SetRunner(runner)
 	if err := b.testDB().UpsertLuxMedAccount(ctx, domain.LuxMedAccount{
 		UserID: user.ID, UseSavedLogin: true, EncryptedPassword: "unreadable portal fixture",
@@ -1338,7 +1339,7 @@ func TestTelegramCancelButtonStopsLoginBeforeAcknowledgmentAndDatabase(t *testin
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	user := createUser(t, b, 42, domain.UserStatusActive)
-	b.runner.UsePortal(func(bool) luxmed.Client { return cancelableLoginClient{started: started} })
+	b.runner.(*scheduler.Runner).UsePortal(func(bool) luxmed.Client { return cancelableLoginClient{started: started} })
 	b.submitLogin(ctx, user, luxmed.Credentials{Login: "fixture", Password: "synthetic"})
 	select {
 	case attempt = <-started:
@@ -1405,7 +1406,7 @@ func TestTelegramLoginKeepsScrubbingUntilResultDelivery(t *testing.T) {
 			user := createUser(t, b, 42, domain.UserStatusActive)
 			if outcome == "shutdown" {
 				started := make(chan context.Context, 1)
-				b.runner.UsePortal(func(bool) luxmed.Client { return cancelableLoginClient{started: started} })
+				b.runner.(*scheduler.Runner).UsePortal(func(bool) luxmed.Client { return cancelableLoginClient{started: started} })
 				b.submitLogin(ctx, user, luxmed.Credentials{Login: "fixture", Password: "synthetic"})
 				stop()
 				b.workers.Wait()
@@ -1414,7 +1415,7 @@ func TestTelegramLoginKeepsScrubbingUntilResultDelivery(t *testing.T) {
 				}
 				return
 			}
-			b.runner.UsePortal(func(bool) luxmed.Client {
+			b.runner.(*scheduler.Runner).UsePortal(func(bool) luxmed.Client {
 				if outcome == "authentication notice failure" {
 					return authClient{err: luxmed.ErrAuthentication}
 				}
@@ -1530,7 +1531,7 @@ func TestChromeReconnectPreservesPendingWatchConfirmation(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := scheduler.NewRunner(b.testDB(), testCryptor(t), nil, time.Minute, time.Hour, false)
-	runner.UseBrowsers(b.cfg.Browsers)
+	runner.UseBrowsers(portal.Profiles(b.cfg.Browsers))
 	b.SetRunner(runner)
 	watch := domain.Watch{UserID: user.ID, CityID: 5, ServiceID: 6, NextDays: 7, CheckIntervalSeconds: 600}
 	b.setFlow(user.TelegramUserID, &flow{Kind: flowWatchConfirm, Watch: watch, Confirmation: "draft"})
@@ -1577,7 +1578,7 @@ func TestNewWatchUsesSavedLoginAndLocalCities(t *testing.T) {
 			user := createUser(t, b, 42, domain.UserStatusActive)
 			b.cfg.Browsers = map[int64]*luxmed.Browser{user.TelegramUserID: {}}
 			runner := scheduler.NewRunner(b.testDB(), testCryptor(t), nil, time.Minute, time.Hour, false)
-			runner.UseBrowsers(b.cfg.Browsers)
+			runner.UseBrowsers(portal.Profiles(b.cfg.Browsers))
 			b.SetRunner(runner)
 			if err := b.testDB().UpsertLuxMedAccount(ctx, domain.LuxMedAccount{
 				UserID: user.ID, UseSavedLogin: true, EncryptedPassword: "offline fixture",
@@ -1585,7 +1586,7 @@ func TestNewWatchUsesSavedLoginAndLocalCities(t *testing.T) {
 				t.Fatal(err)
 			}
 			city := domain.City{ID: 5, Name: "Fixture"}
-			if err := b.db.UpsertCities(ctx, []domain.City{city}); err != nil {
+			if err := b.testDB().UpsertCities(ctx, []domain.City{city}); err != nil {
 				t.Fatal(err)
 			}
 			if preferred {
@@ -1629,7 +1630,7 @@ func TestCredentialDeleteFailureKeepsInputProtectedUntilWarningArrives(t *testin
 	})
 	user := createUser(t, b, 42, domain.UserStatusActive)
 	started := make(chan context.Context, 1)
-	b.runner.UsePortal(func(bool) luxmed.Client { return cancelableLoginClient{started: started} })
+	b.runner.(*scheduler.Runner).UsePortal(func(bool) luxmed.Client { return cancelableLoginClient{started: started} })
 	b.submitLogin(ctx, user, luxmed.Credentials{Login: "fixture", Password: "synthetic"})
 	select {
 	case probe = <-started:
@@ -1714,7 +1715,7 @@ func TestCredentialDeleteWarningFollowsInFlightLoginResult(t *testing.T) {
 				b.workers.Wait()
 			}()
 			user := createUser(t, b, 42, domain.UserStatusActive)
-			b.runner.UsePortal(func(bool) luxmed.Client {
+			b.runner.(*scheduler.Runner).UsePortal(func(bool) luxmed.Client {
 				if saved {
 					return authClient{}
 				}
@@ -1764,7 +1765,7 @@ func TestTelegramPasswordReconnectPreservesPendingWatchConfirmation(t *testing.T
 		t.Fatal(err)
 	}
 	b.cfg.Browsers = map[int64]*luxmed.Browser{user.TelegramUserID: browser}
-	b.runner.UsePortal(func(bool) luxmed.Client { return authClient{} })
+	b.runner.(*scheduler.Runner).UsePortal(func(bool) luxmed.Client { return authClient{} })
 	watch := domain.Watch{UserID: user.ID, CityID: 5, ServiceID: 6, NextDays: 7, CheckIntervalSeconds: 600}
 	b.setFlow(user.TelegramUserID, &flow{Kind: flowWatchConfirm, Watch: watch, Confirmation: "draft"})
 	b.handleAction(ctx, user.TelegramUserID, "confirm:draft", nil)
@@ -1820,10 +1821,10 @@ func TestCredentialDeleteWarningRetriesAfterStartingNewSearch(t *testing.T) {
 		b.workers.Wait()
 	}()
 	user := createUser(t, b, 42, domain.UserStatusActive)
-	if err := b.db.UpsertCities(ctx, []domain.City{{ID: 7, Name: "Fixture city"}}); err != nil {
+	if err := b.testDB().UpsertCities(ctx, []domain.City{{ID: 7, Name: "Fixture city"}}); err != nil {
 		t.Fatal(err)
 	}
-	b.runner.UsePortal(func(bool) luxmed.Client { return authClient{} })
+	b.runner.(*scheduler.Runner).UsePortal(func(bool) luxmed.Client { return authClient{} })
 	b.submitLogin(ctx, user, luxmed.Credentials{Login: "fixture", Password: "synthetic"})
 	select {
 	case <-resultStarted:
@@ -1884,7 +1885,7 @@ func TestCredentialDeleteFailureDuringWarningNeedsAnotherWarning(t *testing.T) {
 	}()
 	user := createUser(t, b, 42, domain.UserStatusActive)
 	started := make(chan context.Context, 1)
-	b.runner.UsePortal(func(bool) luxmed.Client { return cancelableLoginClient{started: started} })
+	b.runner.(*scheduler.Runner).UsePortal(func(bool) luxmed.Client { return cancelableLoginClient{started: started} })
 	b.submitLogin(ctx, user, luxmed.Credentials{Login: "fixture", Password: "synthetic"})
 	await := func(signal <-chan struct{}, failure string) {
 		t.Helper()
@@ -1954,7 +1955,7 @@ func TestDelayedLoginRetryCannotReopenAfterLeaving(t *testing.T) {
 				t.Fatal(err)
 			}
 			b.cfg.Browsers = map[int64]*luxmed.Browser{user.TelegramUserID: browser}
-			if err := b.db.UpsertCities(ctx, []domain.City{{ID: 7, Name: "Fixture"}}); err != nil {
+			if err := b.testDB().UpsertCities(ctx, []domain.City{{ID: 7, Name: "Fixture"}}); err != nil {
 				t.Fatal(err)
 			}
 			creds := luxmed.Credentials{Login: "fixture", Password: "synthetic"}
@@ -1965,7 +1966,7 @@ func TestDelayedLoginRetryCannotReopenAfterLeaving(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			b.runner.UsePortal(func(bool) luxmed.Client { return authClient{err: luxmed.ErrAuthentication} })
+			b.runner.(*scheduler.Runner).UsePortal(func(bool) luxmed.Client { return authClient{err: luxmed.ErrAuthentication} })
 			b.submitLogin(ctx, user, creds)
 			var retry string
 			select {
@@ -2031,4 +2032,12 @@ func TestChromeSelectionDoesNotCancelAnotherOwnersLogin(t *testing.T) {
 	if choice == nil || !errors.Is(first.Context().Err(), context.Canceled) || second.Context().Err() != nil {
 		t.Fatal("Chrome selection must cancel only the resolved account's pending verification")
 	}
+}
+
+func (b *Bot) SetRunner(r *scheduler.Runner) {
+	if r == nil {
+		b.runner = nil
+		return
+	}
+	b.runner = r
 }

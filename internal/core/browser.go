@@ -1,44 +1,26 @@
-package watcher
+package core
 
 import (
 	"context"
 	"errors"
-	"strconv"
 
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
 )
 
-// BrowserWorker describes a trusted shared worker. The engine appends the
-// assigned profile scope. The viewer adapter owns presentation and tickets.
-type BrowserWorker struct {
-	API, Viewer, Key string
-}
-
 // ViewerIssuer must bind the short-lived result to the adapter's own verified
 // session and the supplied profile. It must not log the result.
 type ViewerIssuer func(context.Context, int64) (string, error)
 
-func workers(cfg Config) (map[int64]*luxmed.Browser, error) {
-	if len(cfg.Workers) == 0 {
-		return nil, nil
-	}
-	out := make(map[int64]*luxmed.Browser, len(cfg.Workers))
-	for id, w := range cfg.Workers {
-		if id <= 0 || id > 1<<53-1 {
+func workers(cfg Config) (map[int64]portal.Browser, error) {
+	for id, worker := range cfg.Workers {
+		if id <= 0 || id > 1<<53-1 || worker == nil {
 			return nil, errors.New("invalid browser profile")
 		}
-		route := luxmed.BrowserRoute{Shared: true, API: w.API + "/accounts/" + strconv.FormatInt(id, 10)}
-		b, err := luxmed.NewRoutedBrowser(id, route, w.Viewer, w.Key)
-		if err != nil {
-			return nil, err
-		}
-		out[id] = b
 	}
-	return out, nil
+	return portal.Profiles(cfg.Workers), nil
 }
 
 type LoginMode struct {

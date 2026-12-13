@@ -7,33 +7,45 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
+	"github.com/maksimsurmach/luxmed-watcher/internal/core"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
-	"github.com/maksimsurmach/luxmed-watcher/internal/procedures"
 	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
 	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
+	"github.com/maksimsurmach/luxmed-watcher/watcher"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
 )
 
 const dashboardPrefix = "/api/dashboard/"
 
+type Commands interface {
+	ManualCheck(context.Context, domain.Watch) (int, error)
+	BookSlot(context.Context, domain.User, int64) (domain.Booking, bool, error)
+	CheckWatchAccount(context.Context, domain.User) error
+	CheckBrowserSession(context.Context, domain.User) (scheduler.BrowserSessionCheck, error)
+	SaveCredentialsForAttempt(context.Context, domain.User, portal.Credentials, string) error
+	WithLuxMedClient(context.Context, domain.User, func(portal.Client) error) error
+}
 type DashboardConfig struct {
-	Ratings         *ratings.Service
-	Origin          string
-	BotID           int64
-	MinimumInterval time.Duration
-	DefaultInterval time.Duration
-	SyncAppMenu     func(context.Context, int64)
+	ControlUser      func(context.Context) (domain.User, error)
+	Engine           *watcher.Engine
+	IsPrimary        func(context.Context, int64, string, string) (bool, error)
+	AdminTelegramIDs map[int64]bool
+	Ratings          *ratings.Service
+	Origin           string
+	BotID            int64
+	MinimumInterval  time.Duration
+	DefaultInterval  time.Duration
+	SyncAppMenu      func(context.Context, int64)
 	// WebAuth enables Telegram-independent sign-in. Leave nil to keep Telegram only.
 	WebAuth WebAuthenticator
 	// ResolveIdentity maps a verified web identity to an account. Return
@@ -55,7 +67,7 @@ type dashboard struct {
 	personal     dashboardActions
 	browsers     map[int64]*luxmed.Browser
 	connect      func(context.Context, int64) (string, error)
-	runner       *scheduler.Runner
+	runner       Commands
 	checkAccount func(context.Context, domain.User) (scheduler.BrowserSessionCheck, error)
 	saveLogin    func(context.Context, domain.User, luxmed.Credentials, string) error
 }
@@ -65,7 +77,7 @@ func Dashboard(
 	db DashboardStore,
 	browsers map[int64]*luxmed.Browser,
 	app *viewer.Client,
-	runner *scheduler.Runner,
+	runner Commands,
 ) http.Handler {
 	normalizeWebAuth(&cfg)
 	d := &dashboard{
@@ -156,16 +168,20 @@ func (d *dashboard) withUser(action dashboardAction, identity func(*http.Request
 			return
 		}
 		user, err := d.db.UserByTelegramID(r.Context(), id)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && (!user.IsActive() || d.browsers[d.profileKey(user)] == nil) {
-			reply(w, http.StatusForbidden, nil)
-			return
-		}
-		if err != nil {
-			reply(w, http.StatusServiceUnavailable, nil)
-			return
-		}
-		action(w, r, user)
+		d.serveAssigned(w, r, action, user, err)
 	}
+}
+
+func (d *dashboard) serveAssigned(w http.ResponseWriter, r *http.Request, action dashboardAction, user domain.User, err error) {
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (!user.IsActive() || d.browsers[d.profileKey(user)] == nil) {
+		reply(w, http.StatusForbidden, nil)
+		return
+	}
+	if err != nil {
+		reply(w, http.StatusServiceUnavailable, nil)
+		return
+	}
+	action(w, r, user)
 }
 
 type dashboardHistory struct {
@@ -180,10 +196,7 @@ type dashboardHistory struct {
 	Status   domain.HistoryStatus
 }
 
-type historyDay struct {
-	Date  string
-	Count int
-}
+type historyDay = core.HistoryDay
 
 type dashboardHistoryCursor struct {
 	View   string
@@ -278,38 +291,13 @@ func (d *dashboard) history(w http.ResponseWriter, r *http.Request, user domain.
 			reply(w, http.StatusServiceUnavailable, nil)
 			return
 		}
-		byDay := make(map[string][]int64)
-		for _, slot := range index {
-			date := slot.DateTime.In(luxmed.Location()).Format(time.DateOnly)
-			if len(days) == 0 || days[len(days)-1].Date != date {
-				days = append(days, historyDay{Date: date})
-			}
-			days[len(days)-1].Count++
-			byDay[date] = append(byDay[date], slot.ID)
-			if selected == "" {
-				ids = append(ids, slot.ID)
-			}
-		}
-		if selected != "" {
-			if len(byDay[selected]) == 0 {
-				selected = ""
-				if len(days) > 0 {
-					selected = days[0].Date
-				}
-			}
-			ids = byDay[selected]
-		}
+		ids, days, selected = core.GroupHistory(index, selected)
 	}
-	visible := make([]domain.AppointmentHistory, 0, pageSize+1)
-	for len(visible) < pageSize && offset < len(ids) {
-		end := min(offset+pageSize-len(visible), len(ids))
-		items, err := d.personal.HistoryByIDs(r.Context(), user.ID, now, ids[offset:end])
-		if err != nil {
-			reply(w, http.StatusServiceUnavailable, nil)
-			return
-		}
-		visible = append(visible, items...)
-		offset = end
+	history := core.History{Source: d.personal, UserID: user.ID, AsOf: now}
+	visible, offset, err := history.VisiblePage(r.Context(), ids, pageSize, offset)
+	if err != nil {
+		reply(w, http.StatusServiceUnavailable, nil)
+		return
 	}
 	more := offset < len(ids)
 	var next *dashboardHistoryCursor
@@ -322,13 +310,13 @@ func (d *dashboard) history(w http.ResponseWriter, r *http.Request, user domain.
 	n := len(visible)
 	if input.SlotID > 0 {
 		// Chat coupons carry the original watch row, even when the list deduplicates overlapping watches.
-		items, err := d.personal.HistoryByIDs(r.Context(), user.ID, now, []int64{input.SlotID})
-		if err != nil {
+		item, err := history.Slot(r.Context(), input.SlotID)
+		if err != nil && !errors.Is(err, core.ErrSlotNotFound) {
 			reply(w, http.StatusServiceUnavailable, nil)
 			return
 		}
-		if len(items) == 1 && items[0].DateTime.In(luxmed.Location()).Format(time.DateOnly) == selected {
-			visible = append(visible, items[0])
+		if err == nil && item.DateTime.In(luxmed.Location()).Format(time.DateOnly) == selected {
+			visible = append(visible, item)
 		}
 	}
 	d.cfg.Ratings.Enrich(r.Context(), user, visible)
@@ -366,33 +354,16 @@ func historySlot(item domain.AppointmentHistory) dashboardHistory {
 		item.DoctorName, item.FacilityName, item.Address, item.Status}
 }
 
+func (d *dashboard) directory(user domain.User) core.Catalog {
+	return core.Catalog{Store: d.db, User: user, Portal: d.runner}
+}
+
 func (d *dashboard) cities(w http.ResponseWriter, r *http.Request, user domain.User) {
-	ctx := r.Context()
 	var input struct{ Refresh bool }
-	if !decodeDashboard(w, r, &input) {
+	if r.Method != http.MethodGet && !decodeDashboard(w, r, &input) {
 		return
 	}
-	cached, err := d.db.Cities(ctx, 0)
-	if err != nil || (!input.Refresh && len(cached) > 0) {
-		dashboardResult(w, cached, err)
-		return
-	}
-	err = d.runner.WithLuxMedClient(ctx, user, func(client luxmed.Client) error {
-		items, err := client.GetCities(ctx)
-		if err != nil {
-			return err
-		}
-		return d.db.ReplaceCityCatalog(ctx, items)
-	})
-	if err != nil {
-		if len(cached) > 0 {
-			reply(w, http.StatusOK, cached)
-		} else {
-			dashboardResult(w, nil, err)
-		}
-		return
-	}
-	items, err := d.db.Cities(ctx, 0)
+	items, err := d.directory(user).Cities(r.Context(), input.Refresh, 0)
 	dashboardResult(w, items, err)
 }
 
@@ -408,164 +379,19 @@ func (d *dashboard) procedures(w http.ResponseWriter, r *http.Request, user doma
 	if !decodeDashboard(w, r, &input) {
 		return
 	}
-	if utf8.RuneCountInString(input.Query) > 80 || input.Offset < 0 || input.Offset > 5000 {
-		reply(w, http.StatusBadRequest, nil)
-		return
-	}
-	ctx := r.Context()
-	city, err := d.db.City(ctx, input.CityID)
-	if err == nil {
-		err = d.ensureProcedureCatalog(ctx, user, city)
-	}
-	if err != nil {
-		dashboardResult(w, nil, err)
-		return
-	}
-	const pageSize = 24
-	items, err := procedures.Search(ctx, d.db, city.ID, user.Locale, input.Query, pageSize+1, input.Offset)
-	dashboardResult(w, struct {
-		Items []domain.Procedure
-		More  bool
-	}{items[:min(pageSize, len(items))], len(items) > pageSize}, err)
+	page, err := d.directory(user).SearchProcedures(r.Context(), input.CityID, input.Query, 24, input.Offset)
+	dashboardResult(w, page, err)
 }
 
-type procedurePicks struct {
-	PortalIncomplete bool `json:",omitempty"`
-	Referred         []domain.Service
-	Recent           []domain.Service
-	Saved            []domain.Service
-	Popular          []domain.Service
-}
+type procedurePicks = core.ProcedurePicks
 
 func (d *dashboard) procedurePicks(w http.ResponseWriter, r *http.Request, user domain.User) {
 	var input struct{ CityID int }
 	if !decodeDashboard(w, r, &input) {
 		return
 	}
-	ctx := r.Context()
-	city, err := d.db.City(ctx, input.CityID)
-	if err != nil {
-		dashboardResult(w, nil, err)
-		return
-	}
-	portalCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	watches, err := d.personal.WatchesByUser(ctx, user.ID)
-	if err != nil {
-		dashboardResult(w, nil, err)
-		return
-	}
-
-	var saved []domain.Procedure
-	for _, watch := range watches {
-		if watch.CityID == city.ID && watch.ServiceID > 0 {
-			saved = append(saved, domain.Procedure{ID: watch.ServiceID})
-		}
-	}
-
-	portalErr := d.ensureProcedureCatalog(portalCtx, user, city)
-	var referred, recent, popular []domain.Procedure
-	if !stopRecommendationRequests(portalErr) {
-		err := d.runner.WithLuxMedClient(portalCtx, user, func(client luxmed.Client) error {
-			var err, result error
-			if referrals, ok := client.(interface {
-				GetReferredProcedures(context.Context) ([]domain.Procedure, error)
-			}); ok {
-				referred, err = referrals.GetReferredProcedures(portalCtx)
-				result = errors.Join(result, err)
-				if stopRecommendationRequests(err) {
-					return result
-				}
-			}
-			recent, err = client.GetRecentProcedures(portalCtx)
-			result = errors.Join(result, err)
-			if stopRecommendationRequests(err) {
-				return result
-			}
-			popular, err = client.GetPopularProcedures(portalCtx)
-			return errors.Join(result, err)
-		})
-		portalErr = errors.Join(portalErr, err)
-	}
-	picks := procedurePicks{PortalIncomplete: portalErr != nil}
-	seen := make(map[int]bool)
-	groups := []struct {
-		target     *[]domain.Service
-		candidates []domain.Procedure
-	}{
-		{&picks.Referred, referred},
-		{&picks.Recent, recent},
-		{&picks.Saved, saved},
-		{&picks.Popular, popular},
-	}
-	for _, group := range groups {
-		isSaved := group.target == &picks.Saved
-		if isSaved && len(picks.Recent) > 0 && !picks.PortalIncomplete {
-			continue
-		}
-		const limit = 4
-		for _, item := range group.candidates {
-			if seen[item.ID] {
-				continue
-			}
-			var service domain.Procedure
-			var err error
-			if isSaved {
-				service, err = d.serviceForUser(ctx, user.ID, city.ID, item.ID)
-			} else {
-				service, err = d.db.Procedure(ctx, city.ID, item.ID)
-			}
-			if errors.Is(err, sql.ErrNoRows) {
-				continue
-			}
-			if err != nil {
-				dashboardResult(w, nil, err)
-				return
-			}
-			seen[item.ID] = true
-			*group.target = append(*group.target, domain.Service{ID: item.ID, Name: service.Name})
-			if len(*group.target) == limit {
-				break
-			}
-		}
-	}
-	reply(w, http.StatusOK, picks)
-}
-
-func stopRecommendationRequests(err error) bool {
-	return errors.Is(err, luxmed.ErrAuthentication) || luxmed.RetryAfter(err) > 0 ||
-		errors.Is(err, luxmed.ErrBrowserBusy) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, context.Canceled)
-}
-
-func (d *dashboard) ensureProcedureCatalog(ctx context.Context, user domain.User, city domain.City) error {
-	cached, err := d.db.SearchProceduresPage(ctx, city.ID, "", 1, 0)
-	if err != nil || len(cached) > 0 {
-		return err
-	}
-	var items []domain.Service
-	err = d.runner.WithLuxMedClient(ctx, user, func(client luxmed.Client) error {
-		var err error
-		items, err = client.GetServices(ctx)
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	procedures := make([]domain.Procedure, 0, len(items))
-	for _, item := range items {
-		procedures = append(procedures, domain.Procedure{ID: item.ID, Name: item.Name})
-	}
-	return d.db.UpsertProcedures(ctx, city, procedures)
-}
-
-func (d *dashboard) serviceForUser(ctx context.Context, userID int64, cityID, serviceID int) (domain.Procedure, error) {
-	service, err := d.db.Procedure(ctx, cityID, serviceID)
-	if !errors.Is(err, sql.ErrNoRows) {
-		return service, err
-	}
-	name, err := d.db.SavedWatchServiceName(ctx, userID, cityID, serviceID)
-	return domain.Procedure{ID: serviceID, CityID: cityID, Name: name}, err
+	picks, err := d.directory(user).ProcedurePicks(r.Context(), d.personal, input.CityID)
+	dashboardResult(w, picks, err)
 }
 
 func (d *dashboard) providers(w http.ResponseWriter, r *http.Request, user domain.User) {
@@ -573,12 +399,12 @@ func (d *dashboard) providers(w http.ResponseWriter, r *http.Request, user domai
 	if !decodeDashboard(w, r, &input) {
 		return
 	}
-	service, err := d.serviceForUser(r.Context(), user.ID, input.CityID, input.ServiceID)
+	service, err := d.directory(user).Service(r.Context(), input.CityID, input.ServiceID)
 	if err != nil {
 		dashboardResult(w, nil, err)
 		return
 	}
-	items, err := d.providersForUser(r.Context(), user, input.CityID, input.ServiceID)
+	items, err := d.directory(user).Providers(r.Context(), input.CityID, input.ServiceID)
 	if err == nil && user.Ratings.UsesZnanyLekarz() {
 		d.rememberProviders(user.ID, input.CityID, service, items.Doctors)
 	}
@@ -594,18 +420,7 @@ func (d *dashboard) settings(w http.ResponseWriter, r *http.Request, user domain
 	if !decodeDashboard(w, r, &input) {
 		return
 	}
-	if !slices.Contains(i18n.SupportedLocales, input.Locale) {
-		reply(w, http.StatusBadRequest, nil)
-		return
-	}
-	var city domain.City
-	var err error
-	if input.CityID != 0 {
-		city, err = d.db.City(r.Context(), input.CityID)
-	}
-	if err == nil {
-		err = d.db.SavePreferences(r.Context(), user.ID, input.Locale, city, input.Ratings)
-	}
+	err := core.SavePreferences(r.Context(), d.db, user, input.Locale, input.CityID, input.Ratings)
 	if err == nil {
 		d.cfg.Ratings.SettingsChanged(user.ID, input.Ratings)
 		if d.cfg.SyncAppMenu != nil && user.TelegramUserID != 0 {
@@ -642,16 +457,6 @@ func (d *dashboard) setStatus(w http.ResponseWriter, r *http.Request, user domai
 		return
 	}
 	dashboardResult(w, nil, d.watchService().SetStatus(r.Context(), user, input.ID, input.ConfigVersion, input.Status))
-}
-
-func (d *dashboard) providersForUser(ctx context.Context, user domain.User, cityID, serviceID int) (domain.DoctorsAndFacilities, error) {
-	var providers domain.DoctorsAndFacilities
-	err := d.runner.WithLuxMedClient(ctx, user, func(client luxmed.Client) error {
-		var err error
-		providers, err = client.GetDoctorsAndFacilities(ctx, cityID, serviceID)
-		return err
-	})
-	return providers, err
 }
 
 func (d *dashboard) saveCredentials(w http.ResponseWriter, r *http.Request, user domain.User) {
@@ -928,7 +733,7 @@ func (d *dashboard) saveWatch(w http.ResponseWriter, r *http.Request, user domai
 		dashboardResult(w, nil, err)
 		return
 	}
-	service, err := d.serviceForUser(ctx, user.ID, city.ID, input.ServiceID)
+	service, err := d.directory(user).Service(ctx, city.ID, input.ServiceID)
 	if err != nil {
 		dashboardResult(w, nil, err)
 		return
@@ -945,7 +750,7 @@ func (d *dashboard) saveWatch(w http.ResponseWriter, r *http.Request, user domai
 			watch.DoctorID, watch.DoctorName, watch.DoctorMode = previous.DoctorID, previous.DoctorName, previous.DoctorMode
 			watch.FacilityIDs, watch.FacilityNames, watch.FacilityMode = previous.FacilityIDs, previous.FacilityNames, previous.FacilityMode
 		} else {
-			data, err := d.providersForUser(ctx, user, city.ID, service.ID)
+			data, err := d.directory(user).Providers(ctx, city.ID, service.ID)
 			if err != nil {
 				dashboardResult(w, nil, err)
 				return

@@ -32,6 +32,7 @@ var ErrUnknownIdentity = errors.New("unknown web identity")
 var webCookies = []string{webauth.SessionCookie, "__Host-luxmed_oidc"}
 
 type webRequestKey struct{}
+type webIdentityKey struct{}
 
 func isWebRequest(r *http.Request) bool {
 	web, _ := r.Context().Value(webRequestKey{}).(bool)
@@ -65,6 +66,9 @@ func (d *dashboard) webRoutes(mux *http.ServeMux) {
 		return
 	}
 	mux.HandleFunc("GET "+dashboardPrefix+"web/login", d.cfg.WebAuth.Login)
+	if d.cfg.Engine != nil {
+		d.channelRoutes(mux)
+	}
 	mux.HandleFunc("GET "+dashboardPrefix+"web/callback", d.cfg.WebAuth.Callback)
 	mux.HandleFunc("POST "+dashboardPrefix+"web/logout", d.webHandler(webLogout, nil))
 	mux.HandleFunc("POST "+dashboardPrefix+"web/session", d.webHandler(webBootstrap, nil))
@@ -150,7 +154,8 @@ func (d *dashboard) webHandler(mode webMode, action dashboardAction) http.Handle
 			reply(w, http.StatusOK, map[string]any{"authenticated": true, "telegram": false, "locale": user.Locale, "binding": binding})
 			return
 		}
-		action(w, r.WithContext(context.WithValue(r.Context(), webRequestKey{}, true)), user)
+		ctx := context.WithValue(r.Context(), webIdentityKey{}, identity)
+		action(w, r.WithContext(context.WithValue(ctx, webRequestKey{}, true)), user)
 	}
 }
 
@@ -160,8 +165,8 @@ func (d *dashboard) usesWebSession(r *http.Request) bool {
 	return d.webEnabled() && r.Header.Get("Authorization") == "" && r.Header.Get("X-Telegram-Init-Data") == ""
 }
 
-// viewerAccess confirms a viewer exchange for the gateway. Web sessions get the
-// browser profile key, because the gateway cannot read the sealed cookie.
+// viewerAccess resolves the browser on every exchange and access check.
+// A linked Telegram login shares the owner's profile, independent of chat ID.
 func (d *dashboard) viewerAccess(w http.ResponseWriter, r *http.Request) {
 	if d.usesWebSession(r) {
 		d.authorizeWeb(func(w http.ResponseWriter, _ *http.Request, user domain.User) {
@@ -169,18 +174,18 @@ func (d *dashboard) viewerAccess(w http.ResponseWriter, r *http.Request) {
 		})(w, r)
 		return
 	}
-	access := func(w http.ResponseWriter, _ *http.Request, _ domain.User) { reply(w, http.StatusNoContent, nil) }
+	access := func(w http.ResponseWriter, r *http.Request, user domain.User) {
+		if !d.recentTelegram(r, user) {
+			reply(w, http.StatusUnauthorized, nil)
+			return
+		}
+		reply(w, http.StatusOK, map[string]int64{"profile": d.profileKey(user), "telegram": user.TelegramUserID})
+	}
 	if r.Header.Get("Authorization") == "" {
 		d.authorizeTelegram(access)(w, r)
 		return
 	}
-	d.authorize(func(w http.ResponseWriter, r *http.Request, u domain.User) {
-		if !d.recentTelegram(r, u) {
-			reply(w, http.StatusUnauthorized, nil)
-			return
-		}
-		access(w, r, u)
-	})(w, r)
+	d.authorize(access)(w, r)
 }
 
 // webViewerLink keeps the launch ticket out of URLs for web sessions.

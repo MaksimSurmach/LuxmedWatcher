@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
@@ -31,7 +30,7 @@ type Config struct {
 
 type Options struct {
 	Config
-	Browsers       map[int64]*luxmed.Browser
+	Browsers       map[int64]portal.Browser
 	Notifier       scheduler.Notifier
 	ObserveDoctors func([]model.Appointment)
 	RawPayloads    bool

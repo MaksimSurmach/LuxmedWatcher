@@ -89,3 +89,5 @@ func (b *Browser) ViewerLink(ctx context.Context, locale string) (string, error)
 	link.Fragment = parsed.Ticket
 	return link.String(), nil
 }
+
+func (b *Browser) PortalClient() Client { return b.Client() }

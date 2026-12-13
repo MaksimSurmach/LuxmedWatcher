@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 )
@@ -26,7 +26,7 @@ func (r *Runner) BookSlot(ctx context.Context, user domain.User, slotID int64) (
 		select {
 		case <-done:
 		case <-ctx.Done():
-			return domain.Booking{}, false, luxmed.ErrBrowserBusy
+			return domain.Booking{}, false, portal.ErrBrowserBusy
 		}
 	}
 	defer r.releaseAccount(state)
@@ -38,7 +38,7 @@ func (r *Runner) BookSlot(ctx context.Context, user domain.User, slotID int64) (
 		return domain.Booking{}, false, err
 	}
 	if time.Now().Before(state.retryAfter) {
-		return domain.Booking{}, false, luxmed.ErrUnavailable
+		return domain.Booking{}, false, portal.ErrUnavailable
 	}
 	select {
 	case r.capacity <- struct{}{}:
@@ -52,7 +52,7 @@ func (r *Runner) BookSlot(ctx context.Context, user domain.User, slotID int64) (
 		return domain.Booking{}, false, err
 	}
 	if len(items) != 1 {
-		return domain.Booking{}, false, luxmed.ErrSlotTaken
+		return domain.Booking{}, false, portal.ErrSlotTaken
 	}
 	slot := items[0]
 	watch, err := r.db.Watch(ctx, slot.WatchID)
@@ -67,7 +67,7 @@ func (r *Runner) BookSlot(ctx context.Context, user domain.User, slotID int64) (
 	}
 
 	// Confirm the original slot against a fresh response for its date and clinic.
-	day := slot.DateTime.In(luxmed.Location())
+	day := slot.DateTime.In(model.Location())
 	search := watch
 	search.DateFrom, search.DateTo = &day, &day
 	if slot.FacilityID > 0 {
@@ -79,7 +79,7 @@ func (r *Runner) BookSlot(ctx context.Context, user domain.User, slotID int64) (
 	searchedAt := time.Now()
 	result, err := client.SearchAppointments(ctx, search)
 	r.noteAccessFailure(state, err)
-	if err != nil && (!errors.Is(err, luxmed.ErrPartialResults) || errors.Is(err, luxmed.ErrUnavailable) || errors.Is(err, luxmed.ErrAuthentication)) {
+	if err != nil && (!errors.Is(err, portal.ErrPartialResults) || errors.Is(err, portal.ErrUnavailable) || errors.Is(err, portal.ErrAuthentication)) {
 		return domain.Booking{}, false, r.recordPasswordAccessFailure(ctx, state, account, err)
 	}
 	for _, fresh := range result.Appointments {
@@ -96,7 +96,7 @@ func (r *Runner) BookSlot(ctx context.Context, user domain.User, slotID int64) (
 			return domain.Booking{}, false, err
 		}
 	}
-	return domain.Booking{}, false, luxmed.ErrSlotTaken
+	return domain.Booking{}, false, portal.ErrSlotTaken
 }
 
 // A legacy fingerprint may identify the same provider at multiple
@@ -107,19 +107,19 @@ func matchesBookingSlot(slot domain.AppointmentHistory, fresh domain.Appointment
 			domain.NormalizeAppointmentAddress(fresh.Address) == domain.NormalizeAppointmentAddress(slot.Address))
 }
 
-func (r *Runner) bookSlot(ctx context.Context, user domain.User, watch domain.Watch, slot domain.AppointmentHistory, fresh domain.Appointment, client luxmed.Client, state *accountCheck, automatic bool) (domain.Booking, bool, error) {
+func (r *Runner) bookSlot(ctx context.Context, user domain.User, watch domain.Watch, slot domain.AppointmentHistory, fresh domain.Appointment, client portal.Client, state *accountCheck, automatic bool) (domain.Booking, bool, error) {
 	booker, ok := client.(portal.Booker)
 	if !ok || len(fresh.BookingDetails) == 0 {
-		return domain.Booking{}, false, luxmed.ErrBookingInPortal
+		return domain.Booking{}, false, portal.ErrBookingInPortal
 	}
 	slot.Fingerprint, slot.LegacyFingerprint = fresh.Fingerprint, fresh.LegacyFingerprint
 	if !automatic {
-		portal, err := r.db.BookingNeedsPortal(ctx, user.ID, slot.Fingerprint)
+		requiresPortal, err := r.db.BookingNeedsPortal(ctx, user.ID, slot.Fingerprint)
 		if err != nil {
 			return domain.Booking{}, false, err
 		}
-		if portal {
-			return domain.Booking{}, false, luxmed.ErrBookingInPortal
+		if requiresPortal {
+			return domain.Booking{}, false, portal.ErrBookingInPortal
 		}
 	}
 	booking, err := r.db.ClaimBooking(ctx, user, watch, slot, automatic)
@@ -165,7 +165,7 @@ func (r *Runner) bookSlot(ctx context.Context, user domain.User, watch domain.Wa
 	return booking, false, nil
 }
 
-func (r *Runner) autoBook(ctx context.Context, user domain.User, watch domain.Watch, slots []domain.Appointment, client luxmed.Client, state *accountCheck) error {
+func (r *Runner) autoBook(ctx context.Context, user domain.User, watch domain.Watch, slots []domain.Appointment, client portal.Client, state *accountCheck) error {
 	if !watch.AutoBook || len(slots) == 0 {
 		return nil
 	}
@@ -192,7 +192,7 @@ func (r *Runner) autoBook(ctx context.Context, user domain.User, watch domain.Wa
 		}
 		attempts++
 		booking, existing, err := r.bookSlot(ctx, user, watch, slot, fresh, client, state, true)
-		if errors.Is(err, luxmed.ErrSlotTaken) || errors.Is(err, luxmed.ErrBookingInPortal) {
+		if errors.Is(err, portal.ErrSlotTaken) || errors.Is(err, portal.ErrBookingInPortal) {
 			if attempts >= 3 {
 				break
 			}

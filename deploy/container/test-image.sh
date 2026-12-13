@@ -16,3 +16,11 @@ for file in tools/browser-session/*.test.mjs tools/browser-session/viewer-copy.m
 done
 docker start -a "$cid"
 test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" -eq 0
+
+# Use the same sandbox and bundled Playwright installation for the dashboard.
+docker run --rm --security-opt no-new-privileges:true \
+  --security-opt seccomp=./deploy/homelab/chromium-seccomp.json \
+  --cap-drop ALL --cap-add SYS_CHROOT --shm-size 512m \
+  -v "$PWD/tools/miniapp:/opt/luxmed-browser/tools/miniapp:ro" \
+  -v "$PWD/internal/i18n/web:/opt/luxmed-browser/internal/i18n/web:ro" \
+  -w /opt/luxmed-browser --entrypoint node "$image" --test tools/miniapp/channels.test.mjs

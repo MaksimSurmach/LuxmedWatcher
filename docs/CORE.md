@@ -21,9 +21,11 @@ custom Go adapter ── watcher.Session ─────────────
 ```
 
 The stable editing units are use cases and ports. The Go package names can
-evolve while v0 stabilizes. First-party handlers also use scoped queries and
-the host runner directly. They share the account coordinator, booking claims
-and versioned search commands with the public Session.
+evolve while v0 stabilizes. The public façade delegates to `internal/core`. First-party
+handlers use the same commands and scoped query ports. The host injects the
+account coordinator once. Telegram polling and sending have separate lifetimes.
+`GET /healthz` checks the database and `GET /healthz/adapters` reports the
+individual adapter states without exposing identities or error details.
 
 ## Embed the library
 
@@ -40,6 +42,7 @@ defer db.Close()
 engine, err := watcher.Open(ctx, db, watcher.Config{
     MasterKey: key, MinimumInterval: 2*time.Minute,
     NotificationCooldown: 6*time.Hour, HistoryRetention: 180*24*time.Hour,
+    Factory: luxmed.New, // github.com/maksimsurmach/luxmed-watcher/adapters/luxmed
     Senders: senders,
 })
 if err != nil { return err }
@@ -50,27 +53,39 @@ return engine.Run()
 ```
 
 - **Identity.** `Session(ctx, issuer, subject)` resolves an active identity.
-  `BeginLink` creates a five-minute proof for one exact new non-Telegram
+  `BeginLink` creates a five-minute proof for one exact secondary
   identity. The target adapter separately authenticates that identity before
   `ConfirmLink`. Only the primary can link and unlink. Revoked subjects stay
-  reserved. Delivery addresses are independently verified and revoked.
+  reserved. An active admin can call `CreateInvite`. For an authenticated
+  pending user, call `Engine.RedeemInvite` before opening a Session.
+  See [Telegram pairing](WEB_AUTH.md#link-telegram-from-the-web).
 - **Account.** Use `LoginMode`, `SignInAttempt`, `ChooseBrowser`, `ViewerTicket`
-  and `VerifyLogin`. Supply trusted Workers by profile and a Viewer issuer that
+  and `VerifyLogin`. Supply `Config.Workers` as a map from profile keys to
+  `portal.Browser` (for example `luxmed.SharedBrowser`) and a Viewer issuer that
   binds the ticket to the requester. Cancel the attempt context on abandonment.
   Keep both credential revisions when changing mode. `ForgetCredentials`
-  removes the stored password. Web authentication and LuxMed login are separate.
-- **Search.** Resolve cities, services, recent/popular procedures and providers.
+  removes the stored password. `Disconnect` also pauses searches. `CancelLogin`
+  cancels a pending credential attempt. A profile on another account does
+  not disable password sign-in. Web and LuxMed sign-in are separate.
+- **Search.** Resolve cities, services and providers. Use `SearchProcedures`,
+  `ProcedurePicks` and optional `Referrals` for the picker.
   Call Cities before saving a preferred city or favorite. CreateWatch starts
   disarmed. Read Watches again after every mutation. Pass ConfigVersion to
   UpdateFilters, SetStatus and SetAutoBook. A stale write requires a fresh view.
   The dashboard returns 428 for missing versions and 412 for stale ones.
   Its short manual check reports availability. Scheduled checks handle automatic
   booking for armed searches. Control/MCP cannot arm or resume automatic booking.
-- **Results.** AvailableSlots and SlotDetails return display fields. HideSlot,
+- **Results.** `ListSlots` takes a Warsaw date and a stable cursor. `ForDelivery`
+  scopes it to one original notification event. `AvailableSlots` and
+  `SlotDetails` return display fields. HideSlot,
   BookSlot, Bookings and SetReminders act only on the resolved owner. The database
   arbitrates concurrent claims by user and fingerprint. An uncertain confirmation
   stays blocked until reconciled with the provider.
 - **Delivery.** Register a verified address through store.DestinationRegistrar.
+  Matching channel and address inherit the login's revocation. For a dependent
+  address with a different name use `RegisterLinkedDestination` with its exact
+  issuer and subject. Unlink invalidates pending deliveries in the transaction.
+  A send that has already started cannot be recalled.
   Map a delivery.Route to a delivery.Sender in Config. Use Destinations and
   SetSubscription for user choices. Each event captures its recipients at creation.
   Accepted stores an opaque receipt. Only ProvenUnsent allows automatic retry.
@@ -83,7 +98,11 @@ return engine.Run()
 Implement [store.EngineBackend](../watcher/store/backend.go) by composing the
 smaller ports. Use the same handle for the owner and every mutation. Supply
 the first-party adapter query interfaces only if serving those adapters.
-Use [storetest.Run](../watcher/storetest/storetest.go) on an isolated database,
+Use [storetest.Run](../watcher/storetest/storetest.go) with a
+`storetest.Fixture` on an isolated database. Provide two active users, a
+verified route for the first, two handles on the same database, and a
+credential rotation function. Supply the timestamp hook for SQLite.
+Run with `TEST_DATABASE_URL` set to a disposable database for PostgreSQL,
 then exercise the complete host. A database must be able to enforce the same
 atomic outcomes as both reference adapters.
 
@@ -99,7 +118,7 @@ atomic outcomes as both reference adapters.
 
 ## First start and rollback
 
-Use an empty SQLite path or PostgreSQL schema and a fresh private browser
+Schema v3 scopes Telegram receipts to their original recipient. Use an empty SQLite path or PostgreSQL schema and a fresh private browser
 profile directory. Historical migrations were retired. Older databases are
 rejected without erasing them. Recreate accounts and searches. To roll back,
 stop the new instance first, then use the old binary with its original database,

@@ -42,3 +42,27 @@ type Booker interface {
 	BookAppointment(context.Context, domain.Appointment) (string, error)
 }
 type Factory func(rawPayloads bool) Client
+
+// Browser is a single profile owned by a trusted worker adapter.
+type Browser interface {
+	PortalClient() Client
+	Check(context.Context) error
+	SupportsBackgroundRenewal() bool
+}
+
+// Profiles snapshots the worker assignments at startup.
+func Profiles[T Browser](workers map[int64]T) map[int64]Browser {
+	if workers == nil {
+		return nil
+	}
+	result := make(map[int64]Browser, len(workers))
+	for id, worker := range workers {
+		result[id] = worker
+	}
+	return result
+}
+
+// Referrals is optional on providers that have no referral catalog.
+type Referrals interface {
+	GetReferredProcedures(context.Context) ([]domain.Procedure, error)
+}

@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
@@ -56,7 +55,7 @@ type accountCheck struct {
 	failures               int
 	authenticatedAt        time.Time
 	encryptedPassword      string
-	client                 luxmed.Client
+	client                 portal.Client
 	recoveryPending        bool
 	nextProbeFilter        int
 	rejectedReconnectWatch *domain.Watch
@@ -66,12 +65,12 @@ type accountCheck struct {
 type Runner struct {
 	// ObserveDoctors checks identities locally before any channel truncates the preview.
 	ObserveDoctors       func([]domain.Appointment)
-	browsers             map[int64]*luxmed.Browser
+	browsers             map[int64]portal.Browser
 	db                   store.Operations
 	cryptor              *security.Cryptor
 	notifier             Notifier
 	dispatcher           *delivery.Dispatcher
-	newClient            func(bool) luxmed.Client
+	newClient            func(bool) portal.Client
 	minimumInterval      time.Duration
 	notificationCooldown time.Duration
 	rawPayloads          bool
@@ -83,7 +82,7 @@ type Runner struct {
 func NewRunner(db store.Operations, cryptor *security.Cryptor, notifier Notifier, minimumInterval, cooldown time.Duration, rawPayloads bool) *Runner {
 	return &Runner{
 		db: db, cryptor: cryptor, notifier: notifier, dispatcher: delivery.New(db, nil),
-		newClient:       func(raw bool) luxmed.Client { return luxmed.NewHTTPClient(raw) },
+		newClient:       func(bool) portal.Client { return nil },
 		minimumInterval: minimumInterval, notificationCooldown: cooldown, rawPayloads: rawPayloads,
 		accounts: make(map[int64]*accountCheck),
 		capacity: make(chan struct{}, 3),
@@ -96,7 +95,7 @@ func (r *Runner) UseDelivery(senders map[delivery.Route]delivery.Sender) {
 	r.dispatcher = delivery.New(r.db, senders)
 }
 
-func (r *Runner) UseBrowsers(browsers map[int64]*luxmed.Browser) {
+func (r *Runner) UseBrowsers(browsers map[int64]portal.Browser) {
 	r.browsers = browsers
 }
 
@@ -176,7 +175,7 @@ func (r *Runner) saveLuxMedAccount(ctx context.Context, userID int64, save func(
 func (r *Runner) ResumeLuxMedReconnectDelivery(ctx context.Context, userID int64) error {
 	state, _ := r.acquireAccount(userID, false)
 	if state == nil {
-		return luxmed.ErrBrowserBusy
+		return portal.ErrBrowserBusy
 	}
 	defer r.releaseAccount(state)
 	replayErr := r.db.ReplayReconnectRejection(ctx, userID)
@@ -223,7 +222,7 @@ func (r *Runner) checkWithAccount(ctx context.Context, requested domain.Watch, m
 	if manual && requested.ConfigVersion > 0 && watch.ConfigVersion != requested.ConfigVersion {
 		return 0, model.ErrWatchChanged
 	}
-	if !luxmed.SearchWindowOpen(watch, time.Now()) {
+	if !model.SearchWindowOpen(watch, time.Now()) {
 		return 0, nil
 	}
 	interval := max(time.Duration(watch.CheckIntervalSeconds)*time.Second, r.minimumInterval)
@@ -264,8 +263,8 @@ func (r *Runner) checkWithAccount(ctx context.Context, requested domain.Watch, m
 		return count, nil
 	}
 	r.noteAccessFailure(state, err)
-	if errors.Is(err, luxmed.ErrBrowserBusy) && !errors.Is(err, luxmed.ErrUnavailable) &&
-		!errors.Is(err, luxmed.ErrPartialResults) && count == 0 {
+	if errors.Is(err, portal.ErrBrowserBusy) && !errors.Is(err, portal.ErrUnavailable) &&
+		!errors.Is(err, portal.ErrPartialResults) && count == 0 {
 		r.mu.Lock()
 		state.next = time.Now().Add(3*time.Second + jitter(time.Second))
 		r.mu.Unlock()
@@ -283,14 +282,14 @@ func (r *Runner) checkWithAccount(ctx context.Context, requested domain.Watch, m
 		return count, errors.Join(err, parent.Err())
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		err = errors.Join(err, luxmed.ErrUnavailable, ctx.Err())
+		err = errors.Join(err, portal.ErrUnavailable, ctx.Err())
 	}
 	r.mu.Lock()
 	state.next = time.Now().Add(r.minimumInterval + jitter(r.minimumInterval/10))
 	var status string
 	if err != nil {
 		status = checkStatus(err)
-		if errors.Is(err, luxmed.ErrUnavailable) {
+		if errors.Is(err, portal.ErrUnavailable) {
 			state.backOffUnavailable()
 		}
 	} else {
@@ -303,7 +302,7 @@ func (r *Runner) checkWithAccount(ctx context.Context, requested domain.Watch, m
 	if errors.Is(err, ErrInactive) {
 		return count, err
 	}
-	authFailed := errors.Is(err, luxmed.ErrAuthentication) && !errors.Is(err, luxmed.ErrUnavailable)
+	authFailed := errors.Is(err, portal.ErrAuthentication) && !errors.Is(err, portal.ErrUnavailable)
 	if authFailed {
 		state.recoveryPending = false
 		notifyCtx, cancel := context.WithTimeout(parent, 10*time.Second)
@@ -335,11 +334,11 @@ func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, 
 		return 0, err
 	}
 	result, searchErr := client.SearchAppointments(ctx, watch)
-	if searchErr == nil && !result.Checked && !luxmed.SearchWindowOpen(watch, time.Now()) {
+	if searchErr == nil && !result.Checked && !model.SearchWindowOpen(watch, time.Now()) {
 		return 0, ErrInactive
 	}
 	appointments := result.Appointments
-	if errors.Is(searchErr, luxmed.ErrAuthentication) {
+	if errors.Is(searchErr, portal.ErrAuthentication) {
 		state.client = nil
 		state.recoveryPending = false
 		return 0, r.recordPasswordAccessFailure(ctx, state, account, searchErr)
@@ -392,7 +391,7 @@ func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, 
 		return len(seen), errors.Join(searchErr, fmt.Errorf("save search history: %w", err))
 	}
 	defer r.dispatcher.Wake()
-	if watch.AutoBook && !errors.Is(searchErr, luxmed.ErrUnavailable) && !errors.Is(searchErr, luxmed.ErrBrowserBusy) {
+	if watch.AutoBook && !errors.Is(searchErr, portal.ErrUnavailable) && !errors.Is(searchErr, portal.ErrBrowserBusy) {
 		bookErr := r.autoBook(ctx, user, watch, distinct, client, state)
 		if errors.Is(bookErr, errAutoBooked) {
 			return len(seen), bookErr
@@ -402,17 +401,17 @@ func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, 
 	// Only a complete response can release a held batch left by a previous
 	// crash. Partial results may omit a day whose slots have since disappeared.
 	if watch.AutoBook && result.Checked && searchErr == nil {
-		if err := r.db.ResolveSlotEvents(ctx, watch, false); err != nil {
+		if err := r.db.ResolveSlotEvents(ctx, watch); err != nil {
 			return len(seen), errors.Join(searchErr, err)
 		}
 	}
 	return len(seen), searchErr
 }
 
-func (r *Runner) searchClient(ctx context.Context, user domain.User, state *accountCheck) (luxmed.Client, domain.LuxMedAccount, error) {
+func (r *Runner) searchClient(ctx context.Context, user domain.User, state *accountCheck) (portal.Client, domain.LuxMedAccount, error) {
 	browser := r.browsers[user.ProfileKey]
 	account, err := r.db.LoginAccount(ctx, user.ID, browser != nil)
-	var client luxmed.Client
+	var client portal.Client
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		state.client = nil
@@ -420,7 +419,7 @@ func (r *Runner) searchClient(ctx context.Context, user domain.User, state *acco
 		if browser == nil {
 			return nil, account, ErrNoAccount
 		}
-		client = browser.Client()
+		client = browser.PortalClient()
 	case err != nil:
 		return nil, account, fmt.Errorf("load LuxMed account: %w", err)
 	default:
@@ -539,7 +538,7 @@ func (r *Runner) CheckBrowserSession(ctx context.Context, user domain.User) (Bro
 	return r.probeBrowserSession(ctx, user, browser, manualSessionProbe)
 }
 
-func (r *Runner) renewBrowserSession(ctx context.Context, profileKey int64, browser *luxmed.Browser) error {
+func (r *Runner) renewBrowserSession(ctx context.Context, profileKey int64, browser portal.Browser) error {
 	user, err := r.db.UserByProfileKey(ctx, profileKey)
 	if err != nil {
 		return fmt.Errorf("load LuxMed browser session owner: %w", err)
@@ -555,7 +554,7 @@ func (r *Runner) CheckWatchAccount(ctx context.Context, user domain.User) error 
 }
 
 func (r *Runner) probeBrowserSession(
-	ctx context.Context, user domain.User, browser *luxmed.Browser, purpose sessionProbePurpose,
+	ctx context.Context, user domain.User, browser portal.Browser, purpose sessionProbePurpose,
 ) (BrowserSessionCheck, error) {
 	if !user.IsActive() {
 		return BrowserSessionCheck{}, nil
@@ -574,7 +573,7 @@ func (r *Runner) probeBrowserSession(
 
 	state, _ := r.acquireAccount(user.ID, false)
 	if state == nil {
-		return BrowserSessionCheck{}, luxmed.ErrBrowserBusy
+		return BrowserSessionCheck{}, portal.ErrBrowserBusy
 	}
 	defer r.releaseAccount(state)
 	state.useCredentialRevision(user.CredentialRevision)
@@ -597,14 +596,14 @@ func (r *Runner) probeBrowserSession(
 			return BrowserSessionCheck{}, nil
 		}
 		if !saved {
-			return BrowserSessionCheck{}, luxmed.ErrAuthentication
+			return BrowserSessionCheck{}, portal.ErrAuthentication
 		}
 	}
 	if time.Now().Before(state.retryAfter) {
 		if background {
 			return BrowserSessionCheck{}, nil
 		}
-		return BrowserSessionCheck{}, luxmed.ErrUnavailable
+		return BrowserSessionCheck{}, portal.ErrUnavailable
 	}
 	timeout := 25 * time.Second
 	if !background {
@@ -612,7 +611,7 @@ func (r *Runner) probeBrowserSession(
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	if saved {
-		var client luxmed.Client
+		var client portal.Client
 		// Dictionary access cannot stand in for the protected search below.
 		client, err = r.passwordClient(probeCtx, account, state)
 		if err == nil {
@@ -644,11 +643,11 @@ func (r *Runner) probeBrowserSession(
 		}
 		return BrowserSessionCheck{}, r.confirmReconnectRecovery(ctx, user, state)
 	}
-	if errors.Is(err, luxmed.ErrAuthentication) {
+	if errors.Is(err, portal.ErrAuthentication) {
 		state.recoveryPending = false
 	}
 	if !background {
-		if !errors.Is(err, luxmed.ErrAuthentication) {
+		if !errors.Is(err, portal.ErrAuthentication) {
 			return BrowserSessionCheck{}, err
 		}
 		// Keep the episode and the rejected probe in the same account operation.
@@ -661,10 +660,10 @@ func (r *Runner) probeBrowserSession(
 		}
 		return BrowserSessionCheck{EpisodeID: episodeID}, err
 	}
-	if errors.Is(err, luxmed.ErrBrowserBusy) {
+	if errors.Is(err, portal.ErrBrowserBusy) {
 		return BrowserSessionCheck{}, err
 	}
-	if errors.Is(err, luxmed.ErrAuthentication) {
+	if errors.Is(err, portal.ErrAuthentication) {
 		recordCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		return BrowserSessionCheck{}, r.requireReconnect(recordCtx, user)
@@ -680,7 +679,7 @@ func (r *Runner) recheckPasswordSession(ctx context.Context, user domain.User, s
 	return errors.Join(replayErr, r.checkReconnectSearch(ctx, user, state, time.Now(), nil))
 }
 
-func (r *Runner) checkReconnectSearch(ctx context.Context, user domain.User, state *accountCheck, now time.Time, browser *luxmed.Browser) error {
+func (r *Runner) checkReconnectSearch(ctx context.Context, user domain.User, state *accountCheck, now time.Time, browser portal.Browser) error {
 	r.mu.Lock()
 	ready := state.searchReady(now)
 	r.mu.Unlock()
@@ -704,14 +703,14 @@ func (r *Runner) checkReconnectSearch(ctx context.Context, user domain.User, sta
 	}
 	hasSearch := false
 	for _, watch := range watches {
-		if watch.Status == domain.WatchStatusActive && luxmed.SearchWindowOpen(watch, now) {
+		if watch.Status == domain.WatchStatusActive && model.SearchWindowOpen(watch, now) {
 			hasSearch = true
 			// Use the same authenticated search and persisted cooldown as a normal check.
 			_, err := r.checkWithAccount(ctx, watch, true, state)
 			if errors.Is(err, ErrRateLimited) || errors.Is(err, ErrInactive) {
 				continue
 			}
-			if !errors.Is(err, luxmed.ErrPartialResults) && retryWithAnotherFilter(err) &&
+			if !errors.Is(err, portal.ErrPartialResults) && retryWithAnotherFilter(err) &&
 				slices.ContainsFunc(watches, func(candidate domain.Watch) bool {
 					return candidate.ID != watch.ID && candidate.CityID > 0 && candidate.ServiceID > 0
 				}) {
@@ -751,14 +750,14 @@ func optionalValue[T any](value *T) T {
 	return zero
 }
 
-func (r *Runner) probeReconnectFilters(ctx context.Context, user domain.User, state *accountCheck, browser *luxmed.Browser, watches []domain.Watch) error {
+func (r *Runner) probeReconnectFilters(ctx context.Context, user domain.User, state *accountCheck, browser portal.Browser, watches []domain.Watch) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	var client luxmed.Client
+	var client portal.Client
 	var err error
 	var account domain.LuxMedAccount
 	if browser != nil {
-		client = browser.Client()
+		client = browser.PortalClient()
 	} else {
 		account, err = r.db.LoginAccount(ctx, user.ID, r.browsers[user.ProfileKey] != nil)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -771,11 +770,11 @@ func (r *Runner) probeReconnectFilters(ctx context.Context, user domain.User, st
 	if err == nil {
 		err = r.probeReconnectAccess(ctx, user, state, client, watches)
 		err = r.recordPasswordAccessFailure(ctx, state, account, err)
-	} else if errors.Is(err, luxmed.ErrAuthentication) && !errors.Is(err, luxmed.ErrUnavailable) {
+	} else if errors.Is(err, portal.ErrAuthentication) && !errors.Is(err, portal.ErrUnavailable) {
 		err = r.recordAccessRejection(ctx, user, state, err)
 	}
 	r.mu.Lock()
-	if errors.Is(err, luxmed.ErrUnavailable) {
+	if errors.Is(err, portal.ErrUnavailable) {
 		state.backOffUnavailable()
 	}
 	state.applyRetryAfter(time.Now(), err)
@@ -783,7 +782,7 @@ func (r *Runner) probeReconnectFilters(ctx context.Context, user domain.User, st
 	return err
 }
 
-func (r *Runner) probeReconnectAccess(ctx context.Context, user domain.User, state *accountCheck, client luxmed.Client, watches []domain.Watch) error {
+func (r *Runner) probeReconnectAccess(ctx context.Context, user domain.User, state *accountCheck, client portal.Client, watches []domain.Watch) error {
 	watches = slices.DeleteFunc(watches, func(watch domain.Watch) bool {
 		return watch.CityID <= 0 || watch.ServiceID <= 0
 	})
@@ -806,12 +805,12 @@ func (r *Runner) probeReconnectAccess(ctx context.Context, user domain.User, sta
 			state.nextProbeFilter = 0
 			return r.resolveReconnect(ctx, user, false)
 		}
-		if errors.Is(err, luxmed.ErrBrowserBusy) && !errors.Is(err, luxmed.ErrUnavailable) && r.minimumInterval > 0 {
+		if errors.Is(err, portal.ErrBrowserBusy) && !errors.Is(err, portal.ErrUnavailable) && r.minimumInterval > 0 {
 			releaseCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer stop()
 			return errors.Join(err, r.db.ReleaseLuxMedSearch(releaseCtx, user.ID, started))
 		}
-		if errors.Is(err, luxmed.ErrAuthentication) {
+		if errors.Is(err, portal.ErrAuthentication) {
 			return r.recordAccessRejection(ctx, user, state, err)
 		}
 		if !retryWithAnotherFilter(err) {
@@ -838,16 +837,16 @@ func (r *Runner) recordAccessRejection(ctx context.Context, user domain.User, st
 }
 
 func retryWithAnotherFilter(err error) bool {
-	if errors.Is(err, luxmed.ErrAuthentication) || errors.Is(err, luxmed.ErrUnavailable) {
+	if errors.Is(err, portal.ErrAuthentication) || errors.Is(err, portal.ErrUnavailable) {
 		return false
 	}
-	if status, ok := errors.AsType[*luxmed.HTTPError](err); ok {
+	if status, ok := errors.AsType[*portal.HTTPError](err); ok {
 		switch status.StatusCode {
 		case http.StatusBadRequest, http.StatusNotFound, http.StatusUnprocessableEntity:
 			return true
 		}
 	}
-	return errors.Is(err, luxmed.ErrResponse)
+	return errors.Is(err, portal.ErrResponse)
 }
 
 // Older versions stored raw login errors and marked even outages as auth_failed.
@@ -867,11 +866,11 @@ func legacyTemporaryLoginFailure(message string) bool {
 		strings.HasSuffix(detail, ": i/o timeout") || strings.HasSuffix(detail, ": connect: connection refused"))
 }
 
-func (r *Runner) passwordClient(ctx context.Context, account domain.LuxMedAccount, state *accountCheck) (luxmed.Client, error) {
+func (r *Runner) passwordClient(ctx context.Context, account domain.LuxMedAccount, state *accountCheck) (portal.Client, error) {
 	if account.Status == domain.AccountStatusAuthFailed {
 		state.client = nil
 		if !legacyTemporaryLoginFailure(account.LastLoginError) {
-			return nil, luxmed.ErrAuthentication
+			return nil, portal.ErrAuthentication
 		}
 	}
 	if state.client == nil || state.encryptedPassword != account.EncryptedPassword || time.Since(state.authenticatedAt) > 15*time.Minute {
@@ -881,6 +880,9 @@ func (r *Runner) passwordClient(ctx context.Context, account domain.LuxMedAccoun
 			return nil, fmt.Errorf("decrypt LuxMed credentials: %w", err)
 		}
 		client := r.newClient(r.rawPayloads)
+		if client == nil {
+			return nil, portal.ErrUnavailable
+		}
 		if err := client.Authenticate(ctx, creds); err != nil {
 			return nil, r.recordPasswordAccessFailure(ctx, state, account, err)
 		}
@@ -917,11 +919,11 @@ func checkStatus(err error) string {
 	switch {
 	case errors.Is(err, ErrNoAccount):
 		return "luxmed_account_missing"
-	case errors.Is(err, luxmed.ErrAuthentication):
+	case errors.Is(err, portal.ErrAuthentication):
 		return "luxmed_authentication"
-	case errors.Is(err, luxmed.ErrPartialResults):
+	case errors.Is(err, portal.ErrPartialResults):
 		return "luxmed_partial"
-	case errors.Is(err, luxmed.ErrUnavailable):
+	case errors.Is(err, portal.ErrUnavailable):
 		return "luxmed_unavailable"
 	default:
 		return "check_failed"
@@ -949,7 +951,7 @@ func (state *accountCheck) useCredentialRevision(revision int64) {
 
 // applyRetryAfter is called with the runner mutex held.
 func (state *accountCheck) applyRetryAfter(now time.Time, err error) {
-	if delay := luxmed.RetryAfter(err); delay > 0 {
+	if delay := portal.RetryAfter(err); delay > 0 {
 		state.retryAfter = maxTime(state.retryAfter, now.Add(delay))
 	}
 }
@@ -1068,7 +1070,7 @@ func (s *Scheduler) maintainReconnectSessions(ctx context.Context) []int64 {
 		if ctx.Err() != nil {
 			break
 		}
-		var browser *luxmed.Browser
+		var browser portal.Browser
 		if user.ProfileKey != 0 {
 			pending = append(pending, user.ProfileKey)
 			browser = s.runner.browsers[user.ProfileKey]
@@ -1080,7 +1082,7 @@ func (s *Scheduler) maintainReconnectSessions(ctx context.Context) []int64 {
 }
 
 func (s *Scheduler) reportRenewal(ctx context.Context, err error) {
-	if err != nil && ctx.Err() == nil && !errors.Is(err, luxmed.ErrBrowserBusy) {
+	if err != nil && ctx.Err() == nil && !errors.Is(err, portal.ErrBrowserBusy) {
 		s.logger.Warn("renew LuxMed session", "status", checkStatus(err), "err", err)
 	}
 }
@@ -1127,7 +1129,7 @@ func (s *Scheduler) tick(ctx context.Context, checks *sync.WaitGroup, dispatched
 			if err == nil {
 				s.logger.Info("scheduled slot search completed", "watch_id", watch.ID, "matches", count)
 			}
-			if err != nil && !errors.Is(err, ErrRateLimited) && !errors.Is(err, ErrInactive) && !errors.Is(err, luxmed.ErrBrowserBusy) {
+			if err != nil && !errors.Is(err, ErrRateLimited) && !errors.Is(err, ErrInactive) && !errors.Is(err, portal.ErrBrowserBusy) {
 				s.logger.Warn("watch check failed", "watch_id", watch.ID, "status", checkStatus(err), "err", err)
 			}
 		})
@@ -1151,7 +1153,7 @@ func filterAppointmentsByTimeWindows(apps []domain.Appointment, windows []domain
 }
 
 func appointmentMatchesTimeWindows(app domain.Appointment, windows []domain.TimeWindow) bool {
-	local := app.DateTime.In(luxmed.Location())
+	local := app.DateTime.In(model.Location())
 	appMinutes := local.Hour()*60 + local.Minute()
 	appWeekday := (int(local.Weekday())+6)%7 + 1
 

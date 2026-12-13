@@ -19,10 +19,12 @@ import (
 	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	provider "github.com/maksimsurmach/luxmed-watcher/adapters/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/adapters/postgres"
 	"github.com/maksimsurmach/luxmed-watcher/adapters/sqlite"
 	"github.com/maksimsurmach/luxmed-watcher/adapters/webhook"
 	"github.com/maksimsurmach/luxmed-watcher/internal/bot"
+	"github.com/maksimsurmach/luxmed-watcher/internal/core"
 	"github.com/maksimsurmach/luxmed-watcher/internal/engine"
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
@@ -30,12 +32,27 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/observability"
 	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
-	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
 	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 	"github.com/maksimsurmach/luxmed-watcher/internal/webauth"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 )
+
+// applicationStore collects the capabilities used by the bundled executable.
+// An embedded engine only needs store.EngineBackend.
+type applicationStore interface {
+	store.EngineBackend
+	bindingStore
+	bot.Store
+	miniapp.DashboardStore
+	miniapp.ControlStore
+	ratings.Store
+	Ping(context.Context) error
+	SetReconnectJournalDirectory(string) error
+	Close() error
+}
 
 type App struct {
 	cfg    Config
@@ -50,7 +67,7 @@ func (a *App) Run(ctx context.Context) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	var db *storage.DB
+	var db applicationStore
 	var err error
 	backend := "sqlite"
 	if a.cfg.DatabaseURL != "" {
@@ -119,22 +136,31 @@ func (a *App) Run(ctx context.Context) error {
 			return err
 		}
 	}
+	var status observability.Adapters
+	for _, name := range []string{"telegram", "dashboard", "oidc", "control", "webhook"} {
+		status.Set(name, "disabled")
+	}
 	profiles := ratings.New(ctx, db)
 	opts := engine.Options{
-		Config: engine.Config{
+		Config: engine.Config{Factory: provider.New,
 			MinimumInterval: a.cfg.MinimumInterval, NotificationCooldown: a.cfg.NotificationCooldown,
 			HistoryRetention: a.cfg.HistoryRetention, Logger: a.logger, RecoverEpoch: a.cfg.RecoverEpoch,
 			Senders: map[delivery.Route]delivery.Sender{},
 		},
-		Browsers: browsers, RawPayloads: a.cfg.EnableRawLuxMedPayload,
+		Browsers: portal.Profiles(browsers), RawPayloads: a.cfg.EnableRawLuxMedPayload,
 		ObserveDoctors: profiles.ObserveAppointments,
 	}
 	if err = webhook.RegisterFromEnv(opts.Senders); err != nil {
 		return err
 	}
-	var tgBot *bot.Bot
+	if len(opts.Senders) > 0 {
+		status.Set("webhook", "ready")
+	}
+	var tgConfig bot.Config
 	if api != nil {
-		tgBot = bot.New(api, db, catalog, bot.Config{
+		status.Set("telegram", "starting")
+		tgConfig = bot.Config{
+			ReportState:      func(state string) { status.Set("telegram", state) },
 			Ratings:          profiles,
 			DefaultLocale:    a.cfg.DefaultLocale,
 			AdminTelegramIDs: a.cfg.AdminTelegramIDs,
@@ -145,9 +171,10 @@ func (a *App) Run(ctx context.Context) error {
 			MiniApp:          miniApp,
 			MiniAppLink:      a.cfg.MiniAppLink,
 			MenuClient:       telegramHTTP{ctx: ctx, client: &http.Client{Timeout: 3 * time.Second}},
-		}, a.logger)
-		opts.Notifier = tgBot
-		opts.Senders[delivery.Route{Channel: "telegram", Instance: "default"}] = tgBot
+		}
+		sender := bot.NewSender(api, db, catalog, tgConfig, a.logger)
+		opts.Notifier = sender
+		opts.Senders[delivery.Route{Channel: "telegram", Instance: "default"}] = sender
 	}
 	host, err := engine.Open(ctx, db, cryptor, opts)
 	if err != nil {
@@ -158,15 +185,27 @@ func (a *App) Run(ctx context.Context) error {
 			a.logger.Error("release engine ownership", "err", err)
 		}
 	}()
+	defer profiles.Close()
 	ctx = host.Context()
+	var viewerIssuer core.ViewerIssuer
+	if miniApp != nil {
+		viewerIssuer = miniApp.Link
+	}
+	facade := core.Attach(host, opts.Browsers, viewerIssuer)
 	if err = a.provision(ctx, db); err != nil {
 		return err
 	}
 	runner := host.Runner
-	if tgBot != nil {
-		tgBot.SetRunner(runner)
+	var tgBot *bot.Bot
+	if api != nil {
+		tgConfig.IsPrimary = db.IsPrimaryIdentity
+
+		tgConfig.Engine = facade
+		tgConfig.Commands = runner
+		tgBot = bot.New(api, db, catalog, tgConfig, a.logger)
 	}
 	dashboardCfg := miniapp.DashboardConfig{
+		Engine: facade, IsPrimary: db.IsPrimaryIdentity, AdminTelegramIDs: a.cfg.AdminTelegramIDs,
 		Ratings:         profiles,
 		MinimumInterval: a.cfg.MinimumInterval,
 		DefaultInterval: a.cfg.DefaultInterval,
@@ -184,14 +223,25 @@ func (a *App) Run(ctx context.Context) error {
 			return err
 		}
 		if web != nil {
+			status.Set("oidc", "ready")
 			dashboardCfg.WebAuth = web
 			dashboardCfg.ResolveIdentity = a.resolveWeb(db)
 		}
+		status.Set("dashboard", "ready")
 		dashboard = duringOwnership(host, miniapp.Dashboard(dashboardCfg, db, browsers, miniApp, runner))
 	}
 	var workers sync.WaitGroup
 	if a.cfg.ControlKey != "" {
-		if browsers[a.cfg.ControlTelegramID] == nil {
+		if a.cfg.ControlIssuer != "" {
+			resolve := a.resolveWeb(db)
+			dashboardCfg.ControlUser = func(ctx context.Context) (model.User, error) {
+				return resolve(ctx, a.cfg.ControlIssuer, a.cfg.ControlSubject)
+			}
+			owner, err := dashboardCfg.ControlUser(ctx)
+			if err != nil || browsers[owner.ProfileKey] == nil {
+				return errors.New("control API identity requires an active assigned profile")
+			}
+		} else if browsers[a.cfg.ControlTelegramID] == nil {
 			return errors.New("control API user needs an assigned browser")
 		}
 		listener, err := net.Listen("tcp", "127.0.0.1:8094")
@@ -208,17 +258,20 @@ func (a *App) Run(ctx context.Context) error {
 		}
 		context.AfterFunc(ctx, func() { _ = server.Close() })
 		workers.Go(func() {
+			status.Set("control", "running")
 			a.logger.Info("private control API listening", "addr", listener.Addr())
 			if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				status.Set("control", "failed")
 				a.logger.Error("private control API stopped", "error", err)
 				stop()
 			}
 		})
 	}
-	workers.Go(func() { observability.RunHealth(ctx, a.cfg.HealthAddr, db.Ping, dashboard, a.logger) })
+	workers.Go(func() { observability.RunHealth(ctx, a.cfg.HealthAddr, db.Ping, dashboard, a.logger, &status) })
 	if tgBot != nil {
 		workers.Go(func() {
 			if err := tgBot.Run(ctx); err != nil {
+				status.Set("telegram", "failed")
 				a.logger.Warn("Telegram polling stopped", "err", err)
 			}
 		})
@@ -230,7 +283,7 @@ func (a *App) Run(ctx context.Context) error {
 	return err
 }
 
-func (a *App) configureReconnectJournal(db *storage.DB) error {
+func (a *App) configureReconnectJournal(db interface{ SetReconnectJournalDirectory(string) error }) error {
 	if a.cfg.ReconnectJournalDir == "-" && a.cfg.DatabaseURL != "" {
 		return nil
 	}

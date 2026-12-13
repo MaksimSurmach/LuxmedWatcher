@@ -7,8 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maksimsurmach/luxmed-watcher/adapters/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/adapters/sqlite"
 	"github.com/maksimsurmach/luxmed-watcher/watcher"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 )
 
 func TestLinkedClientUsesOneProfile(t *testing.T) {
@@ -26,10 +28,12 @@ func TestLinkedClientUsesOneProfile(t *testing.T) {
 	must(err)
 	_, err = db.ProvisionIdentity(ctx, "site", "b", 92, "en")
 	must(err)
+	worker, err := luxmed.SharedBrowser(91, "http://worker:8091", "http://localhost:18769", strings.Repeat("12", 32))
+	must(err)
 	issued := 0
 	engine, err := watcher.Open(ctx, db, watcher.Config{
 		MasterKey: make([]byte, 32), MinimumInterval: time.Minute,
-		Workers: map[int64]watcher.BrowserWorker{91: {API: "http://worker:8091", Viewer: "http://localhost:18769", Key: strings.Repeat("12", 32)}},
+		Workers: map[int64]portal.Browser{91: worker},
 		Viewer: func(_ context.Context, id int64) (string, error) {
 			if id != 91 {
 				t.Fatal("wrong profile")

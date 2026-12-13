@@ -11,6 +11,10 @@ transaction and back to the view.
   request types, identity, version checks, errors and cancellation before coding.
 - Use small focused subagents when requested. Give each a list of owned files,
   the destination branch, expected tests and explicit integration points.
+- Put new use cases in `internal/core` and expose safe client operations via
+  `watcher`. Keep provider code in adapters and scope every receipt to its
+  recipient. Test pairing, concurrent clients and revocation when changing
+  identity or notification behavior.
 - Review subagent diffs and tests yourself. Check the browser and gateway against
   the same profile key. Verify both web-only and Telegram paths on auth changes.
 - Report remaining integration work and any skipped checks. Never mark a task

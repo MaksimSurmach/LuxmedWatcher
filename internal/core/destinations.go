@@ -1,4 +1,4 @@
-package watcher
+package core
 
 import (
 	"context"

@@ -13,6 +13,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 )
 
 type catalogClient struct {
@@ -39,7 +40,7 @@ func TestCatalogManualCheckAndSaveShareAuthenticationAndRetryAfter(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner.UseBrowsers(map[int64]*luxmed.Browser{user.TelegramUserID: {}})
+	runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{user.TelegramUserID: {}}))
 	creds := luxmed.Credentials{Login: "fixture", Password: "replacement"}
 	previous := luxmed.Credentials{Login: creds.Login, Password: "previous"}
 	if _, err := db.SaveCredentials(ctx, runner.cryptor, user, previous); err != nil {
@@ -150,7 +151,7 @@ func TestCredentialVerificationCannotCommitAfterDeadlineOrChromeChoice(t *testin
 				t.Fatal(err)
 			}
 			// Legacy credentials must never opt the account into saved-login mode.
-			runner.UseBrowsers(map[int64]*luxmed.Browser{user.TelegramUserID: {}})
+			runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{user.TelegramUserID: {}}))
 			client := &catalogClient{authenticate: func(probe context.Context) error {
 				deadline, ok := probe.Deadline()
 				if !ok || time.Until(deadline) > 12*time.Second {
@@ -208,7 +209,7 @@ func TestPasswordSearchResultCannotCrossChromeSwitch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			runner.UseBrowsers(map[int64]*luxmed.Browser{user.TelegramUserID: {}})
+			runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{user.TelegramUserID: {}}))
 			if err := db.BeginLuxMedReconnect(ctx, user.ID); err != nil {
 				t.Fatal(err)
 			}
@@ -372,7 +373,7 @@ func TestOpeningChromeKeepsInFlightChromeSearch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner.UseBrowsers(map[int64]*luxmed.Browser{user.TelegramUserID: browser})
+	runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{user.TelegramUserID: browser}))
 	runner.minimumInterval = time.Minute
 
 	watch = refreshedWatch(t, db, watch.ID)
@@ -475,7 +476,7 @@ func checkChatCredentialSave(t *testing.T, withChrome bool) {
 		t.Fatal(err)
 	}
 	if withChrome {
-		runner.UseBrowsers(map[int64]*luxmed.Browser{user.TelegramUserID: {}})
+		runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{user.TelegramUserID: {}}))
 	}
 	cityCalls := 0
 	client := &catalogClient{

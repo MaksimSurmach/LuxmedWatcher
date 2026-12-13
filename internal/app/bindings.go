@@ -9,9 +9,16 @@ import (
 	"io"
 	"strings"
 
-	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 )
+
+type bindingStore interface {
+	ProvisionIdentity(context.Context, string, string, int64, string) (model.User, error)
+	BindWebLogin(context.Context, int64, string, string) (model.User, error)
+	ResolveIdentity(context.Context, string, string) (model.User, error)
+	IsPrimaryIdentity(context.Context, int64, string, string) (bool, error)
+	ReconcileWebhooks(context.Context, map[int64]string) error
+}
 
 // Bindings are an operator-created allowlist. Matching an email, address or
 // numeric subject never binds a provider identity to an existing user.
@@ -49,7 +56,7 @@ func parseBindings(raw string) ([]Binding, error) {
 	return rows, nil
 }
 
-func (a *App) provision(ctx context.Context, db *storage.DB) error {
+func (a *App) provision(ctx context.Context, db bindingStore) error {
 	targets := make(map[int64]string)
 	for i, b := range a.cfg.Bindings {
 		var u model.User
@@ -58,8 +65,12 @@ func (a *App) provision(ctx context.Context, db *storage.DB) error {
 			u, err = db.BindWebLogin(ctx, b.TelegramID, b.Issuer, b.Subject)
 		} else {
 			u, err = db.ProvisionIdentity(ctx, b.Issuer, b.Subject, b.Profile, a.cfg.DefaultLocale)
-			if err == nil && u.TelegramUserID != 0 {
-				return fmt.Errorf("explicit telegram_id required at entry %d", i)
+			if err == nil {
+				var primary bool
+				primary, err = db.IsPrimaryIdentity(ctx, u.ID, b.Issuer, b.Subject)
+				if err == nil && !primary {
+					return fmt.Errorf("explicit telegram_id required at entry %d", i)
+				}
 			}
 		}
 		if err != nil {
@@ -78,7 +89,7 @@ func (a *App) provision(ctx context.Context, db *storage.DB) error {
 
 // Every dashboard request must satisfy the current operator allowlist, even
 // when the database still holds a binding from an earlier deployment.
-func (a *App) resolveWeb(db *storage.DB) func(context.Context, string, string) (model.User, error) {
+func (a *App) resolveWeb(db bindingStore) func(context.Context, string, string) (model.User, error) {
 	return func(ctx context.Context, issuer, subject string) (model.User, error) {
 		for _, b := range a.cfg.Bindings {
 			if b.Issuer != issuer || b.Subject != subject {
@@ -88,7 +99,14 @@ func (a *App) resolveWeb(db *storage.DB) func(context.Context, string, string) (
 			if err != nil {
 				return model.User{}, err
 			}
-			if u.IsActive() && u.ProfileKey == b.Profile && u.TelegramUserID == b.TelegramID {
+			if !u.IsActive() || u.ProfileKey != b.Profile {
+				break
+			}
+			primary, err := db.IsPrimaryIdentity(ctx, u.ID, issuer, subject)
+			if err != nil {
+				return model.User{}, err
+			}
+			if (primary && b.TelegramID == 0) || (!primary && b.TelegramID > 0 && u.TelegramUserID == b.TelegramID) {
 				return u, nil
 			}
 			break

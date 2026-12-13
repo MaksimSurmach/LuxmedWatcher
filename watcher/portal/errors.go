@@ -10,6 +10,7 @@ import (
 // Clients may wrap these errors with context. Never include credentials,
 // patient data, URLs containing queries or raw provider replies.
 var (
+	ErrUnsupported    = errors.New("portal capability unavailable")
 	ErrAuthentication = errors.New("luxmed authentication required or rejected")
 	// ErrCredentialsRejected specifically indicates invalid saved credentials.
 	ErrCredentialsRejected = fmt.Errorf("luxmed login rejected: %w", ErrAuthentication)

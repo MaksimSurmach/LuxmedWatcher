@@ -3,8 +3,8 @@ package miniapp
 import (
 	"errors"
 	"net/http"
-	"time"
 
+	"github.com/maksimsurmach/luxmed-watcher/internal/core"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
@@ -33,7 +33,7 @@ func (d *dashboard) book(w http.ResponseWriter, r *http.Request, user domain.Use
 	if !ok {
 		return
 	}
-	visit, _, err := d.runner.BookSlot(r.Context(), user, input.ID)
+	visit, _, err := core.BookSlot(r.Context(), d.runner, user, input.ID)
 	switch {
 	case errors.Is(err, luxmed.ErrSlotTaken):
 		reply(w, http.StatusOK, map[string]string{"Status": "taken"})
@@ -58,7 +58,7 @@ func (d *dashboard) autoBook(w http.ResponseWriter, r *http.Request, user domain
 func (d *dashboard) reminders(w http.ResponseWriter, r *http.Request, user domain.User) {
 	input, ok := readBookingInput(w, r)
 	if ok {
-		visit, err := d.personal.SetBookingReminders(r.Context(), user.ID, input.ID, input.Enabled, time.Now())
+		visit, err := core.UpdateReminders(r.Context(), d.personal, user, input.ID, input.Enabled)
 		dashboardResult(w, visit, err)
 	}
 }

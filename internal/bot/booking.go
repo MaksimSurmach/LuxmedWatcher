@@ -11,6 +11,7 @@ import (
 	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/maksimsurmach/luxmed-watcher/internal/core"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
@@ -30,7 +31,7 @@ func bookingCallback(data string) (string, int64) {
 
 func (b *Bot) handleBookingAction(ctx context.Context, user domain.User, action string, id int64) string {
 	if action != "book" {
-		visit, err := b.db.SetBookingReminders(ctx, user.ID, id, action == "remind", time.Now())
+		visit, err := core.UpdateReminders(ctx, b.db, user, id, action == "remind")
 		if err != nil {
 			return b.catalog.T(user.Locale, "booking.unavailable")
 		}
@@ -59,7 +60,11 @@ func (b *Bot) handleBookingAction(ctx context.Context, user domain.User, action 
 		defer func() { <-b.manualChecks }()
 		ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 		defer cancel()
-		visit, existing, err := b.runner.BookSlot(ctx, user, id)
+		current, err := b.db.UserByTelegramID(ctx, user.TelegramUserID)
+		if err != nil || current.ID != user.ID || !current.IsActive() {
+			return
+		}
+		visit, existing, err := core.BookSlot(ctx, b.runner, current, id)
 		key := ""
 		switch {
 		case err == nil && existing:

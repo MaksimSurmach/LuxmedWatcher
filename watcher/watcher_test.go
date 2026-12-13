@@ -108,12 +108,35 @@ func TestIndependentClient(t *testing.T) {
 	if _, err = other.BookSlot(ctx, slots[0].ID); err == nil {
 		t.Fatal("foreign slot booked")
 	}
-	for range 2 {
-		b, err := s.BookSlot(ctx, slots[0].ID)
-		must(err)
-		if b.Status != "confirmed" || b.AttemptKey != "" {
-			t.Fatal("incorrect booking result")
-		}
+	proof, err := s.BeginLink(ctx, "telegram", "127")
+	must(err)
+	must(e.ConfirmLink(ctx, "telegram", "127", proof))
+	linked, err := e.Session(ctx, "telegram", "127")
+	must(err)
+	type answer struct {
+		booking model.Booking
+		err     error
+	}
+	start := make(chan struct{})
+	results := make(chan answer, 2)
+	for _, session := range []*watcher.Session{s, linked} {
+		go func() {
+			<-start
+			b, err := session.BookSlot(ctx, slots[0].ID)
+			results <- answer{b, err}
+		}()
+	}
+	close(start)
+	a, b := <-results, <-results
+	must(a.err)
+	must(b.err)
+	if a.booking.ID <= 0 || a.booking != b.booking || a.booking.Status != "confirmed" || a.booking.AttemptKey != "" {
+		t.Fatal("linked clients did not receive the same confirmed booking")
+	}
+	both, err := linked.Bookings(ctx)
+	must(err)
+	if len(both) != 1 || both[0].ID != a.booking.ID {
+		t.Fatal("missing shared booking")
 	}
 	if client.bookings.Load() != 1 {
 		t.Fatal("repeated provider write")
@@ -243,5 +266,63 @@ func TestCloseStopsAdmissionAndDrainsSchedulerAndSession(t *testing.T) {
 	}
 	if n := backend.releases.Load(); n != 1 {
 		t.Fatalf("released %d times", n)
+	}
+}
+
+func TestSessionMembershipAndDisconnect(t *testing.T) {
+	ctx := t.Context()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "membership.sqlite"))
+	must(err)
+	defer db.Close()
+	_, err = db.UpsertTelegramUser(ctx, model.User{TelegramUserID: 1, TelegramChatID: 1, Role: model.UserRoleAdmin, Status: model.UserStatusActive})
+	must(err)
+	for _, id := range []int64{2, 3} {
+		_, err = db.UpsertTelegramUser(ctx, model.User{TelegramUserID: id, TelegramChatID: id})
+		must(err)
+	}
+	engine, err := watcher.Open(ctx, db, watcher.Config{
+		MasterKey: make([]byte, 32), MinimumInterval: time.Minute,
+		Factory: func(bool) portal.Client { return &fakePortal{} },
+	})
+	must(err)
+	defer engine.Close()
+	admin, err := engine.Session(ctx, "telegram", "1")
+	must(err)
+	if _, err := engine.Session(ctx, "telegram", "2"); !errors.Is(err, watches.ErrForbidden) {
+		t.Fatalf("pending session: %v", err)
+	}
+	code, err := admin.CreateInvite(ctx, 1, nil)
+	must(err)
+	ok, err := engine.RedeemInvite(ctx, "telegram", "2", code)
+	must(err)
+	if !ok {
+		t.Fatal("invitation refused")
+	}
+	ok, err = engine.RedeemInvite(ctx, "telegram", "3", code)
+	must(err)
+	if ok {
+		t.Fatal("single-use invitation reused")
+	}
+	s, err := engine.Session(ctx, "telegram", "2")
+	must(err)
+	if _, err := s.CreateInvite(ctx, 1, nil); !errors.Is(err, watches.ErrForbidden) {
+		t.Fatalf("member invitation: %v", err)
+	}
+	must(s.SignIn(ctx, portal.Credentials{Login: "synthetic", Password: "fixture"}))
+	id, err := s.CreateWatch(ctx, model.Watch{Name: "test", CityID: 1, ServiceID: 2, NextDays: 4, CheckIntervalSeconds: 600})
+	must(err)
+	must(s.Disconnect(ctx))
+	mode, err := s.LoginMode(ctx)
+	must(err)
+	w, err := s.Watch(ctx, id)
+	must(err)
+	if mode.HasCredentials || w.Status != model.WatchStatusPaused {
+		t.Fatalf("disconnected credentials=%t watch=%s", mode.HasCredentials, w.Status)
 	}
 }

@@ -95,7 +95,7 @@ type Notifications interface {
 
 	PurgeBookingMessages(ctx context.Context, now time.Time) error
 	PurgeOutbox(ctx context.Context, now time.Time) error
-	ResolveSlotEvents(ctx context.Context, watch model.Watch, confirmed bool) error
+	ResolveSlotEvents(ctx context.Context, watch model.Watch) error
 }
 
 // Operations supplies the independent ports used by the scheduler.

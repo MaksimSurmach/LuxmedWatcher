@@ -24,6 +24,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 )
 
 func TestDashboardUsesTelegramIdentityAndExistingUserData(t *testing.T) {
@@ -80,7 +81,7 @@ func TestDashboardUsesTelegramIdentityAndExistingUserData(t *testing.T) {
 	}
 	browsers := map[int64]*luxmed.Browser{owner.TelegramUserID: browser, other.TelegramUserID: browser}
 	runner := scheduler.NewRunner(db, nil, nil, 2*time.Minute, time.Hour, false)
-	runner.UseBrowsers(browsers)
+	runner.UseBrowsers(portal.Profiles(browsers))
 	d := &dashboard{db: db, personal: db, key: pub, sessions: newSessions(),
 		browsers: browsers, runner: runner, checkAccount: runner.CheckBrowserSession,
 		cfg: DashboardConfig{Origin: origin, BotID: 12, MinimumInterval: 2 * time.Minute}}
@@ -150,7 +151,7 @@ func TestDashboardUsesTelegramIdentityAndExistingUserData(t *testing.T) {
 		auth string
 		want int
 	}{
-		{token, http.StatusNoContent}, {otherToken, http.StatusUnauthorized}, {"", http.StatusUnauthorized},
+		{token, http.StatusOK}, {otherToken, http.StatusUnauthorized}, {"", http.StatusUnauthorized},
 	} {
 		req := httptest.NewRequest(http.MethodPost, dashboardPrefix+"viewer-access", nil)
 		req.Header.Set("Origin", origin)
@@ -739,7 +740,7 @@ func TestDashboardProcedurePicksUseOwnSearchesAndBrowser(t *testing.T) {
 	d := &dashboard{db: db, personal: db, sessions: newSessions(), cfg: DashboardConfig{Origin: origin},
 		browsers: make(map[int64]*luxmed.Browser)}
 	d.runner = scheduler.NewRunner(db, nil, nil, 0, 0, false)
-	d.runner.UseBrowsers(d.browsers)
+
 	addUser := func(id int64, serve http.HandlerFunc) domain.User {
 		t.Helper()
 		user, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: id, Status: domain.UserStatusActive, Locale: "pl"})
@@ -749,6 +750,7 @@ func TestDashboardProcedurePicksUseOwnSearchesAndBrowser(t *testing.T) {
 		worker := httptest.NewServer(serve)
 		t.Cleanup(worker.Close)
 		d.browsers[id], err = luxmed.NewBrowser(worker.URL, origin)
+		d.runner.(*scheduler.Runner).UseBrowsers(portal.Profiles(d.browsers))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -1,4 +1,6 @@
 {
+  "link.done": "Telegram linked. Use /start to open your account.",
+  "link.failed": "Link failed. Request a new code in your web settings.",
   "slot.weekdays": "Sun,Mon,Tue,Wed,Thu,Fri,Sat",
   "slot.months": "Jan,Feb,Mar,Apr,May,Jun,Jul,Aug,Sep,Oct,Nov,Dec",
   "toast.checking": "Checking…",

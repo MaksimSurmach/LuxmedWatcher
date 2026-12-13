@@ -54,3 +54,25 @@ users never share a Telegram ID as a credential key. The server tracks active
 cookie digests in memory. Logout revokes the current cookie and a restart ends
 all web sessions. During a web viewer connection the gateway checks authorization
 every ten seconds and closes the stream when the check fails.
+
+## Link Telegram from the web
+
+Use a primary web identity with an assigned browser profile. Enable the bot
+with TELEGRAM_BOT_TOKEN and set LUXMED_BOT_ID on the gateway for Mini App
+access. Keep the original WATCHER_IDENTITIES entry and profile unchanged.
+
+1. In a private chat with this bot send `/id`. Enter the returned number in
+   web settings. Check the number before creating a code.
+2. Within five minutes send `/link CODE` to that bot from the same chat.
+   The bot must be able to delete the command. Do not send the code in URLs.
+   An admin, an active account or a pending account with existing data cannot
+   be taken over. The secondary login grants access to the shared account.
+3. Refresh the settings. Choose event types separately for each destination.
+   Disabling alerts keeps the login. Unlinking permanently retires the subject,
+   closes linked viewer access and revokes dependent destinations. The web
+   login, searches, visits and original Chromium profile remain available.
+
+For private Control, pair LUXMED_CONTROL_KEY with WATCHER_CONTROL_ISSUER and
+WATCHER_CONTROL_SUBJECT matching a provisioned identity and routed browser.
+Use LUXMED_CONTROL_TELEGRAM_ID only for the separate Telegram mode. Control
+keeps its restricted search permissions in either mode.

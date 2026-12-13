@@ -74,7 +74,7 @@ func (b *Bot) handleNotificationOptions(ctx context.Context, user domain.User, d
 		return
 	}
 	if action.HideID > 0 {
-		if err := b.db.HideAppointmentHistory(ctx, user.ID, action.HideID); err != nil {
+		if err := b.db.HideNotificationOption(ctx, user, action.WatchID, int64(action.MessageID), action.HideID, time.Now()); err != nil {
 			b.send(user, b.catalog.T(user.Locale, "errors.generic"), mainKeyboard(b.catalog, user.Locale))
 			return
 		}
@@ -89,7 +89,7 @@ func (b *Bot) handleNotificationOptions(ctx context.Context, user domain.User, d
 	}
 	now := time.Now()
 	items, err := b.db.AvailableNotificationOptions(
-		ctx, user.ID, action.WatchID, int64(action.MessageID), now, historyPageSize+1, cursor,
+		ctx, user, action.WatchID, int64(action.MessageID), now, historyPageSize+1, cursor,
 	)
 	if err != nil {
 		b.send(user, b.catalog.T(user.Locale, "errors.generic"), mainKeyboard(b.catalog, user.Locale))

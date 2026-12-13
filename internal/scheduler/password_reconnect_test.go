@@ -9,6 +9,7 @@ import (
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 )
 
 func TestRecoverPasswordWithoutBrowserProfile(t *testing.T) {
@@ -22,7 +23,7 @@ func TestRecoverPasswordWithoutBrowserProfile(t *testing.T) {
 	runner, db, _ := testRunner(t, nil)
 	// A browser route for an unrelated user must not prevent this account
 	// from recovering with its own password through a paused search.
-	runner.UseBrowsers(map[int64]*luxmed.Browser{42: {}})
+	runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: {}}))
 	user, err := db.ProvisionIdentity(ctx, "site", "owner", 0, "en")
 	must(err)
 	id, err := db.CreateWatch(ctx, domain.Watch{UserID: user.ID, CityID: 1, ServiceID: 12, NextDays: 2})
@@ -73,7 +74,7 @@ func TestMixedProfilesUsePasswordAcrossAccountOperations(t *testing.T) {
 		}
 	}
 	runner, db, _ := testRunner(t, nil)
-	runner.UseBrowsers(map[int64]*luxmed.Browser{42: {}})
+	runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: {}}))
 	user, err := db.ProvisionIdentity(ctx, "app", "password-only", 0, "en")
 	must(err)
 	id, err := db.CreateWatch(ctx, domain.Watch{UserID: user.ID, CityID: 2, ServiceID: 3, NextDays: 4})

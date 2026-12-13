@@ -12,8 +12,9 @@ client without Telegram, a web server or a particular database driver.
 | `watcher/` | Public Engine, authenticated Session, scoped commands and safe views | A client imports one stable entry point |
 | `watcher/model`, `watcher/watches`, `watcher/access` | Domain values, filter and consent policy, arbitration between overlapping sign-ins | The same rule must hold for every transport |
 | `watcher/store`, `watcher/portal`, `watcher/delivery` | Storage capabilities, provider protocol, delivery queue and sender outcomes | Replacement implementations can import the contracts |
+| `internal/core` | Shared commands, catalog, identity checks and display views | The host and embedded clients use one implementation |
 | `internal/engine`, `internal/scheduler` | Owner lifetime, background work, account coordination, portal calls and booking attempts | All clients share the same concurrency limits |
-| `internal/luxmed`, `tools/browser-session` | Built-in HTTP client, portal quirks, worker protocol, Chromium profiles | Upstream changes stay behind the provider contract |
+| `adapters/luxmed`, `internal/luxmed`, `tools/browser-session` | Built-in HTTP client, portal quirks, worker protocol, Chromium profiles | Upstream changes stay behind the provider contract |
 | `adapters/sqlite`, `adapters/postgres`, `internal/storage` | Driver entry points, shared SQL, schema, fencing, transactions | Keep SQL and dialect differences together |
 | `internal/bot`, `internal/miniapp`, `internal/webauth`, `internal/viewer`, `tools/miniapp/web` | Telegram, dashboard, private Control, OIDC, views and transport state | Authenticate and translate at the edge |
 | `adapters/webhook`, `internal/bot/delivery.go` | Signing, formatting and network delivery | Each route handles its own receipts and failures |
@@ -21,7 +22,11 @@ client without Telegram, a web server or a particular database driver.
 
 Use `watcher/model` for new public values. `internal/domain` contains compatibility
 aliases. Keep exported signatures usable outside this module. The first-party
-adapters share the host runner and watch service with the public API.
+adapters receive command and query interfaces. Keep concrete factories in
+the composition root. The dependency graph of `watcher` must stay free of
+SQL drivers, Telegram, web adapters and concrete portal clients.
+Use primary and secondary identities explicitly. Revoke dependent routes in
+the same transaction and scope chat receipts by recipient and message ID.
 
 ## Design rules for Go, OOP and GRASP
 
@@ -77,6 +82,7 @@ go vet ./...
 go test -count=1 -race ./...
 go build ./cmd/...
 (cd tools/browser-session && npm ci --ignore-scripts && npm test)
+node --test tools/miniapp/channels.test.mjs
 sh deploy/container/entrypoint_test.sh
 docker compose config -q
 docker build -t watcher-local .

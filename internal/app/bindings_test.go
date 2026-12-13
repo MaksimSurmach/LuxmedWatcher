@@ -1,10 +1,11 @@
 package app
 
 import (
-	"github.com/maksimsurmach/luxmed-watcher/adapters/sqlite"
-	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 	"path/filepath"
 	"testing"
+
+	"github.com/maksimsurmach/luxmed-watcher/adapters/sqlite"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 )
 
 func TestWebLoginMapping(t *testing.T) {
@@ -56,5 +57,35 @@ func TestInvalidBindings(t *testing.T) {
 		if _, err := parseBindings(raw); err == nil {
 			t.Fatalf("accepted %s", raw)
 		}
+	}
+}
+
+func TestWebPrimaryStillResolvesAfterLinkAndRestart(t *testing.T) {
+	ctx := t.Context()
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "web.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	a := New(Config{Bindings: []Binding{{Issuer: "site", Subject: "a", Profile: 901}}}, nil)
+	if err = a.provision(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	u, err := a.resolveWeb(db)(ctx, "site", "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.StartLink(ctx, u.ID, "site", "a", "telegram", "77", "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.AcceptLink(ctx, "telegram", "77", "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.provision(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	v, err := a.resolveWeb(db)(ctx, "site", "a")
+	if err != nil || v.TelegramUserID != 77 || v.ID != u.ID || v.ProfileKey != 901 {
+		t.Fatal("web owner lost after restart")
 	}
 }

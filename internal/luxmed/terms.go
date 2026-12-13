@@ -272,26 +272,7 @@ func termsQuery(watch domain.Watch, facilities []int, from, to time.Time) (url.V
 }
 
 func searchRange(watch domain.Watch, now time.Time) (time.Time, time.Time) {
-	today, end := SearchDateBounds(now)
-	horizon := end.AddDate(0, 0, -1)
-	from := today
-	if watch.DateFrom != nil {
-		if date := startOfDay(*watch.DateFrom); date.After(from) {
-			from = date
-		}
-	}
-	days := watch.NextDays
-	if days <= 0 {
-		days = 14
-	}
-	to := from.AddDate(0, 0, min(days, 90)-1)
-	if watch.DateTo != nil {
-		to = startOfDay(*watch.DateTo)
-	}
-	if to.After(horizon) {
-		to = horizon
-	}
-	return from, to
+	return model.SearchRange(watch, now)
 }
 
 func decodeCheckedTerms(watch domain.Watch, body []byte, raw bool) (termsPreview, bool, error) {

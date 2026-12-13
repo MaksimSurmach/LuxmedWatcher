@@ -51,7 +51,7 @@ jobs:
           go list -deps ./watcher ./internal/bot ./internal/miniapp > "$RUNNER_TEMP/adapter-deps"
           if grep -E '/internal/storage$|modernc.org/sqlite|github.com/lib/pq' "$RUNNER_TEMP/adapter-deps"; then exit 1; fi
           go list -deps ./watcher > "$RUNNER_TEMP/core-deps"
-          if grep -E '/internal/(app|bot|miniapp|webauth)$|go-telegram-bot-api' "$RUNNER_TEMP/core-deps"; then exit 1; fi
+          if grep -E '/internal/(app|bot|miniapp|webauth|luxmed)$|/adapters/|go-telegram-bot-api' "$RUNNER_TEMP/core-deps"; then exit 1; fi
 
       - name: Test SQLite and PostgreSQL
         run: go test -race ./...

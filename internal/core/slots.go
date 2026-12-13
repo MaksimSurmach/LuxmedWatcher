@@ -1,4 +1,4 @@
-package watcher
+package core
 
 import (
 	"context"
@@ -85,17 +85,12 @@ func (s *Session) SlotDetails(ctx context.Context, id int64) (Slot, error) {
 		return Slot{}, err
 	}
 	defer done()
-	if id <= 0 {
-		return Slot{}, ErrSlotNotFound
-	}
-	items, err := s.h.DB.HistoryByIDs(ctx, user.ID, time.Now(), []int64{id})
+	history := History{Source: s.h.DB, UserID: user.ID, AsOf: time.Now()}
+	item, err := history.Slot(ctx, id)
 	if err != nil {
 		return Slot{}, err
 	}
-	if len(items) != 1 {
-		return Slot{}, ErrSlotNotFound
-	}
-	return displaySlot(items[0]), nil
+	return displaySlot(item), nil
 }
 
 // SlotQuery accepts an optional Warsaw calendar date (YYYY-MM-DD) and a

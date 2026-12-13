@@ -24,6 +24,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 )
 
 type fakeLuxMed struct {
@@ -169,7 +170,7 @@ func TestRejectedCredentialsAreNotRetried(t *testing.T) {
 	if _, err := db.SaveCredentials(ctx, runner.cryptor, owner, luxmed.Credentials{Login: "saved", Password: "password"}); err != nil {
 		t.Fatal(err)
 	}
-	runner.UseBrowsers(map[int64]*luxmed.Browser{42: {}})
+	runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: {}}))
 	for range 2 {
 		if _, err := runner.ManualCheck(ctx, watch); !errors.Is(err, luxmed.ErrAuthentication) {
 			t.Fatalf("check error = %v", err)
@@ -266,7 +267,7 @@ func TestSchedulerRenewsBrowserSessionBeforeHourlySearchIsDue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner.UseBrowsers(map[int64]*luxmed.Browser{42: browser})
+	runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: browser}))
 	scheduler := New(db, runner, time.Second, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	var workers sync.WaitGroup
 	workers.Go(func() { scheduler.Run(ctx) })
@@ -375,7 +376,7 @@ func TestBrowserChecksUseIndependentWorkers(t *testing.T) {
 		}
 		return browser
 	}
-	runner.UseBrowsers(map[int64]*luxmed.Browser{42: makeWorker(watchA), 84: makeWorker(watchB)})
+	runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: makeWorker(watchA), 84: makeWorker(watchB)}))
 	scheduler := New(db, runner, time.Second, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	var checks sync.WaitGroup
 	scheduler.tick(ctx, &checks, make(chan struct{}, cap(runner.capacity)))
@@ -477,7 +478,7 @@ func TestBrowserReconnectRetriesDeliveryAndResumesSavedSearches(t *testing.T) {
 		t.Fatal(err)
 	}
 	browsers := map[int64]*luxmed.Browser{42: browser}
-	runner.UseBrowsers(browsers)
+	runner.UseBrowsers(portal.Profiles(browsers))
 
 	assertReconnect := func(want bool) {
 		t.Helper()
@@ -521,7 +522,7 @@ func TestBrowserReconnectRetriesDeliveryAndResumesSavedSearches(t *testing.T) {
 
 	restart := func() *Runner {
 		started := NewRunner(db, nil, notifier, 0, time.Hour, false)
-		started.UseBrowsers(browsers)
+		started.UseBrowsers(portal.Profiles(browsers))
 		return started
 	}
 	runner = restart()
@@ -722,7 +723,7 @@ func TestSessionProbeResumesWatchesWithoutBypassingSearchCooldown(t *testing.T) 
 	}
 	start := func() *Runner {
 		runner := NewRunner(db, nil, nil, minimum, time.Hour, false)
-		runner.UseBrowsers(map[int64]*luxmed.Browser{42: browser})
+		runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: browser}))
 		return runner
 	}
 
@@ -793,13 +794,13 @@ func TestBrowserBusyReleasesOnlyUnusedSearchReservation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			runner.UseBrowsers(map[int64]*luxmed.Browser{42: browser})
+			runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: browser}))
 			if err := runner.CheckWatch(ctx, watch); !errors.Is(err, luxmed.ErrBrowserBusy) {
 				t.Fatalf("first check: %v", err)
 			}
 
 			restarted := NewRunner(db, nil, nil, runner.minimumInterval, time.Hour, false)
-			restarted.UseBrowsers(runner.browsers)
+			restarted.UseBrowsers(portal.Profiles(runner.browsers))
 			err = restarted.CheckWatch(ctx, other)
 			if test.busyOnRequest == 1 && (err != nil || requests.Load() < 2) {
 				t.Fatalf("unused reservation blocked retry: requests=%d err=%v", requests.Load(), err)
@@ -1538,7 +1539,7 @@ func TestBrowserRecoveryChecksAccessWithoutRestartingPausedOrExpiredSearch(t *te
 			t.Cleanup(worker.Close)
 			browser, err := luxmed.NewBrowser(worker.URL, "http://localhost:18769")
 			must(err)
-			runner.UseBrowsers(map[int64]*luxmed.Browser{42: browser})
+			runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: browser}))
 			user, err := db.UserByID(ctx, watch.UserID)
 			must(err)
 			if required, err := runner.CheckBrowserSession(ctx, user); err != nil || !required.VerificationPending || termsCalls.Load() != 0 {
@@ -1607,7 +1608,7 @@ func TestActiveLegacyRecoveryStaysQueuedAfterTerms503(t *testing.T) {
 	}
 	start := func() *Scheduler {
 		runner := NewRunner(db, nil, nil, 0, time.Hour, false)
-		runner.UseBrowsers(map[int64]*luxmed.Browser{42: browser})
+		runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: browser}))
 		return New(db, runner, time.Second, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	}
 	start().maintainReconnectSessions(ctx)
@@ -1673,7 +1674,7 @@ func TestAssignedBrowserVerifiesPausedLegacyErrorWithoutPasswordOrEpisode(t *tes
 	t.Cleanup(worker.Close)
 	browser, err := luxmed.NewBrowser(worker.URL, "http://localhost:18769")
 	must(err)
-	runner.UseBrowsers(map[int64]*luxmed.Browser{42: browser})
+	runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: browser}))
 	scheduler := New(db, runner, time.Second, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	user, err := db.UserByID(ctx, watch.UserID)
 	must(err)
@@ -1734,7 +1735,7 @@ func TestProtectedVerificationSurvivesEditingOnlyPausedSearch(t *testing.T) {
 	browser, err := luxmed.NewBrowser(worker.URL, "http://localhost:18769")
 	must(err)
 	browsers := map[int64]*luxmed.Browser{42: browser}
-	runner.UseBrowsers(browsers)
+	runner.UseBrowsers(portal.Profiles(browsers))
 	user, err := db.UserByID(ctx, watch.UserID)
 	must(err)
 
@@ -1768,7 +1769,7 @@ func TestProtectedVerificationSurvivesEditingOnlyPausedSearch(t *testing.T) {
 	must(err)
 	t.Cleanup(func() { db.Close() })
 	runner = NewRunner(db, nil, nil, 0, time.Hour, false)
-	runner.UseBrowsers(browsers)
+	runner.UseBrowsers(portal.Profiles(browsers))
 	scheduler := New(db, runner, time.Second, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	checkPending()
@@ -1841,7 +1842,7 @@ func TestRejectedActiveFilterFallsBackToPausedSearchAfterCooldown(t *testing.T) 
 	t.Cleanup(worker.Close)
 	browser, err := luxmed.NewBrowser(worker.URL, "http://localhost:18769")
 	must(err)
-	runner.UseBrowsers(map[int64]*luxmed.Browser{42: browser})
+	runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: browser}))
 
 	user, err := db.UserByID(ctx, active.UserID)
 	must(err)
@@ -2123,7 +2124,7 @@ func TestSharedBrowserPathsShareRetryAfter(t *testing.T) {
 				API: worker.URL + "/accounts/42", Shared: true,
 			}, "http://localhost:18769", strings.Repeat("a", 64))
 			must(err)
-			runner.UseBrowsers(map[int64]*luxmed.Browser{42: browser})
+			runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: browser}))
 
 			before := time.Now()
 			if source == "slot search" {
@@ -2205,7 +2206,7 @@ func TestSessionRejectionRequiresSearchAccessToCloseEpisode(t *testing.T) {
 				API: worker.URL + "/accounts/42", Shared: true,
 			}, "http://localhost:18769", strings.Repeat("a", 64))
 			must(err)
-			runner.UseBrowsers(map[int64]*luxmed.Browser{42: browser})
+			runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: browser}))
 			must(runner.renewBrowserSession(ctx, 42, browser))
 			episodeID, err := db.LuxMedReconnectEpisode(ctx, watch.UserID)
 			must(err)
@@ -2307,7 +2308,7 @@ func TestEditedRejectedFilterResumesDespiteUnavailableFallback(t *testing.T) {
 			t.Cleanup(worker.Close)
 			browser, err := luxmed.NewBrowser(worker.URL, "http://localhost:18769")
 			must(err)
-			runner.UseBrowsers(map[int64]*luxmed.Browser{42: browser})
+			runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{42: browser}))
 			scheduler := New(db, runner, time.Second, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 			scheduler.maintainReconnectSessions(ctx)

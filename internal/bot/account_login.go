@@ -27,7 +27,7 @@ func (b *Bot) messageCommand(message *tgbotapi.Message, state *flow) string {
 	if message.Text == "/"+command {
 		return command
 	}
-	if username := b.api.Self.UserName; username != "" && strings.EqualFold(message.Text, "/"+command+"@"+username) {
+	if username := b.username; username != "" && strings.EqualFold(message.Text, "/"+command+"@"+username) {
 		return command
 	}
 	return ""

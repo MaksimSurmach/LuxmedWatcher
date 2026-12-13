@@ -22,6 +22,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
 	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 )
 
 func TestTelegramUnblockResumesReconnectWarning(t *testing.T) {
@@ -81,7 +82,7 @@ func TestTelegramUnblockResumesReconnectWarning(t *testing.T) {
 	browser, err := luxmed.NewBrowser(upstream.URL, "http://localhost:18769")
 	must(err)
 	runner := scheduler.NewRunner(b.testDB(), testCryptor(t), b, 0, time.Hour, false)
-	runner.UseBrowsers(map[int64]*luxmed.Browser{user.TelegramUserID: browser})
+	runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{user.TelegramUserID: browser}))
 	b.SetRunner(runner)
 	updates, err := b.getUpdates(tgbotapi.NewUpdate(0))
 	must(err)
@@ -112,7 +113,7 @@ func TestTelegramUnblockResumesReconnectWarning(t *testing.T) {
 	must(err)
 	otherWatch, err := reopened.Watch(ctx, otherID)
 	must(err)
-	runner.UseBrowsers(map[int64]*luxmed.Browser{user.TelegramUserID: browser, other.TelegramUserID: browser})
+	runner.UseBrowsers(portal.Profiles(map[int64]*luxmed.Browser{user.TelegramUserID: browser, other.TelegramUserID: browser}))
 	b.SetRunner(runner)
 	must(os.MkdirAll(path+".reconnect", 0o700))
 	must(os.WriteFile(filepath.Join(path+".reconnect", fmt.Sprintf("%d-invalid.json", user.ID)), []byte("corrupt"), 0o600))
