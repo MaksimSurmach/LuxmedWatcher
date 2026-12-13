@@ -276,7 +276,7 @@ func TestUnknownServiceDoesNotContactProvider(t *testing.T) {
 	}
 }
 
-func TestQueuedLookupRechecksSourceAfterOptOut(t *testing.T) {
+func TestQueuedLookupStopsAfterOptOut(t *testing.T) {
 	s, calls := testService(t, 200, sample)
 	ctx := t.Context()
 	// Hold the next request behind the rate limiter, then disable its source.
@@ -292,9 +292,11 @@ func TestQueuedLookupRechecksSourceAfterOptOut(t *testing.T) {
 	if s.limit.Tokens() >= 0 {
 		t.Fatal("lookup did not queue")
 	}
-	if _, err := s.db.UpdateRatings(ctx, enabled.ID, domain.RatingChanges{ZnanyLekarz: new(false)}); err != nil {
+	changes := domain.RatingChanges{ZnanyLekarz: new(false)}
+	if _, err := s.db.UpdateRatings(ctx, enabled.ID, changes); err != nil {
 		t.Fatal(err)
 	}
+	s.SettingsChanged(enabled.ID, changes)
 	if r := <-done; r != nil || calls.Load() != 0 {
 		t.Fatal("queued request contacted a disabled source")
 	}
@@ -303,5 +305,67 @@ func TestQueuedLookupRechecksSourceAfterOptOut(t *testing.T) {
 	}
 	if r := s.ForWatch(ctx, enabled, watch); r == nil || calls.Load() != 1 {
 		t.Fatal("denied request polluted cache")
+	}
+}
+
+func TestOptOutDuringConnection(t *testing.T) {
+	s, calls := testService(t, 200, sample)
+	ctx := t.Context()
+	connected := make(chan context.Context, 1)
+	base := s.client.Transport
+	s.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+		connected <- r.Context()
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})
+	done := make(chan *domain.DoctorRating, 1)
+	go func() { done <- s.ForWatch(ctx, enabled, watch) }()
+	var request context.Context
+	select {
+	case request = <-connected:
+	case <-time.After(time.Second):
+		t.Fatal("no connection attempt")
+	}
+	changes := domain.RatingChanges{Enabled: new(false)}
+	s.SettingsChanged(enabled.ID+1, changes)
+	s.SettingsChanged(enabled.ID, domain.RatingChanges{ZnanyLekarz: new(true)})
+	if request.Err() != nil {
+		t.Fatal("unrelated change canceled lookup")
+	}
+	if _, err := s.db.UpdateRatings(ctx, enabled.ID, changes); err != nil {
+		t.Fatal(err)
+	}
+	s.SettingsChanged(enabled.ID, changes)
+	if request.Err() == nil {
+		t.Fatal("connection not canceled")
+	}
+	if r := <-done; r != nil {
+		t.Fatal("canceled lookup returned rating")
+	}
+	s.client.Transport = base
+	if r := s.ForWatch(ctx, enabled, watch); r != nil || calls.Load() != 0 {
+		t.Fatal("stale preferences bypassed opt-out")
+	}
+	if _, err := s.db.UpdateRatings(ctx, enabled.ID, domain.RatingChanges{Enabled: new(true)}); err != nil {
+		t.Fatal(err)
+	}
+	if r := s.ForWatch(ctx, enabled, watch); r == nil || calls.Load() != 1 {
+		t.Fatal("cancellation was cached")
+	}
+}
+
+func TestProviderCooldownAppliesToQueuedRequests(t *testing.T) {
+	s, _ := testService(t, http.StatusTooManyRequests, "")
+	var requests atomic.Int32
+	s.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+		requests.Add(1)
+		return &http.Response{StatusCode: http.StatusTooManyRequests, Body: http.NoBody}, nil
+	})
+	items := []domain.AppointmentHistory{watchItem(watch), watchItem(watch), watchItem(watch)}
+	items[1].DoctorName = "Anna Kowalska"
+	items[2].DoctorName = "Jan Nowak"
+	s.Enrich(t.Context(), enabled, items)
+	if requests.Load() != 1 {
+		t.Fatalf("requests despite cooldown: %d", requests.Load())
 	}
 }

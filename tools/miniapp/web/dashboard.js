@@ -1010,9 +1010,15 @@ async function settingsScreen(id) {
       <div class="preference-options"></div>
     </dialog></div>`);
   const form = main.querySelector('#preferences');
-  const changedToggle = (input) => input.checked === input.defaultChecked ? undefined : input.checked;
+  // Telegram may change either setting while this form is open. Record
+  // explicit edits, including reversals after a failed save or reload.
+  const ratingEdits = {};
   const syncRatings = () => { form.elements.znany.disabled = !form.elements.ratings.checked; };
-  form.elements.ratings.onchange = syncRatings;
+  form.elements.ratings.onchange = () => {
+    ratingEdits.Enabled = form.elements.ratings.checked;
+    syncRatings();
+  };
+  form.elements.znany.onchange = () => { ratingEdits.ZnanyLekarz = form.elements.znany.checked; };
   syncRatings();
   const syncPreference = bindPreferencePicker(form, main.querySelector('.preference-sheet'));
   const error = form.querySelector('[data-error]');
@@ -1052,14 +1058,15 @@ async function settingsScreen(id) {
   form.onsubmit = (event) => {
     event.preventDefault();
     void run(form.querySelector('[type="submit"]'), async () => {
+      const submitted = { ...ratingEdits };
       await api('settings', {
         Locale: form.elements.locale.value, CityID: Number(form.elements.city.value),
-        // An open form may predate a toggle in Telegram. Send only actual edits.
-        Ratings: {
-          Enabled: changedToggle(form.elements.ratings),
-          ZnanyLekarz: changedToggle(form.elements.znany),
-        },
+        Ratings: submitted,
       });
+      // The write succeeded even if the subsequent snapshot fails.
+      for (const [key, value] of Object.entries(submitted)) {
+        if (ratingEdits[key] === value) delete ratingEdits[key];
+      }
       await update('settings');
       flash(t('settings.saved'));
     }, error);

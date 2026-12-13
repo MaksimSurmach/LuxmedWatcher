@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -26,6 +27,7 @@ type Service struct {
 	client     *http.Client
 	limit      *rate.Limiter
 	requests   singleflight.Group
+	pending    sync.Map // *pendingRequest -> struct{}
 	retryAfter atomic.Int64
 }
 
@@ -111,6 +113,31 @@ func (s *Service) cached(ctx context.Context, slug string) (profile, bool) {
 	return profile{}, false
 }
 
+type pendingRequest struct {
+	userID int64
+	cancel context.CancelFunc
+}
+
+// SettingsChanged is called after a successful save. Cancel outstanding
+// requests, including those waiting for the limiter or a TLS connection.
+// A request that already sent its bytes cannot be recalled.
+func (s *Service) SettingsChanged(userID int64, changes domain.RatingChanges) {
+	if s == nil {
+		return
+	}
+	disabled := func(value *bool) bool { return value != nil && !*value }
+	if !disabled(changes.Enabled) && !disabled(changes.ZnanyLekarz) {
+		return
+	}
+	s.pending.Range(func(key, _ any) bool {
+		req := key.(*pendingRequest)
+		if req.userID == userID {
+			req.cancel()
+		}
+		return true
+	})
+}
+
 func (s *Service) lookup(userID int64, slug string) profile {
 	// Limit queued work as well as request rate. A full history page has 24 slots.
 	ctx, cancel := context.WithTimeout(s.lifetime, 17*time.Second)
@@ -118,16 +145,26 @@ func (s *Service) lookup(userID int64, slug string) profile {
 	if p, ok := s.cached(ctx, slug); ok {
 		return p
 	}
-	if time.Now().Unix() < s.retryAfter.Load() || s.limit.Wait(ctx) != nil || time.Now().Unix() < s.retryAfter.Load() {
+	if time.Now().Unix() < s.retryAfter.Load() {
 		return profile{}
 	}
-	// A user may opt out while this cold miss waits behind other lookups.
-	// Recheck consent after the limiter. Never cache a denied lookup.
+	// Register before reading consent: opt-outs either cancel this request
+	// or are already visible to the database read.
+	req := &pendingRequest{userID, cancel}
+	s.pending.Store(req, struct{}{})
+	defer s.pending.Delete(req)
 	current, err := s.db.UserByID(ctx, userID)
 	if err != nil || !current.IsActive() || !current.Ratings.UsesZnanyLekarz() {
 		return profile{}
 	}
+	// No database wait between the rate limit and starting the HTTP request.
+	if s.limit.Wait(ctx) != nil || ctx.Err() != nil || time.Now().Unix() < s.retryAfter.Load() {
+		return profile{}
+	}
 	p, err := fetchProfile(ctx, s.client, slug)
+	if ctx.Err() != nil {
+		return profile{}
+	}
 	ttl := 7 * 24 * time.Hour
 	switch {
 	case errors.Is(err, errLimited):

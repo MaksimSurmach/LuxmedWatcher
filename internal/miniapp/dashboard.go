@@ -593,8 +593,11 @@ func (d *dashboard) settings(w http.ResponseWriter, r *http.Request, user domain
 	if err == nil {
 		err = d.db.SavePreferences(r.Context(), user.ID, input.Locale, city, input.Ratings)
 	}
-	if err == nil && d.cfg.SyncAppMenu != nil {
-		d.cfg.SyncAppMenu(r.Context(), user.ID)
+	if err == nil {
+		d.cfg.Ratings.SettingsChanged(user.ID, input.Ratings)
+		if d.cfg.SyncAppMenu != nil {
+			d.cfg.SyncAppMenu(r.Context(), user.ID)
+		}
 	}
 	dashboardResult(w, nil, err)
 }

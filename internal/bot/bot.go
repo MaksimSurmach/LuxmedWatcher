@@ -657,6 +657,7 @@ func (b *Bot) handleAction(ctx context.Context, telegramID int64, data string, a
 			b.send(user, b.catalog.T(user.Locale, "errors.generic"), nil)
 			return
 		}
+		b.cfg.Ratings.SettingsChanged(user.ID, changes)
 		b.showSettings(user)
 	case data == "settings:language":
 		b.showLanguage(user)
