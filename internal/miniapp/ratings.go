@@ -17,6 +17,7 @@ type providerDirectory struct {
 }
 
 func (d *dashboard) rememberProviders(userID int64, cityID int, service domain.Procedure, doctors []domain.Doctor) {
+	d.cfg.Ratings.ObserveDirectory(cityID, doctors)
 	names := make(map[int]string, len(doctors))
 	for _, doctor := range doctors {
 		names[doctor.ID] = doctor.FirstName + " " + doctor.LastName
@@ -31,7 +32,7 @@ func (d *dashboard) doctorRating(w http.ResponseWriter, r *http.Request, user do
 	}
 	v, _ := d.directories.Load(user.ID)
 	dir, ok := v.(providerDirectory)
-	if !ok || !user.Ratings.Enabled || !user.Ratings.ZnanyLekarz || time.Now().After(dir.expires) ||
+	if !ok || !user.Ratings.UsesZnanyLekarz() || time.Now().After(dir.expires) ||
 		dir.cityID != input.CityID || dir.serviceID != input.ServiceID || input.DoctorID <= 0 || dir.names[input.DoctorID] == "" {
 		reply(w, http.StatusNoContent, nil)
 		return
@@ -41,6 +42,9 @@ func (d *dashboard) doctorRating(w http.ResponseWriter, r *http.Request, user do
 		reply(w, http.StatusNoContent, nil)
 		return
 	}
-	rating := d.cfg.Ratings.ForWatch(r.Context(), user.Ratings, domain.Watch{DoctorMode: domain.DoctorModeExact, DoctorName: dir.names[input.DoctorID], CityName: city.Name, ServiceName: dir.service})
+	rating := d.cfg.Ratings.ForWatch(r.Context(), user.Ratings, domain.Watch{
+		DoctorMode: domain.DoctorModeExact, DoctorID: &input.DoctorID, DoctorName: dir.names[input.DoctorID],
+		CityID: city.ID, CityName: city.Name, ServiceName: dir.service,
+	})
 	reply(w, http.StatusOK, struct{ Rating *domain.DoctorRating }{rating})
 }

@@ -165,3 +165,82 @@ func TestSlowProviderDoesNotHoldDelivery(t *testing.T) {
 		t.Fatal("lost shared lookup")
 	}
 }
+
+func TestPolishConsultations(t *testing.T) {
+	for _, tc := range []struct {
+		service, specialty string
+		want               bool
+	}{
+		{"Konsultacja kardiologa", "kardiolog", true},
+		{"Konsultacja kardiologiczna", "kardiolog", true},
+		{"Konsultacja neurologa", "kardiolog", false},
+		{"Konsultacja neurologiczna", "kardiolog", false},
+		{"Konsultacja dietetyczna", "kardiolog", false},
+		{"Konsultacja dietetyczna", "dietetyk", true},
+		{"Konsultacja internisty", "kardiolog", false},
+		{"Konsultacja internisty", "internista", true},
+		{"Konsultacja specjalistyczna", "kardiolog", false},
+		{"Konsultacja kardiologa i neurologa", "kardiolog", false},
+		{"Echo serca", "kardiolog", true},
+	} {
+		p := profile{Name: "anna żuk", City: "łódź", Specialty: tc.specialty, Score: 4.8, Reviews: 57}
+		if p.matches(domain.Appointment{DoctorName: watch.DoctorName, CityName: watch.CityName, ServiceName: tc.service}) != tc.want {
+			t.Errorf("%s / %s: want match=%v", tc.service, tc.specialty, tc.want)
+		}
+	}
+}
+
+func TestKnownNamesakesSuppressCachedRatings(t *testing.T) {
+	s, calls := testService(t, 200, sample)
+	ctx := t.Context()
+	w := watch
+	w.CityID = 1
+	id := 7
+	w.DoctorID = &id
+	if s.ForWatch(ctx, enabled, w) == nil {
+		t.Fatal("missing initial profile")
+	}
+	first := watchItem(w)
+	second := first
+	second.DoctorName = "ANNA  Żuk"
+	items := []domain.AppointmentHistory{first, second}
+	s.Enrich(ctx, enabled, items)
+	if items[0].Rating == nil || items[1].Rating == nil {
+		t.Fatal("same ID should match twice")
+	}
+	items[1].DoctorID = 8
+	s.EnrichPreview(ctx, enabled, items, 1)
+	if items[0].Rating != nil || items[1].Rating != nil || s.ForWatch(ctx, enabled, w) != nil {
+		t.Fatal("conflicting ID outside preview must suppress both ratings and subsequent single views")
+	}
+	if calls.Load() != 1 {
+		t.Fatal("unexpected refetch")
+	}
+}
+
+func TestWatchListOnlyReadsLocalProfiles(t *testing.T) {
+	s, calls := testService(t, 200, sample)
+	ctx := t.Context()
+	other := watch
+	other.DoctorName = "Anna Kowalska"
+	list := []domain.Watch{watch, other, watch, {DoctorMode: domain.DoctorModeAny}}
+	for _, r := range s.CachedWatches(ctx, enabled, list) {
+		if r != nil {
+			t.Fatal("unexpected cold rating")
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatal("cold list fetched profiles")
+	}
+	if s.ForWatch(ctx, enabled, watch) == nil {
+		t.Fatal("missing profile")
+	}
+	for i, r := range s.CachedWatches(ctx, enabled, list) {
+		if (r != nil) != (i == 0 || i == 2) {
+			t.Errorf("wrong rating at %d: %+v", i, r)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatal("watch list contacted provider")
+	}
+}

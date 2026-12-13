@@ -8,7 +8,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -19,6 +18,7 @@ import (
 )
 
 type Service struct {
+	ids        identities
 	lifetime   context.Context
 	db         *storage.DB
 	client     *http.Client
@@ -38,11 +38,22 @@ func New(ctx context.Context, db *storage.DB) *Service {
 // Enrich only the caller's display copy. The whole page has one time budget.
 // Concurrent views and notifications share work, even after a caller stops waiting.
 func (s *Service) Enrich(ctx context.Context, prefs domain.RatingSettings, items []domain.AppointmentHistory) {
-	if s == nil || !prefs.Enabled || !prefs.ZnanyLekarz || ctx.Err() != nil {
+	s.EnrichPreview(ctx, prefs, items, len(items))
+}
+
+// EnrichPreview checks the whole batch for namesakes, including rows beyond
+// the notification cutoff, but only looks up doctors in the preview.
+func (s *Service) EnrichPreview(ctx context.Context, prefs domain.RatingSettings, items []domain.AppointmentHistory, limit int) {
+	for i := range items {
+		items[i].Rating = nil
+	}
+	if s == nil || !prefs.UsesZnanyLekarz() || ctx.Err() != nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	s.ids.observe(items)
+	items = items[:min(limit, len(items))]
 	type result struct {
 		slug string
 		p    profile
@@ -51,7 +62,7 @@ func (s *Service) Enrich(ctx context.Context, prefs domain.RatingSettings, items
 	groups := make(map[string][]int)
 	for i, item := range items {
 		slug := profileSlug(item.DoctorName)
-		if slug == "" || normalize(item.CityName) == "" {
+		if slug == "" || normalize(item.CityName) == "" || s.ids.ambiguous(item.Appointment) {
 			continue
 		}
 		if _, ok := groups[slug]; !ok {
@@ -68,27 +79,41 @@ func (s *Service) Enrich(ctx context.Context, prefs domain.RatingSettings, items
 			return
 		case r := <-results:
 			for _, i := range groups[r.slug] {
-				if r.p.matches(items[i].Appointment) {
-					items[i].Rating = &domain.DoctorRating{Source: source, URL: profileBase + r.slug, Score: r.p.Score, Reviews: r.p.Reviews}
-				}
+				items[i].Rating = s.rating(r.p, r.slug, items[i].Appointment)
 			}
 		}
 	}
+}
+
+func (s *Service) rating(p profile, slug string, a domain.Appointment) *domain.DoctorRating {
+	if !p.matches(a) || s.ids.ambiguous(a) {
+		return nil
+	}
+	return &domain.DoctorRating{Source: source, URL: profileBase + slug, Score: p.Score, Reviews: p.Reviews}
+}
+
+func (s *Service) cached(ctx context.Context, slug string) (profile, bool) {
+	raw, err := s.db.DoctorProfile(ctx, source, slug, time.Now())
+	if err == nil {
+		var p profile
+		if json.Unmarshal([]byte(raw), &p) == nil {
+			return p, true
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		if ctx.Err() == nil {
+			slog.Warn("Doctor rating cache read failed", "source", source)
+		}
+		return profile{}, true // Don't send a request on a cache outage.
+	}
+	return profile{}, false
 }
 
 func (s *Service) lookup(slug string) profile {
 	// Limit queued work as well as request rate. A full history page has 24 slots.
 	ctx, cancel := context.WithTimeout(s.lifetime, 17*time.Second)
 	defer cancel()
-	raw, err := s.db.DoctorProfile(ctx, source, slug, time.Now())
-	if err == nil {
-		var p profile
-		if json.Unmarshal([]byte(raw), &p) == nil {
-			return p
-		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		slog.Warn("Doctor rating cache read failed", "source", source)
-		return profile{}
+	if p, ok := s.cached(ctx, slug); ok {
+		return p
 	}
 	if time.Now().Unix() < s.retryAfter.Load() || s.limit.Wait(ctx) != nil || time.Now().Unix() < s.retryAfter.Load() {
 		return profile{}
@@ -111,33 +136,52 @@ func (s *Service) lookup(slug string) profile {
 	return p
 }
 
-func (s *Service) ForWatch(ctx context.Context, prefs domain.RatingSettings, w domain.Watch) *domain.DoctorRating {
-	if w.DoctorMode != domain.DoctorModeExact {
-		return nil
+func watchItem(w domain.Watch) domain.AppointmentHistory {
+	var item domain.AppointmentHistory
+	if w.DoctorMode == domain.DoctorModeExact {
+		item.Appointment = domain.Appointment{DoctorName: w.DoctorName, CityID: w.CityID, CityName: w.CityName, ServiceName: w.ServiceName}
+		if w.DoctorID != nil {
+			item.DoctorID = *w.DoctorID
+		}
 	}
-	items := []domain.AppointmentHistory{{Appointment: domain.Appointment{DoctorName: w.DoctorName, CityName: w.CityName, ServiceName: w.ServiceName}}}
+	return item
+}
+
+func (s *Service) ForWatch(ctx context.Context, prefs domain.RatingSettings, w domain.Watch) *domain.DoctorRating {
+	items := []domain.AppointmentHistory{watchItem(w)}
 	s.Enrich(ctx, prefs, items)
 	return items[0].Rating
 }
 
-// A title or an ASCII slug alone cannot identify a doctor. Compare the
-// untransliterated full name and city, and reject known specialty conflicts.
-func (p profile) matches(a domain.Appointment) bool {
-	if p.Name == "" || p.Name != doctorName(a.DoctorName) || p.City != normalize(a.CityName) || p.Specialty == "" || p.Score < 1 || p.Score > 5 || p.Reviews < 1 {
-		return false
+// CachedWatches runs on the serial Telegram update loop. Use one short local
+// budget for the entire list and never join an in-flight network lookup.
+func (s *Service) CachedWatches(ctx context.Context, prefs domain.RatingSettings, watches []domain.Watch) []*domain.DoctorRating {
+	result := make([]*domain.DoctorRating, len(watches))
+	if s == nil || !prefs.UsesZnanyLekarz() {
+		return result
 	}
-	for _, word := range strings.Fields(normalize(a.ServiceName)) {
-		if stem, ok := strings.CutSuffix(word, "iczna"); ok && strings.HasSuffix(stem, "log") {
-			return p.Specialty == stem
-		}
-		if specialty := consultations[word]; specialty != "" {
-			return p.Specialty == specialty
-		}
+	ctx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	items := make([]domain.AppointmentHistory, len(watches))
+	for i, w := range watches {
+		items[i] = watchItem(w)
 	}
-	return true
-}
-
-var consultations = map[string]string{
-	"internistyczna": "internista", "pediatryczna": "pediatra", "ortopedyczna": "ortopeda",
-	"okulistyczna": "okulista", "chirurgiczna": "chirurg", "psychiatryczna": "psychiatra",
+	s.ids.observe(items)
+	profiles := make(map[string]profile)
+	for i, item := range items {
+		if ctx.Err() != nil {
+			break
+		}
+		slug := profileSlug(item.DoctorName)
+		if slug == "" {
+			continue
+		}
+		p, ok := profiles[slug]
+		if !ok {
+			p, _ = s.cached(ctx, slug)
+			profiles[slug] = p
+		}
+		result[i] = s.rating(p, slug, item.Appointment)
+	}
+	return result
 }

@@ -176,13 +176,16 @@ func (b *Bot) NotifyAppointments(ctx context.Context, user domain.User, watch do
 		return 0, nil
 	}
 	count := max(total, len(histories))
-	if user.Ratings.Enabled && user.Ratings.ZnanyLekarz {
-		histories = slices.Clone(histories)
-		limit := maxNotificationSlots
-		if count > maxNotificationSlots {
-			limit = previewNotificationSlots
+	if user.Ratings.UsesZnanyLekarz() {
+		// Leave the scheduler's remaining budget to Telegram when delivery is urgent.
+		ratingCtx := ctx
+		if deadline, ok := ctx.Deadline(); ok {
+			var cancel context.CancelFunc
+			ratingCtx, cancel = context.WithDeadline(ctx, deadline.Add(-5*time.Second))
+			defer cancel()
 		}
-		b.cfg.Ratings.Enrich(ctx, user.Ratings, histories[:min(limit, len(histories))])
+		histories = slices.Clone(histories)
+		b.cfg.Ratings.EnrichPreview(ratingCtx, user.Ratings, histories, notificationLimit(count, maxNotificationSlots))
 	}
 	text, shown := b.appointmentNotification(user.Locale, watch, histories, count, maxNotificationSlots)
 	msg := tgbotapi.NewMessage(user.TelegramChatID, text)
@@ -1864,12 +1867,17 @@ func (b *Bot) showWatches(ctx context.Context, user domain.User) {
 		b.send(user, b.catalog.T(user.Locale, "errors.no_watches"), mainKeyboard(b.catalog, user.Locale))
 		return
 	}
-	for _, watch := range watches {
-		b.showWatch(ctx, user, watch)
+	cached := b.cfg.Ratings.CachedWatches(ctx, user.Ratings, watches)
+	for i, watch := range watches {
+		b.renderWatch(ctx, user, watch, cached[i])
 	}
 }
 
 func (b *Bot) showWatch(ctx context.Context, user domain.User, watch domain.Watch) {
+	b.renderWatch(ctx, user, watch, b.cfg.Ratings.ForWatch(ctx, user.Ratings, watch))
+}
+
+func (b *Bot) renderWatch(ctx context.Context, user domain.User, watch domain.Watch, rating *domain.DoctorRating) {
 	count, err := b.db.CountHistoryForWatch(ctx, watch.ID)
 	if err != nil {
 		b.send(user, b.catalog.T(user.Locale, "errors.generic"), mainKeyboard(b.catalog, user.Locale))
@@ -1884,7 +1892,7 @@ func (b *Bot) showWatch(ctx context.Context, user domain.User, watch domain.Watc
 		b.catalog.T(user.Locale, "watch.status."+string(watch.Status)), last, count)
 	text := summary + "\n" + status
 	markup := watchKeyboard(b.catalog, user.Locale, watch)
-	if rating := b.cfg.Ratings.ForWatch(ctx, user.Ratings, watch); rating != nil {
+	if rating != nil {
 		markup.InlineKeyboard = append([][]tgbotapi.InlineKeyboardButton{ratingButton(rating)}, markup.InlineKeyboard...)
 	}
 	pass := widgetPass{

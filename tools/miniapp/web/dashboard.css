@@ -368,7 +368,7 @@ details[open] > summary { margin-bottom: 8px; }
 .history-days button[aria-pressed="true"] b { color: inherit; }
 
 .doctor-rating {
-  display: inline-flex; align-items: center; min-height: 36px; color: var(--carbon);
+  display: inline-flex; align-items: center; min-height: 44px; color: var(--ink);
   font-size: .88rem; font-weight: 600; text-underline-offset: 3px;
 }
 .wallet li:has(.doctor-rating) { border-radius: 14px; background: var(--stock); box-shadow: var(--shadow); }

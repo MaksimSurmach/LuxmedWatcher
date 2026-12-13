@@ -558,8 +558,9 @@ function dayLabel(value) {
 }
 function ratingLink(rating) {
   if (!rating || !/^https:\/\/www\.znanylekarz\.pl\/profil\/[a-z-]+$/.test(rating.URL)) return '';
+  if (!(rating.Score >= 1 && rating.Score <= 5 && Number.isInteger(rating.Reviews) && rating.Reviews > 0)) return '';
   const score = Number(rating.Score).toLocaleString(language);
-  return `<a class="doctor-rating" href="${escape(rating.URL)}" target="_blank" rel="noopener noreferrer">★ ${score}/5 (${Number(rating.Reviews)}) · ${escape(rating.Source)} ↗</a>`;
+  return `<a class="doctor-rating" href="${escape(rating.URL)}" target="_blank" rel="noopener noreferrer">${text('rating.link', { score, reviews: rating.Reviews, source: rating.Source })}</a>`;
 }
 
 document.addEventListener('click', event => {
@@ -658,8 +659,9 @@ function bookingDialog(slot) {
     [slot.Doctor || t('history.no_doctor'), slot.Facility],
     [slot.Address, ''],
   ].filter(([a]) => a).map(([a, b]) => `<div><dt>${escape(a)}</dt>${b ? `<dd>${escape(b)}</dd>` : ''}</div>`).join('');
-  if (slot.Rating) dialog.querySelector('dl').insertAdjacentHTML('beforeend',
-    `<div><dt>${text('settings.ratings')}</dt><dd>${ratingLink(slot.Rating)}</dd></div>`);
+  const rating = ratingLink(slot.Rating);
+  if (rating) dialog.querySelector('dl').insertAdjacentHTML('beforeend',
+    `<div><dt>${text('settings.ratings')}</dt><dd>${rating}</dd></div>`);
   const note = dialog.querySelector('#booking-note');
   const open = dialog.querySelector('#booking-open');
   note.textContent = t(state.Booking ? 'history.book_note' : 'history.confirm_note');
@@ -997,7 +999,7 @@ async function settingsScreen(id) {
       <section class="card stack" aria-labelledby="ratings-heading">
         <h2 id="ratings-heading">${text('settings.ratings')}</h2>
         <label class="option"><input type="checkbox" name="ratings" ${state.Ratings?.Enabled ? 'checked' : ''}>${text('settings.show_ratings')}</label>
-        <label class="option"><input type="checkbox" name="znany" ${state.Ratings?.ZnanyLekarz === false ? '' : 'checked'}>${text('settings.source')} · ZnanyLekarz</label>
+        <label class="option"><input type="checkbox" name="znany" ${state.Ratings?.ZnanyLekarz === false ? '' : 'checked'}>${text('settings.source', { source: 'ZnanyLekarz' })}</label>
         <p class="muted">${text('settings.ratings_note')}</p>
       </section>
       <p class="muted error" data-error role="status"></p>
@@ -1366,13 +1368,16 @@ async function editor(watch, focusPicks = false) {
           <input type="checkbox" data-facility="${ID}" data-name="${escape(Name)}" ${facilities.has(ID) ? 'checked' : ''}><span>${escape(Name)}${Address ? `<br><span class="muted">${escape(Address)}</span>` : ''}</span></label>`).join('')}</div></div>`;
       fields.doctor.value = doctor;
       const rating = providerOptions.querySelector('[data-rating]');
+      let ratingRequest = 0;
       async function showRating(selected) {
+        const request = ++ratingRequest;
         rating.hidden = true;
+        rating.replaceChildren();
         if (!selected || !state.Ratings?.Enabled || !state.Ratings.ZnanyLekarz) return;
         const result = await api('doctor-rating', {
           CityID: Number(selectedCity), ServiceID: selectedService, DoctorID: selected,
         }).catch(() => null);
-        if (!rating.isConnected || doctor !== selected) return;
+        if (request !== ratingRequest || !rating.isConnected || doctor !== selected) return;
         rating.innerHTML = ratingLink(result?.Rating);
         rating.hidden = !rating.firstChild;
       }

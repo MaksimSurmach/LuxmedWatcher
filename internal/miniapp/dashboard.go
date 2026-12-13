@@ -565,7 +565,7 @@ func (d *dashboard) providers(w http.ResponseWriter, r *http.Request, user domai
 		return
 	}
 	items, err := d.providersForUser(r.Context(), user, input.CityID, input.ServiceID)
-	if err == nil && user.Ratings.Enabled && user.Ratings.ZnanyLekarz {
+	if err == nil && user.Ratings.UsesZnanyLekarz() {
 		d.rememberProviders(user.ID, input.CityID, service, items.Doctors)
 	}
 	dashboardResult(w, items, err)

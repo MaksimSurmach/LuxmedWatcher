@@ -24,13 +24,18 @@ const (
 	notificationTextBudget = 3600
 )
 
+func notificationLimit(count, limit int) int {
+	if count > maxNotificationSlots {
+		return min(limit, previewNotificationSlots)
+	}
+	return limit
+}
+
 // appointmentNotification groups one search's slots by city, clinic and street,
 // then by date, with times ascending. It returns the text and how many slots it shows.
 func (b *Bot) appointmentNotification(locale string, watch domain.Watch, histories []domain.AppointmentHistory, total, limit int) (string, int) {
 	count := max(total, len(histories))
-	if count > maxNotificationSlots && limit > previewNotificationSlots {
-		limit = previewNotificationSlots
-	}
+	limit = notificationLimit(count, limit)
 	title := b.catalog.T(locale, "notification.title", count)
 	header := fmt.Sprintf("<b>%s</b>\n%s", html.EscapeString(title), html.EscapeString(truncateMessage(procedures.WatchTitle(watch), 240)))
 	footer := "\n\n" + html.EscapeString(b.catalog.T(locale, "notification.booking_hint"))

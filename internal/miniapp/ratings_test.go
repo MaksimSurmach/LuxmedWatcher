@@ -34,7 +34,7 @@ func TestRatingsForSelectedDoctorAndAvailableSlots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	slot, _, err := db.UpsertAppointmentHistory(ctx, id, domain.Appointment{DoctorName: "Anna Żuk", CityName: city.Name, DateTime: time.Now().Add(24 * time.Hour), Fingerprint: "slot"})
+	slot, _, err := db.UpsertAppointmentHistory(ctx, id, domain.Appointment{DoctorName: "Anna Żuk", DoctorID: 7, CityID: city.ID, CityName: city.Name, DateTime: time.Now().Add(24 * time.Hour), Fingerprint: "slot"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,5 +76,11 @@ func TestRatingsForSelectedDoctorAndAvailableSlots(t *testing.T) {
 	request("doctor-rating", selection, 204)
 	if strings.Contains(request("history", body, 200), profileURL) {
 		t.Fatal("source disabled")
+	}
+	request("settings", `{"Locale":"pl","CityID":1,"Ratings":{"Enabled":true,"ZnanyLekarz":true}}`, 204)
+	docs = append(docs, domain.Doctor{ID: 8, FirstName: "Anna", LastName: "Żuk"})
+	d.rememberProviders(user.ID, 1, domain.Procedure{ID: 2}, docs)
+	if got := request("doctor-rating", selection, 200); strings.Contains(got, profileURL) || strings.Contains(request("history", body, 200), profileURL) {
+		t.Fatal("namesakes shared a profile")
 	}
 }

@@ -53,6 +53,10 @@ type RatingSettings struct {
 	ZnanyLekarz bool
 }
 
+func (s RatingSettings) UsesZnanyLekarz() bool {
+	return s.Enabled && s.ZnanyLekarz
+}
+
 type DoctorRating struct {
 	Source  string
 	URL     string
