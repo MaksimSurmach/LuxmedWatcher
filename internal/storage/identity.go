@@ -15,7 +15,7 @@ const identitySchema = `
 CREATE TABLE user_identities (
  issuer TEXT NOT NULL, subject TEXT NOT NULL, user_id %[5]s NOT NULL REFERENCES users(id) ON DELETE CASCADE,
  secondary_login BOOLEAN NOT NULL DEFAULT FALSE, username TEXT NOT NULL DEFAULT '', verified_at %[6]s NOT NULL, revoked_at %[6]s,
- PRIMARY KEY (issuer,subject)
+ PRIMARY KEY (issuer,subject), UNIQUE(user_id,issuer,subject)
 );
 CREATE INDEX identity_owner ON user_identities(user_id);
 CREATE UNIQUE INDEX one_telegram_login ON user_identities(user_id) WHERE issuer='telegram' AND revoked_at IS NULL;
@@ -28,6 +28,9 @@ CREATE TABLE destinations (
  channel TEXT NOT NULL, instance TEXT NOT NULL, address TEXT NOT NULL,
  verified_at %[6]s NOT NULL, enabled BOOLEAN NOT NULL DEFAULT TRUE, revision BIGINT NOT NULL DEFAULT 1,
  managed_webhook BOOLEAN NOT NULL DEFAULT FALSE CHECK(NOT managed_webhook OR (channel='webhook' AND instance='default')),
+ identity_issuer TEXT, identity_subject TEXT,
+ CHECK ((identity_issuer IS NULL) = (identity_subject IS NULL)),
+ FOREIGN KEY(user_id,identity_issuer,identity_subject) REFERENCES user_identities(user_id,issuer,subject) ON DELETE CASCADE,
  UNIQUE(user_id,id), UNIQUE(channel,instance,address)
 );
 CREATE TABLE subscriptions (
@@ -79,6 +82,16 @@ func (db *DB) UpsertTelegramUser(ctx context.Context, user model.User) (model.Us
 	return db.provision(ctx, "telegram", strconv.FormatInt(user.TelegramUserID, 10), user)
 }
 
+// PostgreSQL cannot row-lock an identity before its first appearance. Use
+// this same key when a first login races confirmation or revocation.
+func (db *DB) lockIdentity(ctx context.Context, tx *sql.Tx, issuer, subject string) error {
+	if !db.postgres {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))", issuer, subject)
+	return err
+}
+
 func (db *DB) provision(ctx context.Context, issuer, subject string, u model.User) (model.User, error) {
 	if strings.TrimSpace(issuer) == "" || strings.TrimSpace(subject) == "" {
 		return model.User{}, errors.New("empty identity")
@@ -98,17 +111,14 @@ func (db *DB) provision(ctx context.Context, issuer, subject string, u model.Use
 		return model.User{}, err
 	}
 	defer tx.Rollback()
-	// A new subject has no row to lock yet. Serialize first login across
-	// concurrent callers. SQLite already holds an immediate writer lock.
-	if db.postgres {
-		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))", issuer, subject); err != nil {
-			return model.User{}, err
-		}
+	if err := db.lockIdentity(ctx, tx, issuer, subject); err != nil {
+		return model.User{}, err
 	}
+	var secondary, revoked bool
 	var id, profile int64
-	err = tx.QueryRowContext(ctx, `SELECT i.user_id,COALESCE(b.profile_key,0)
+	err = tx.QueryRowContext(ctx, `SELECT i.user_id,COALESCE(b.profile_key,0),i.secondary_login,i.revoked_at IS NOT NULL
  FROM user_identities i LEFT JOIN browser_bindings b ON b.user_id=i.user_id
- WHERE i.issuer=$1 AND i.subject=$2 AND i.revoked_at IS NULL`, issuer, subject).Scan(&id, &profile)
+ WHERE i.issuer=$1 AND i.subject=$2`, issuer, subject).Scan(&id, &profile, &secondary, &revoked)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		err = tx.QueryRowContext(ctx, `INSERT INTO users(display_name,locale,status,role,created_at,updated_at,last_seen_at)
@@ -126,6 +136,14 @@ func (db *DB) provision(ctx context.Context, issuer, subject string, u model.Use
 		}
 	case err != nil:
 		return model.User{}, err
+	case revoked:
+		return model.User{}, sql.ErrNoRows
+	case secondary && issuer == "telegram":
+		// A secondary login must not reset its web owner's name, profile or
+		// privileges. Only the authenticated Telegram handle can be refreshed.
+		if _, err = tx.ExecContext(ctx, "UPDATE user_identities SET username=$1 WHERE issuer=$2 AND subject=$3", u.Username, issuer, subject); err != nil {
+			return model.User{}, err
+		}
 	case profile != u.ProfileKey:
 		return model.User{}, errors.New("refusing to reassign an identity's browser profile")
 	default:
@@ -136,16 +154,20 @@ func (db *DB) provision(ctx context.Context, issuer, subject string, u model.Use
 			return model.User{}, err
 		}
 	}
-	if issuer == "telegram" && u.TelegramChatID > 0 && u.TelegramChatID == u.TelegramUserID {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO destinations(user_id,channel,instance,address,verified_at)
- VALUES($1,'telegram','default',$2,$3) ON CONFLICT(channel,instance,address) DO NOTHING`, id, subject, now); err != nil {
+	if !secondary && issuer == "telegram" && u.TelegramChatID > 0 && u.TelegramChatID == u.TelegramUserID {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO destinations(user_id,channel,instance,address,verified_at,identity_issuer,identity_subject)
+ VALUES($1,'telegram','default',$2,$3,'telegram',$2) ON CONFLICT(channel,instance,address) DO NOTHING`, id, subject, now); err != nil {
 			return model.User{}, err
 		}
 	}
 	if err = tx.Commit(); err != nil {
 		return model.User{}, err
 	}
-	return db.UserByID(ctx, id)
+	current, err := db.ResolveIdentity(ctx, issuer, subject)
+	if err == nil && current.ID != id {
+		return model.User{}, sql.ErrNoRows
+	}
+	return current, err
 }
 
 // SetWebhook provisions a verified operator-managed destination. An address

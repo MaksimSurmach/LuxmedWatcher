@@ -15,15 +15,27 @@ func linkDigest(proof string) string {
 	return hex.EncodeToString(hash[:])
 }
 
+// LinkedTelegram returns the secondary private Telegram login visible to
+// this primary session. A zero value means no such link is visible.
+func (s *Session) LinkedTelegram(ctx context.Context) (int64, error) {
+	ctx, u, done, err := s.begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer done()
+	return s.h.DB.LinkedTelegram(ctx, u.ID, s.issuer, s.subject)
+}
+
 // BeginLink is available to the primary account. Hand the secret to the
-// owner once, out of band. Never put it in a URL or telemetry.
+// owner once, out of band. Never put it in a URL or telemetry. For Telegram
+// provide the canonical decimal ID of the intended private chat.
 func (s *Session) BeginLink(ctx context.Context, issuer, subject string) (string, error) {
 	ctx, u, done, err := s.begin(ctx)
 	if err != nil {
 		return "", err
 	}
 	defer done()
-	if issuer == "telegram" || strings.TrimSpace(issuer) == "" || strings.TrimSpace(subject) == "" {
+	if strings.TrimSpace(issuer) == "" || strings.TrimSpace(subject) == "" {
 		return "", watches.ErrInvalid
 	}
 	proof := rand.Text()
@@ -45,7 +57,8 @@ func (e *Engine) ConfirmLink(ctx context.Context, issuer, subject, proof string)
 }
 
 // Unlink tombstones a secondary login. Reusing the subject would reactivate
-// old sessions. Delivery subscriptions have their own lifecycle.
+// old sessions. Destinations dependent on that login are revoked atomically.
+// A delivery already in flight cannot be recalled.
 func (s *Session) Unlink(ctx context.Context, issuer, subject string) error {
 	ctx, u, done, err := s.begin(ctx)
 	if err != nil {
