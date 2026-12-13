@@ -134,7 +134,13 @@ async function api(action, data = {}, attemptID = '') {
     if (webSession) endWebTab();
     throw new DashboardError('error.reopen');
   }
+  if (action === 'link-telegram' && [400, 403, 409].includes(response.status)) {
+    throw new DashboardError('channels.rejected');
+  }
   if (response.status === 403) throw new DashboardError('error.access_denied');
+  if ([409, 429].includes(response.status) && ['link-telegram', 'unlink-telegram', 'subscription', 'channels'].includes(action)) {
+    throw new DashboardError(response.status === 429 ? 'channels.retry' : 'channels.conflict');
+  }
   if (response.status === 429 && action === 'check') {
     const reason = await response.json().catch(() => null);
     if (reason?.error === 'cooldown') throw new DashboardError('watches.check_cooldown');
@@ -1020,6 +1026,163 @@ function bindPreferencePicker(form, sheet) {
   return sync;
 }
 
+// The one-use command lives only in the open dialog. Invalidate pending replies
+// too, including when a browser freezes this document for back navigation.
+let proofGeneration = 0;
+let proofTimer;
+function clearLinkProof() {
+  proofGeneration++;
+  clearTimeout(proofTimer);
+  const dialog = main.querySelector('#telegram-proof');
+  if (dialog) {
+    dialog.querySelector('code').textContent = '';
+    if (dialog.open) dialog.close();
+  }
+}
+window.addEventListener('pagehide', clearLinkProof);
+
+function channelSection() {
+  return `<section class="card stack" id="channels" aria-labelledby="channels-title">
+    <div class="card-head"><h2 id="channels-title">${text('channels.title')}</h2>
+      <button type="button" class="flat" data-refresh>${text('channels.refresh')}</button>
+    </div>
+    <p class="error" role="status"></p>
+    <div class="stack" data-routes></div>
+    <dialog id="telegram-proof" aria-labelledby="proof-title">
+      <h2 id="proof-title">${text('channels.link')}</h2>
+      <p class="note">${text('channels.instructions')}</p>
+      <div class="stack">
+        <code dir="ltr"></code>
+        <button type="button" class="primary" data-copy>${text('channels.copy')}</button>
+        <p role="status" class="muted"></p>
+        <button type="button" class="secondary" data-close>${text('common.close')}</button>
+      </div>
+    </dialog>
+  </section>`;
+}
+
+function telegramSettings({ telegramID, telegramEnabled, canLink }) {
+  if (telegramID) {
+    return `<div class="group">
+      <h3>${text('channels.linked', { id: telegramID })}</h3>
+      ${canLink ? `<button type="button" class="secondary danger" data-unlink>${text('channels.unlink')}</button>`
+        : `<p class="muted">${text('channels.primary')}</p>`}
+    </div>`;
+  }
+  if (!canLink) return `<p class="muted">${text('channels.primary')}</p>`;
+  if (!telegramEnabled) return '';
+  return `<form class="stack" autocomplete="off">
+    <p class="muted" id="telegram-hint">${text('channels.hint')}</p>
+    <label class="field">${text('channels.id')}
+      <input type="text" inputmode="numeric" pattern="[1-9][0-9]{0,15}" required aria-describedby="telegram-hint">
+    </label>
+    <button class="secondary" type="submit">${text('channels.link')}</button>
+  </form>`;
+}
+
+function subscriptions({ id, channel, instance, enabled }) {
+  const events = ['slots_found', 'confirmed', 'confirmed_watch_kept', 'unknown', 'day', 'two_hours', 'reconnect_required'];
+  return `<fieldset>
+    <legend>${channel === 'telegram' ? 'Telegram' : escape(channel)} · ${escape(instance)} · #${escape(id)}</legend>
+    ${events.filter(kind => typeof enabled[kind] === 'boolean').map(kind =>
+      `<label class="option"><input type="checkbox" id="channel-${escape(id)}-${kind}" data-id="${escape(id)}" value="${kind}"
+        ${enabled[kind] ? 'checked' : ''}>${text('channels.' + kind)}</label>`).join('')}
+  </fieldset>`;
+}
+
+function mountChannels(panel, id) {
+  const routes = panel.querySelector('[data-routes]');
+  const refresh = panel.querySelector('[data-refresh]');
+  const error = panel.querySelector('.error');
+  const dialog = panel.querySelector('dialog');
+  const current = () => webSession && webBinding && !telegram?.initData && panel.isConnected && id === renderID;
+
+  dialog.oncancel = clearLinkProof;
+  dialog.onclose = () => {
+    if (!dialog.open) dialog.querySelector('code').textContent = '';
+  };
+  dialog.querySelector('[data-close]').onclick = clearLinkProof;
+  dialog.querySelector('[data-copy]').onclick = async () => {
+    const status = dialog.querySelector('[role=status]');
+    try {
+      await navigator.clipboard.writeText(dialog.querySelector('code').textContent);
+      status.textContent = t('channels.copied');
+    } catch {
+      status.textContent = t('channels.manual');
+    }
+  };
+
+  async function request(action, payload, toggle) {
+    if (!current() || refresh.disabled) return;
+    clearLinkProof();
+    refresh.disabled = true;
+    routes.inert = true;
+    error.textContent = '';
+    try {
+      if (action) {
+        await api(action, payload);
+        if (!current()) return;
+        // A failed refresh must not offer a stale unlink or undo a saved choice.
+        if (toggle) toggle.defaultChecked = payload.enabled;
+        else routes.replaceChildren();
+        flash(t('settings.saved'));
+      }
+      const data = await api('channels');
+      if (!current()) return;
+      const destinations = data.destinations ?? [];
+      routes.innerHTML = telegramSettings(data) + (destinations.length ?
+        `<p class="muted">${text('channels.auto')}</p>` + destinations.map(subscriptions).join('') :
+        `<p class="muted">${text('channels.empty')}</p>`);
+      const form = routes.querySelector('form');
+      if (form) form.onsubmit = event => {
+        event.preventDefault();
+        void link(form.querySelector('input'));
+      };
+      const unlink = routes.querySelector('[data-unlink]');
+      if (unlink) unlink.onclick = () => {
+        if (window.confirm(t('channels.confirm', { id: data.telegramID }))) {
+          void request('unlink-telegram', { telegramID: data.telegramID });
+        }
+      };
+    } catch (failure) {
+      if (toggle) toggle.checked = toggle.defaultChecked;
+      error.textContent = errorText(failure);
+    } finally {
+      routes.inert = false;
+      refresh.disabled = false;
+      if (current() && toggle) document.getElementById(toggle.id)?.focus({ preventScroll: true });
+    }
+  }
+
+  async function link(input) {
+    if (!current() || input.readOnly) return;
+    clearLinkProof();
+    const generation = proofGeneration;
+    const expires = Date.now() + 300_000;
+    const button = routes.querySelector('button[type="submit"]');
+    input.readOnly = true;
+    await run(button, async () => {
+      if (!Number.isSafeInteger(Number(input.value))) throw new DashboardError('channels.rejected');
+      const result = await api('link-telegram', { telegramID: input.value });
+      if (!current() || generation !== proofGeneration) return;
+      if (typeof result.proof !== 'string' || !/^[A-Z2-7]{26,128}$/.test(result.proof)) throw new Error();
+      dialog.querySelector('[role=status]').textContent = '';
+      dialog.querySelector('code').textContent = `/link ${result.proof}`;
+      dialog.showModal();
+      proofTimer = setTimeout(clearLinkProof, Math.max(0, expires - Date.now()));
+    }, error);
+    input.readOnly = false;
+  }
+  routes.onchange = event => {
+    const input = event.target;
+    if (input.matches('input[type="checkbox"]')) {
+      void request('subscription', { id: Number(input.dataset.id), kind: input.value, enabled: input.checked }, input);
+    }
+  };
+  refresh.onclick = () => void request();
+  void request();
+}
+
 async function settingsScreen(id) {
   show(titleFor('settings'), `<div class="stack">
     ${accountSection()}
@@ -1040,10 +1203,13 @@ async function settingsScreen(id) {
       <p class="muted error" data-error role="status"></p>
       <button type="submit" class="primary">${text('common.save')}</button>
     </form>
+    ${webSession && !telegram?.initData ? channelSection() : ''}
     <dialog class="preference-sheet" aria-labelledby="preference-title">
       <header><h2 id="preference-title"></h2><button type="button" class="preference-close" aria-label="${text('common.close')}">×</button></header>
       <div class="preference-options"></div>
     </dialog></div>`);
+  const panel = main.querySelector('#channels');
+  if (panel) mountChannels(panel, id);
   const form = main.querySelector('#preferences');
   const ratingSwitches = { Enabled: form.elements.ratings, ZnanyLekarz: form.elements.znany };
   const syncRatings = () => { form.elements.znany.disabled = !form.elements.ratings.checked; };
@@ -1623,6 +1789,7 @@ function screenError(title, error, retry) {
 }
 
 async function switchTab(next, { reload = true } = {}) {
+  clearLinkProof();
   clearTimeout(flashTimer);
   announcement.textContent = '';
   tab = next;
@@ -1685,6 +1852,7 @@ async function start() {
 
 // Keep the proof in this document only. Never silently adopt a later login.
 function endWebTab() {
+  clearLinkProof();
   webBinding = '';
   navigation.hidden = true;
   document.querySelectorAll('dialog[open]').forEach(dialog => dialog.remove());
@@ -1768,6 +1936,7 @@ function addSignOut(parent) {
   button.dataset.signOut = '';
   button.textContent = webText('sign_out');
   button.onclick = async () => {
+    clearLinkProof();
     button.disabled = true;
     try {
       const response = await fetch('/api/dashboard/web/logout', {
