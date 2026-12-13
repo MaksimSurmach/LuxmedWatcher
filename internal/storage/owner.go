@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -30,8 +31,9 @@ const leaseSeconds = 60
 // lifetime of each write transaction, serializing handoff against commits.
 type guardedDB struct {
 	*sql.DB
-	postgres bool
-	owner    atomic.Pointer[engineOwner]
+	postgres  bool
+	acquireMu sync.Mutex
+	owner     atomic.Pointer[engineOwner]
 }
 
 func (g *guardedDB) nowSQL() string {
@@ -51,6 +53,13 @@ type engineOwner struct {
 // could be making an external booking despite being cut off from the database.
 func (db *DB) AcquireOwner(ctx context.Context) (store.Owner, error) {
 	g := db.sql
+	// A released handle may still be referenced by delayed operations. Binding
+	// it to a new epoch would silently authorize those operations again.
+	g.acquireMu.Lock()
+	defer g.acquireMu.Unlock()
+	if g.owner.Load() != nil {
+		return nil, fmt.Errorf("%w: reopen the database for a new engine", store.ErrOwnerBusy)
+	}
 	o := &engineOwner{db: g, id: rand.Text()}
 	err := g.DB.QueryRowContext(ctx, `UPDATE engine_owner SET owner_id=$1,epoch=epoch+1,expires_at=`+g.nowSQL()+`+$2
 		WHERE singleton=1 AND owner_id='' RETURNING epoch`, o.id, leaseSeconds).Scan(&o.epoch)
@@ -85,11 +94,11 @@ func (o *engineOwner) renew(ctx context.Context) error {
 }
 
 func checkOwnershipWrite(r sql.Result, err error) error {
-	if err := requireOneRow(r, err); errors.Is(err, sql.ErrNoRows) {
+	err = requireOneRow(r, err)
+	if errors.Is(err, sql.ErrNoRows) {
 		return store.ErrOwnerLost
-	} else {
-		return err
 	}
+	return err
 }
 
 func (o *engineOwner) Run(ctx context.Context) error {

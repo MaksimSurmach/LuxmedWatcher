@@ -110,6 +110,9 @@ func Run(t *testing.T, db Backend, u model.User, route delivery.Route) {
 		t.Fatal("duplicate booking")
 	}
 	must(owner.Release(ctx))
+	if _, err := db.AcquireOwner(ctx); !errors.Is(err, store.ErrOwnerBusy) {
+		t.Fatalf("rebound a handle that still has delayed operations: %v", err)
+	}
 	if err := db.UpdateWatch(ctx, w); !errors.Is(err, store.ErrOwnerLost) {
 		t.Fatalf("stale engine wrote a search: %v", err)
 	}

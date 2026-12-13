@@ -89,18 +89,18 @@ const (
 // The caller may have already sent the request when its engine lease expired.
 // Only finalization of that exact claim may bypass the engine write fence.
 // Lock the user first to match search and booking writes on PostgreSQL.
-func (db *DB) lockAttempt(ctx context.Context, tx *sql.Tx, b domain.Booking) (status, provider string, version int64, err error) {
+func (db *DB) lockAttempt(ctx context.Context, tx *sql.Tx, b *domain.Booking) (status, provider string, version int64, err error) {
 	if b.AttemptKey == "" {
 		return "", "", 0, sql.ErrNoRows
 	}
 	if err = db.lockBookingOwner(ctx, tx, b.UserID); err != nil {
 		return
 	}
-	q := `SELECT status,provider_id,watch_version FROM bookings WHERE id=$1 AND attempt_key=$2 AND user_id=$3 AND watch_id=$4 AND automatic=$5`
+	q := `SELECT status,provider_id,watch_version,date_time FROM bookings WHERE id=$1 AND attempt_key=$2 AND user_id=$3 AND watch_id=$4 AND automatic=$5`
 	if db.postgres {
 		q += " FOR UPDATE"
 	}
-	err = tx.QueryRowContext(ctx, q, b.ID, b.AttemptKey, b.UserID, b.WatchID, b.Automatic).Scan(&status, &provider, &version)
+	err = tx.QueryRowContext(ctx, q, b.ID, b.AttemptKey, b.UserID, b.WatchID, b.Automatic).Scan(&status, &provider, &version, &b.DateTime)
 	return
 }
 
@@ -111,7 +111,7 @@ func (db *DB) RejectBooking(ctx context.Context, booking domain.Booking, rejecti
 		return err
 	}
 	defer tx.Rollback()
-	status, _, _, err := db.lockAttempt(ctx, tx, booking)
+	status, _, _, err := db.lockAttempt(ctx, tx, &booking)
 	if err != nil {
 		return err
 	}
@@ -144,7 +144,7 @@ func (db *DB) FinishBooking(ctx context.Context, booking domain.Booking, watch d
 		return err
 	}
 	defer tx.Rollback()
-	status, provider, version, err := db.lockAttempt(ctx, tx, booking)
+	status, provider, version, err := db.lockAttempt(ctx, tx, &booking)
 	if err != nil {
 		return err
 	}
@@ -167,7 +167,7 @@ func (db *DB) FinishBooking(ctx context.Context, booking domain.Booking, watch d
 		return tx.Commit()
 	}
 	kind := "confirmed"
-	if watch.AutoBook {
+	if booking.Automatic || watch.AutoBook {
 		// Watch writers lock the watch before invalidating its slots.
 		stopped, err := db.stopBookedWatch(ctx, tx, booking, version, now)
 		if err != nil {

@@ -17,7 +17,8 @@ var (
 )
 
 // Owner is bound to the database handle that acquired it. Run maintains
-// ownership until cancellation. Stop application work before Release.
+// ownership until cancellation. Stop application work before Release. A
+// released handle must remain fenced. Open a new handle for the next epoch.
 type Owner interface {
 	Run(context.Context) error
 	Release(context.Context) error

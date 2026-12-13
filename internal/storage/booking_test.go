@@ -40,6 +40,10 @@ func TestBookingPersistenceAndReminders(t *testing.T) {
 		if _, err = db.ClaimBooking(ctx, user, watch, slot, true); !errors.Is(err, sql.ErrNoRows) {
 			t.Fatalf("duplicate claim = %v", err)
 		}
+		// Late provider results must use the persisted attempt, even if a
+		// caller no longer has the original time or automation flag.
+		booked.DateTime = time.Time{}
+		watch.AutoBook = false
 		if err = db.FinishBooking(ctx, booked, watch, "confirmed-by-provider", now); err != nil {
 			t.Fatal(err)
 		}
