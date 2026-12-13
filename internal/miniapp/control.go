@@ -1,27 +1,39 @@
 package miniapp
 
 import (
+	"context"
 	"crypto/subtle"
 	"net/http"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
-	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 )
 
-// Control serves the private configuration API for one assigned Telegram user.
-func Control(cfg DashboardConfig, db ControlStore, browsers map[int64]*luxmed.Browser, userID int64, key string, runner *scheduler.Runner) http.Handler {
-	cfg.Origin = ""
+// Control serves the private configuration API for one assigned account.
+// Resolve it on every request after authenticating the private control key.
+func Control(cfg DashboardConfig, db ControlStore, browsers map[int64]*luxmed.Browser, telegramID int64, key string, runner Commands) http.Handler {
+	resolve := cfg.ControlUser
+	configured := security.ValidTicketKey(key) && ((resolve != nil && telegramID == 0) || (resolve == nil && telegramID > 0))
+	if resolve == nil {
+		resolve = func(ctx context.Context) (domain.User, error) {
+			return db.UserByTelegramID(ctx, telegramID)
+		}
+	} else {
+		cfg.ProfileKey = func(u domain.User) int64 { return u.ProfileKey }
+	}
 	d := &dashboard{restricted: true, cfg: cfg, db: db, browsers: browsers, runner: runner}
 	expected := []byte("Bearer " + key)
-	configured := security.ValidTicketKey(key)
 	mux := http.NewServeMux()
 	handle := func(route string, action dashboardAction) {
-		mux.HandleFunc(route, d.withUser(action, func(r *http.Request) (int64, bool) {
-			valid := subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), expected) == 1
-			return userID, configured && valid
-		}))
+		mux.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) {
+			if !configured || r.Header.Get("Origin") != "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), expected) != 1 {
+				reply(w, http.StatusUnauthorized, nil)
+				return
+			}
+			user, err := resolve(r.Context())
+			d.serveAssigned(w, r, action, user, err)
+		})
 	}
 	handle("GET /v1/workspace", d.load)
 	handle("GET /v1/cities", d.cities)

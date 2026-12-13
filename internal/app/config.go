@@ -44,6 +44,8 @@ type Config struct {
 	MiniAppTicketKey       string
 	ControlKey             string
 	ControlTelegramID      int64
+	ControlIssuer          string
+	ControlSubject         string
 }
 
 func LoadConfig() (Config, error) {
@@ -130,22 +132,8 @@ func LoadConfig() (Config, error) {
 			return Config{}, fmt.Errorf("browser routes require the Mini App, an assigned browser profile and a 32-byte hex LUXMED_INTERNAL_KEY")
 		}
 	}
-	if cfg.ControlKey != "" {
-		if !security.ValidTicketKey(cfg.ControlKey) {
-			return Config{}, fmt.Errorf("LUXMED_CONTROL_KEY must be a 32-byte hex key")
-		}
-		if raw := strings.TrimSpace(os.Getenv("LUXMED_CONTROL_TELEGRAM_ID")); raw != "" {
-			cfg.ControlTelegramID, err = strconv.ParseInt(raw, 10, 64)
-			if err != nil || cfg.ControlTelegramID <= 0 {
-				return Config{}, fmt.Errorf("invalid LUXMED_CONTROL_TELEGRAM_ID")
-			}
-		} else if len(cfg.AdminTelegramIDs) == 1 {
-			for id := range cfg.AdminTelegramIDs {
-				cfg.ControlTelegramID = id
-			}
-		} else {
-			return Config{}, fmt.Errorf("set LUXMED_CONTROL_TELEGRAM_ID to the assigned account")
-		}
+	if err := cfg.configureControl(); err != nil {
+		return Config{}, err
 	}
 
 	if !slices.Contains(i18n.SupportedLocales, cfg.DefaultLocale) {
@@ -163,6 +151,48 @@ func LoadConfig() (Config, error) {
 		cfg.DefaultInterval = cfg.MinimumInterval
 	}
 	return cfg, nil
+}
+
+// A provider subject is opaque. Never normalize it, parse it as a Telegram ID,
+// or fall back to the sole admin when either half of the pair was supplied.
+func (cfg *Config) configureControl() error {
+	issuer, subject := os.Getenv("WATCHER_CONTROL_ISSUER"), os.Getenv("WATCHER_CONTROL_SUBJECT")
+	telegramID := strings.TrimSpace(os.Getenv("LUXMED_CONTROL_TELEGRAM_ID"))
+	if cfg.ControlKey == "" && issuer == "" && subject == "" {
+		return nil
+	}
+	if !security.ValidTicketKey(cfg.ControlKey) {
+		return fmt.Errorf("LUXMED_CONTROL_KEY must be a 32-byte hex key")
+	}
+	if issuer != "" || subject != "" {
+		if telegramID != "" || issuer == "" || subject == "" {
+			return fmt.Errorf("set WATCHER_CONTROL_ISSUER and WATCHER_CONTROL_SUBJECT together without LUXMED_CONTROL_TELEGRAM_ID")
+		}
+		for _, b := range cfg.Bindings {
+			if b.Issuer == issuer && b.Subject == subject && b.Profile > 0 {
+				if _, ok := cfg.BrowserRoutes[b.Profile]; ok {
+					cfg.ControlIssuer, cfg.ControlSubject = issuer, subject
+					return nil
+				}
+			}
+		}
+		return fmt.Errorf("control identity must match WATCHER_IDENTITIES with an assigned browser profile")
+	}
+	if telegramID != "" {
+		id, err := strconv.ParseInt(telegramID, 10, 64)
+		if err != nil || id <= 0 {
+			return fmt.Errorf("invalid LUXMED_CONTROL_TELEGRAM_ID")
+		}
+		cfg.ControlTelegramID = id
+		return nil
+	}
+	if len(cfg.AdminTelegramIDs) != 1 {
+		return fmt.Errorf("set LUXMED_CONTROL_TELEGRAM_ID or both WATCHER_CONTROL_ISSUER and WATCHER_CONTROL_SUBJECT")
+	}
+	for id := range cfg.AdminTelegramIDs {
+		cfg.ControlTelegramID = id
+	}
+	return nil
 }
 
 func envString(key, fallback string) string {

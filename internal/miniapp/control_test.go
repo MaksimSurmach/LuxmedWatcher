@@ -1,6 +1,8 @@
 package miniapp
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,9 +15,16 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 )
 
 func TestControlScopesReadsAndChangesToAssignedUser(t *testing.T) {
+	for _, mode := range []string{"telegram", "issuer+subject"} {
+		t.Run(mode, func(t *testing.T) { testControlScope(t, mode == "issuer+subject") })
+	}
+}
+
+func testControlScope(t *testing.T, bySubject bool) {
 	ctx := t.Context()
 	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "control.sqlite"))
 	if err != nil {
@@ -30,7 +39,26 @@ func TestControlScopesReadsAndChangesToAssignedUser(t *testing.T) {
 		}
 		return user
 	}
-	owner := addUser(10, domain.UserStatusActive)
+	cfg := DashboardConfig{MinimumInterval: 2 * time.Minute}
+	var owner domain.User
+	var lookups int
+	var revoked bool
+	if bySubject {
+		// The same decimal value identifies someone else on Telegram.
+		owner, err = db.ProvisionIdentity(ctx, "site", "20", 10, "pl")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.ControlUser = func(ctx context.Context) (domain.User, error) {
+			lookups++
+			if revoked {
+				return domain.User{}, sql.ErrNoRows
+			}
+			return db.ResolveIdentity(ctx, "site", "20")
+		}
+	} else {
+		owner = addUser(10, domain.UserStatusActive)
+	}
 	other := addUser(20, domain.UserStatusActive)
 	blocked := addUser(30, domain.UserStatusBlocked)
 	city := domain.City{ID: 1, Name: "Warszawa"}
@@ -62,10 +90,10 @@ func TestControlScopesReadsAndChangesToAssignedUser(t *testing.T) {
 	}
 	browsers := map[int64]*luxmed.Browser{10: browser, 20: {}, 30: {}}
 	runner := scheduler.NewRunner(db, nil, nil, 0, 0, false)
-	runner.UseBrowsers(browsers)
+	runner.UseBrowsers(portal.Profiles(browsers))
 	// Restrict the fixture to the same capabilities as a control-only adapter.
 	controlDB := struct{ ControlStore }{db}
-	handler := Control(DashboardConfig{MinimumInterval: 2 * time.Minute}, controlDB, browsers, owner.TelegramUserID, key, runner)
+	handler := Control(cfg, controlDB, browsers, owner.TelegramUserID, key, runner)
 	req := func(method, path, token, body string, want int) string {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -80,7 +108,20 @@ func TestControlScopesReadsAndChangesToAssignedUser(t *testing.T) {
 	req("GET", "/v1/workspace", "", "", http.StatusUnauthorized)
 	req("GET", "/v1/workspace", strings.Repeat("6b", 32), "", http.StatusUnauthorized)
 	handlerForOwner := handler
-	handler = Control(DashboardConfig{}, controlDB, browsers, blocked.TelegramUserID, key, runner)
+	if bySubject {
+		handler = Control(cfg, controlDB, browsers, other.TelegramUserID, key, runner)
+		req("GET", "/v1/workspace", key, "", http.StatusUnauthorized)
+		if lookups != 0 {
+			t.Fatal("looked up identity before authenticating a unique assignment")
+		}
+		handler = Control(cfg, controlDB, nil, 0, key, runner)
+		req("GET", "/v1/workspace", key, "", http.StatusForbidden)
+		blockedCfg := cfg
+		blockedCfg.ControlUser = func(context.Context) (domain.User, error) { return blocked, nil }
+		handler = Control(blockedCfg, controlDB, browsers, 0, key, runner)
+	} else {
+		handler = Control(cfg, controlDB, browsers, blocked.TelegramUserID, key, runner)
+	}
 	req("GET", "/v1/workspace", key, "", http.StatusForbidden)
 	handler = handlerForOwner
 	view := req("GET", "/v1/workspace", key, "", http.StatusOK)
@@ -114,7 +155,7 @@ func TestControlScopesReadsAndChangesToAssignedUser(t *testing.T) {
 	if err != nil || watch.Status != domain.WatchStatusActive {
 		t.Fatalf("status API did not resume the Chrome watch locally: %v, %v", watch.Status, err)
 	}
-	user, err := db.UserByTelegramID(ctx, owner.TelegramUserID)
+	user, err := db.UserByID(ctx, owner.ID)
 	if err != nil || user.Locale != "uk" || user.PreferredCityID == nil || *user.PreferredCityID != 1 {
 		t.Fatalf("updated preferences: %+v, %v", user, err)
 	}
@@ -130,4 +171,11 @@ func TestControlScopesReadsAndChangesToAssignedUser(t *testing.T) {
 	}
 	req("POST", "/v1/searches", key, fmt.Sprintf(`{"ID":%d,"ConfigVersion":%d,"CityID":1,"ServiceID":2,"NextDays":7,"CheckMinutes":5}`, ownID, armed.ConfigVersion), http.StatusForbidden)
 	req("POST", "/v1/connect", key, "{}", http.StatusNotFound)
+	req("POST", "/v1/check", key, "{}", http.StatusNotFound)
+	req("POST", "/v1/book", key, "{}", http.StatusNotFound)
+	if bySubject {
+		revoked = true
+		req("GET", "/v1/workspace", key, "", http.StatusForbidden)
+		req("POST", "/v1/preferences", key, `{"Locale":"en"}`, http.StatusForbidden)
+	}
 }
