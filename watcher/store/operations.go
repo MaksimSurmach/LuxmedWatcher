@@ -3,10 +3,11 @@ package store
 import (
 	"context"
 	"errors"
+	"time"
+
 	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
-	"time"
 )
 
 var ErrReconnectJournalUnreadable = errors.New("reconnect journal unreadable")
@@ -83,7 +84,7 @@ type Inventory interface {
 	MarkWatchCheckedForMode(ctx context.Context, owner model.User, watch model.Watch, success bool, errText string) error
 	PurgeHistory(ctx context.Context, before time.Time) error
 	PurgeUnavailableSlots(ctx context.Context, now, renotifyBefore time.Time) error
-	ReconnectWatchProfileKeys(ctx context.Context, browserIDs []int64) ([]int64, error)
+	ReconnectWatchUsers(ctx context.Context, browserIDs []int64) ([]model.User, error)
 	Watch(ctx context.Context, id int64) (model.Watch, error)
 	WatchesByUser(ctx context.Context, userID int64) ([]model.Watch, error)
 	WithdrawSlot(ctx context.Context, user model.User, watch model.Watch, slot model.AppointmentHistory, searchedAt time.Time) error

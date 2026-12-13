@@ -384,37 +384,12 @@ func watchesByUser(ctx context.Context, db watchQueryer, userID int64) ([]domain
 }
 
 func (db *DB) ActiveBrowserWatchProfileKeys(ctx context.Context) ([]int64, error) {
-	return db.activeWatchProfileKeys(ctx, false, nil)
-}
-
-func (db *DB) ReconnectWatchProfileKeys(ctx context.Context, browserIDs []int64) ([]int64, error) {
-	return db.activeWatchProfileKeys(ctx, true, browserIDs)
-}
-
-func (db *DB) activeWatchProfileKeys(ctx context.Context, reconnectOnly bool, browserIDs []int64) ([]int64, error) {
-	args := []any{domain.UserStatusActive, domain.WatchStatusActive, reconnectOnly, domain.AccountStatusActive, domain.WatchStatusPaused}
-	credentials := `EXISTS (SELECT 1 FROM luxmed_accounts a WHERE a.user_id=u.id AND a.status=$4)`
-	if len(browserIDs) != 0 {
-		params := make([]string, 0, len(browserIDs))
-		for _, id := range browserIDs {
-			args = append(args, id)
-			params = append(params, "$"+strconv.Itoa(len(args)))
-		}
-		credentials += ` OR b.profile_key IN (` + strings.Join(params, ",") + `)`
-	}
 	rows, err := db.sql.QueryContext(ctx, `
-		SELECT b.profile_key
-		FROM users u JOIN browser_bindings b ON b.user_id=u.id
+		SELECT b.profile_key FROM users u JOIN browser_bindings b ON b.user_id=u.id
 		WHERE u.status=$1 AND u.role <> ''
-			AND (($3 AND EXISTS (SELECT 1 FROM watches w WHERE w.user_id=u.id AND w.status IN ($2, $5)) AND (
-				EXISTS (SELECT 1 FROM luxmed_reconnect r WHERE r.user_id=u.id)
-				OR ((`+credentials+`)
-					AND (`+hasAccountTermsRequirement("u.id")+`
-						OR EXISTS (SELECT 1 FROM watches w WHERE w.user_id=u.id AND w.status IN ($2, $5) AND `+watchSignInError+`)))
-			))
-				OR (NOT $3 AND EXISTS (SELECT 1 FROM watches w WHERE w.user_id=u.id AND w.status=$2) AND NOT EXISTS (SELECT 1 FROM luxmed_accounts a WHERE a.user_id=u.id AND a.use_saved_login)))
-		ORDER BY b.profile_key
-	`, args...)
+			AND EXISTS (SELECT 1 FROM watches w WHERE w.user_id=u.id AND w.status=$2)
+			AND NOT EXISTS (SELECT 1 FROM luxmed_accounts a WHERE a.user_id=u.id AND a.use_saved_login)
+		ORDER BY b.profile_key`, domain.UserStatusActive, domain.WatchStatusActive)
 	if err != nil {
 		return nil, err
 	}
@@ -428,6 +403,42 @@ func (db *DB) activeWatchProfileKeys(ctx context.Context, reconnectOnly bool, br
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
+}
+
+// ReconnectWatchUsers includes password-only accounts without browser bindings.
+// A profile key identifies a browser route, never an account or a login mode.
+func (db *DB) ReconnectWatchUsers(ctx context.Context, browserIDs []int64) ([]domain.User, error) {
+	args := []any{domain.UserStatusActive, domain.WatchStatusActive, domain.WatchStatusPaused, domain.AccountStatusActive}
+	credentials := `EXISTS (SELECT 1 FROM luxmed_accounts a WHERE a.user_id=u.id AND a.status=$4)`
+	if len(browserIDs) != 0 {
+		params := make([]string, 0, len(browserIDs))
+		for _, id := range browserIDs {
+			args = append(args, id)
+			params = append(params, "$"+strconv.Itoa(len(args)))
+		}
+		credentials += ` OR b.profile_key IN (` + strings.Join(params, ",") + `)`
+	}
+	rows, err := db.sql.QueryContext(ctx, userSelect+`
+		WHERE u.status=$1 AND u.role <> ''
+			AND EXISTS (SELECT 1 FROM watches w WHERE w.user_id=u.id AND w.status IN ($2,$3))
+			AND (EXISTS (SELECT 1 FROM luxmed_reconnect r WHERE r.user_id=u.id)
+				OR ((`+credentials+`)
+					AND (`+hasAccountTermsRequirement("u.id")+`
+						OR EXISTS (SELECT 1 FROM watches w WHERE w.user_id=u.id AND w.status IN ($2,$3) AND `+watchSignInError+`))))
+		ORDER BY b.profile_key,u.id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var users []domain.User
+	for rows.Next() {
+		user, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		users = append(users, user)
+	}
+	return users, rows.Err()
 }
 
 func (db *DB) DueWatches(ctx context.Context, limit int) ([]domain.Watch, error) {
@@ -644,10 +655,7 @@ func (db *DB) AvailableHistoryCount(ctx context.Context, userID int64, asOf time
 	return count, err
 }
 
-type AvailableSlot struct {
-	ID       int64
-	DateTime time.Time
-}
+type AvailableSlot = model.AvailableSlot
 
 // AvailableHistoryIndex reads only IDs and times so counts cover every day before pagination.
 func (db *DB) AvailableHistoryIndex(ctx context.Context, userID int64, asOf time.Time) ([]AvailableSlot, error) {

@@ -12,7 +12,7 @@ import (
 // DB implements the shared contracts while exposing PostgreSQL maintenance.
 type DB = storage.DB
 
-var _ store.Backend = (*DB)(nil)
+var _ store.EngineBackend = (*DB)(nil)
 
 func Open(ctx context.Context, dsn string) (*DB, error) {
 	return storage.OpenPostgres(ctx, dsn)

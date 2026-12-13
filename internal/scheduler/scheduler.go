@@ -1033,7 +1033,7 @@ func (s *Scheduler) maintainBrowserSessions(ctx context.Context) {
 			for _, id := range ids {
 				browser := s.runner.browsers[id]
 				if browser != nil && browser.SupportsBackgroundRenewal() && !slices.Contains(pending, id) {
-					s.renewSession(ctx, id, browser)
+					s.reportRenewal(ctx, s.runner.renewBrowserSession(ctx, id, browser))
 				}
 			}
 			nextRenewal = time.Now().Add(10 * time.Minute)
@@ -1056,23 +1056,29 @@ func (s *Scheduler) maintainReconnectSessions(ctx context.Context) []int64 {
 			assigned = append(assigned, id)
 		}
 	}
-	ids, err := s.db.ReconnectWatchProfileKeys(ctx, assigned)
+	users, err := s.db.ReconnectWatchUsers(ctx, assigned)
 	if err != nil && ctx.Err() == nil {
 		s.logger.Warn("load LuxMed accounts waiting for sign-in", "err", err)
 	}
-	for _, id := range ids {
-		s.renewSession(ctx, id, s.runner.browsers[id])
+	var pending []int64
+	for _, user := range users {
+		if ctx.Err() != nil {
+			break
+		}
+		var browser *luxmed.Browser
+		if user.ProfileKey != 0 {
+			pending = append(pending, user.ProfileKey)
+			browser = s.runner.browsers[user.ProfileKey]
+		}
+		_, err := s.runner.probeBrowserSession(ctx, user, browser, backgroundSessionProbe)
+		s.reportRenewal(ctx, err)
 	}
-	return ids
+	return pending
 }
 
-func (s *Scheduler) renewSession(ctx context.Context, id int64, browser *luxmed.Browser) {
-	if ctx.Err() != nil {
-		return
-	}
-	err := s.runner.renewBrowserSession(ctx, id, browser)
+func (s *Scheduler) reportRenewal(ctx context.Context, err error) {
 	if err != nil && ctx.Err() == nil && !errors.Is(err, luxmed.ErrBrowserBusy) {
-		s.logger.Warn("renew LuxMed browser session", "status", checkStatus(err), "err", err)
+		s.logger.Warn("renew LuxMed session", "status", checkStatus(err), "err", err)
 	}
 }
 

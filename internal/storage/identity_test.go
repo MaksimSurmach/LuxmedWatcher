@@ -136,3 +136,34 @@ func TestReenabledWebhookCannotReceiveOldDelivery(t *testing.T) {
 		}
 	})
 }
+
+func TestReconnectWatchUsersDoesNotRequireBrowser(t *testing.T) {
+	testStores(t, func(t *testing.T, ctx context.Context, db *DB) {
+		must := func(err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		user, err := db.ProvisionIdentity(ctx, "site", "subject", 0, "pl")
+		must(err)
+		id, err := db.CreateWatch(ctx, model.Watch{UserID: user.ID})
+		must(err)
+		must(db.SetWatchStatus(ctx, id, model.WatchStatusPaused))
+		must(db.SavePendingLuxMedAccount(ctx, model.LuxMedAccount{UserID: user.ID, Status: model.AccountStatusActive, UseSavedLogin: true}))
+		must(db.SetLuxMedAccessStatus(ctx, user.ID, LuxMedAccessPending, true))
+		for _, assigned := range [][]int64{nil, {42}} {
+			users, err := db.ReconnectWatchUsers(ctx, assigned)
+			must(err)
+			if len(users) != 1 || users[0].ID != user.ID || users[0].ProfileKey != 0 {
+				t.Fatal("password account missing from reconnect queue")
+			}
+		}
+		must(db.SetLuxMedAccessStatus(ctx, user.ID, LuxMedAccessConnected, false))
+		users, err := db.ReconnectWatchUsers(ctx, nil)
+		must(err)
+		if len(users) != 0 {
+			t.Fatal("connected account remained queued")
+		}
+	})
+}
