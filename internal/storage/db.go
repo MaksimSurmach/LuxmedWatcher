@@ -338,7 +338,7 @@ func (db *DB) removeCredentials(ctx context.Context, userID int64, revisions *do
 		}
 	}
 	if pauseWatches {
-		if _, err := tx.ExecContext(ctx, `UPDATE watches SET status=$1, updated_at=$2 WHERE user_id=$3 AND status=$4`, domain.WatchStatusPaused, time.Now().UTC(), userID, domain.WatchStatusActive); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE watches SET status=$1, updated_at=$2, config_version=config_version+1 WHERE user_id=$3 AND status=$4`, domain.WatchStatusPaused, time.Now().UTC(), userID, domain.WatchStatusActive); err != nil {
 			return err
 		}
 		if err := setLuxMedAccessStatus(ctx, tx, userID, LuxMedAccessUnchecked, false); err != nil {
@@ -373,11 +373,11 @@ func (db *DB) UpdateWatch(ctx context.Context, watch domain.Watch) error {
 		UPDATE watches SET name=$1, city_id=$2, city_name=$3, service_id=$4, service_name=$5, doctor_id=$6,
 			doctor_name=$7, doctor_mode=$8, facility_mode=$9, facility_ids=$10, facility_names=$11, date_from=$12,
 			date_to=$13, next_days=$14, time_windows=$15, check_interval_seconds=$16, updated_at=$17,
-			last_checked_at=NULL, last_success_at=NULL, auto_book=$21,
+			last_checked_at=NULL, last_success_at=NULL, auto_book=FALSE, config_version=config_version+1,
 			last_error=CASE WHEN `+watchSignInError+` AND NOT `+hasAccountTermsRequirement("$19")+`
 				THEN last_error ELSE '' END
-		WHERE id=$18 AND user_id=$19 AND status <> $20
-	`, append(watchParameters(watch), time.Now().UTC(), watch.ID, watch.UserID, domain.WatchStatusDeleted, watch.AutoBook)...)
+		WHERE id=$18 AND user_id=$19 AND status <> $20 AND config_version=$21
+	`, append(watchParameters(watch), time.Now().UTC(), watch.ID, watch.UserID, domain.WatchStatusDeleted, watch.ConfigVersion)...)
 	if err = requireOneRow(res, err); err != nil {
 		return err
 	}
@@ -507,7 +507,7 @@ func (db *DB) Watch(ctx context.Context, id int64) (domain.Watch, error) {
 }
 
 func (db *DB) SetWatchStatus(ctx context.Context, id int64, status domain.WatchStatus) error {
-	_, err := db.sql.ExecContext(ctx, `UPDATE watches SET status=$1, updated_at=$2 WHERE id=$3`, status, time.Now().UTC(), id)
+	_, err := db.sql.ExecContext(ctx, `UPDATE watches SET status=$1, updated_at=$2, config_version=config_version+1 WHERE id=$3`, status, time.Now().UTC(), id)
 	return err
 }
 
@@ -517,7 +517,7 @@ func (db *DB) SetUserWatchStatus(ctx context.Context, userID, id int64, status d
 		return err
 	}
 	defer tx.Rollback()
-	if err := setUserWatchStatus(ctx, tx, userID, id, status); err != nil {
+	if err := setUserWatchStatus(ctx, tx, userID, id, 0, status); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -525,14 +525,25 @@ func (db *DB) SetUserWatchStatus(ctx context.Context, userID, id int64, status d
 
 func (db *DB) ResumeWatchForMode(ctx context.Context, owner domain.User, id int64) error {
 	return db.withCredentialRevision(ctx, owner, func(tx *sql.Tx) error {
-		return setUserWatchStatus(ctx, tx, owner.ID, id, domain.WatchStatusActive)
+		return setUserWatchStatus(ctx, tx, owner.ID, id, 0, domain.WatchStatusActive)
 	})
 }
 
-func setUserWatchStatus(ctx context.Context, tx *sql.Tx, userID, id int64, status domain.WatchStatus) error {
+// ChangeWatchStatus verifies the credentials used for the resume probe and
+// serializes any status change with edits, automatic booking and deletion.
+func (db *DB) ChangeWatchStatus(ctx context.Context, owner domain.User, id, version int64, status domain.WatchStatus) error {
+	if version <= 0 {
+		return sql.ErrNoRows
+	}
+	return db.withCredentialRevision(ctx, owner, func(tx *sql.Tx) error {
+		return setUserWatchStatus(ctx, tx, owner.ID, id, version, status)
+	})
+}
+
+func setUserWatchStatus(ctx context.Context, tx *sql.Tx, userID, id, version int64, status domain.WatchStatus) error {
 	res, err := tx.ExecContext(ctx, `
-		UPDATE watches SET status=$1, updated_at=$2 WHERE id=$3 AND user_id=$4 AND status <> $5 AND status <> $1
-	`, status, time.Now().UTC(), id, userID, domain.WatchStatusDeleted)
+		UPDATE watches SET status=$1, updated_at=$2, config_version=config_version+1 WHERE id=$3 AND user_id=$4 AND status <> $5 AND status <> $1 AND ($6=0 OR config_version=$6)
+	`, status, time.Now().UTC(), id, userID, domain.WatchStatusDeleted, version)
 	if err != nil {
 		return err
 	}
@@ -542,8 +553,8 @@ func setUserWatchStatus(ctx context.Context, tx *sql.Tx, userID, id int64, statu
 	}
 	if n == 0 {
 		var exists int
-		return tx.QueryRowContext(ctx, "SELECT 1 FROM watches WHERE id=$1 AND user_id=$2 AND status=$3 AND status <> $4",
-			id, userID, status, domain.WatchStatusDeleted).Scan(&exists)
+		return tx.QueryRowContext(ctx, "SELECT 1 FROM watches WHERE id=$1 AND user_id=$2 AND status=$3 AND status <> $4 AND ($5=0 OR config_version=$5)",
+			id, userID, status, domain.WatchStatusDeleted, version).Scan(&exists)
 	}
 	return invalidateWatchAvailability(ctx, tx, id)
 }
@@ -574,18 +585,21 @@ func (db *DB) markWatchCheckedIfUnchanged(ctx context.Context, exec sqlExecutor,
 	// While the error is still present it keeps the account queued for verification.
 	update := markWatchChecked + ` CASE WHEN ` + watchSignInError + ` AND $3 NOT IN ` + signInErrorsSQL +
 		` THEN last_error ELSE ` + watchCheckError + ` END WHERE id=$4 AND status=$5`
-	query := update + ` AND updated_at=$6`
-	args := []any{time.Now().UTC(), success, errText, watch.ID, domain.WatchStatusActive, watch.UpdatedAt}
-	if !db.postgres {
-		// Older SQLite rows stored UTC timestamps in Go's default format.
-		query = update + ` AND updated_at IN ($6, $7)`
-		args = append(args, watch.UpdatedAt.UTC().String())
-	}
-	return requireOneRow(exec.ExecContext(ctx, query, args...))
+	return requireOneRow(exec.ExecContext(ctx, update+` AND config_version=$6`, time.Now().UTC(), success,
+		errText, watch.ID, domain.WatchStatusActive, watch.ConfigVersion))
 }
 
 func (db *DB) UpsertAppointmentHistory(ctx context.Context, watchID int64, app domain.Appointment) (domain.AppointmentHistory, bool, error) {
-	return db.upsertAppointmentHistory(ctx, db.sql, watchID, app)
+	tx, err := db.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return domain.AppointmentHistory{}, false, err
+	}
+	defer tx.Rollback()
+	h, fresh, err := db.upsertAppointmentHistory(ctx, tx, watchID, app)
+	if err != nil {
+		return h, fresh, err
+	}
+	return h, fresh, tx.Commit()
 }
 
 func (db *DB) upsertAppointmentHistory(ctx context.Context, reader sqlRowReader, watchID int64, app domain.Appointment) (domain.AppointmentHistory, bool, error) {
@@ -1327,7 +1341,7 @@ func scanUser(row scanner) (domain.User, error) {
 func watchSelect() string {
 	return `SELECT id, user_id, name, status, city_id, city_name, service_id, service_name, doctor_id, doctor_name, doctor_mode,
 		facility_mode, facility_ids, facility_names, date_from, date_to, next_days, time_windows,
-		check_interval_seconds, last_checked_at, last_success_at, last_error, created_at, updated_at, auto_book FROM watches`
+		check_interval_seconds, last_checked_at, last_success_at, last_error, created_at, updated_at, auto_book, config_version FROM watches`
 }
 
 func scanWatches(rows *sql.Rows) ([]domain.Watch, error) {
@@ -1349,7 +1363,7 @@ func scanWatch(row scanner) (domain.Watch, error) {
 	var dateFrom, dateTo, lastChecked, lastSuccess sql.NullTime
 	err := row.Scan(&watch.ID, &watch.UserID, &watch.Name, &watch.Status, &watch.CityID, &watch.CityName, &watch.ServiceID, &watch.ServiceName,
 		&doctorID, &watch.DoctorName, &watch.DoctorMode, &watch.FacilityMode, &facilityIDs, &facilityNames, &dateFrom, &dateTo, &watch.NextDays,
-		&timeWindows, &watch.CheckIntervalSeconds, &lastChecked, &lastSuccess, &watch.LastError, &watch.CreatedAt, &watch.UpdatedAt, &watch.AutoBook)
+		&timeWindows, &watch.CheckIntervalSeconds, &lastChecked, &lastSuccess, &watch.LastError, &watch.CreatedAt, &watch.UpdatedAt, &watch.AutoBook, &watch.ConfigVersion)
 	if err != nil {
 		return domain.Watch{}, err
 	}
