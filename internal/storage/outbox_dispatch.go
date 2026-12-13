@@ -87,7 +87,8 @@ func (db *DB) deliveryContent(ctx context.Context, tx *sql.Tx, c delivery.Claim,
  LEFT JOIN subscriptions s ON s.destination_id=d.id AND s.event_kind=e.kind
  WHERE e.id=$1 AND d.id=$2 AND l.claim_token=$3 AND d.channel=$4 AND d.instance=$5
  AND d.enabled AND d.verified_at IS NOT NULL AND COALESCE(s.enabled,TRUE)
- AND d.revision=l.destination_revision AND u.status='active' AND u.role<>''
+ AND d.revision=l.destination_revision AND l.subscription_revision=COALESCE(s.revision,0)
+ AND u.status='active' AND u.role<>''
  AND e.state='ready' AND e.expires_at>$6
  AND (e.booking_id IS NOT NULL OR u.credential_revision=e.credential_revision)`,
 		c.EventID, c.DestinationID, c.Token, c.Route.Channel, c.Route.Instance, now.UTC()).Scan(

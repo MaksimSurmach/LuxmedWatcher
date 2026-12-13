@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS deliveries (
  destination_id %[5]s NOT NULL,
  user_id %[5]s NOT NULL,
  destination_revision BIGINT NOT NULL,
- status TEXT NOT NULL CHECK(status IN ('ready','claimed','sending','accepted','proven_unsent','rejected','unknown','skipped')),
+ subscription_revision BIGINT NOT NULL DEFAULT 0,
+ status TEXT NOT NULL CHECK(status IN ('journal','ready','claimed','sending','accepted','proven_unsent','rejected','unknown','skipped')),
  attempts INTEGER NOT NULL DEFAULT 0,
  next_at %[6]s NOT NULL,
  claim_token TEXT,
@@ -69,16 +70,18 @@ CREATE INDEX IF NOT EXISTS idx_events_expiry ON events(expires_at);
 // change to its address, subscription or owner is checked before sending.
 func snapshotRecipients(ctx context.Context, tx *sql.Tx, id int64, due time.Time) error {
 	_, err := tx.ExecContext(ctx, `
- INSERT INTO deliveries(event_id,destination_id,user_id,destination_revision,status,next_at)
- SELECT e.id,d.id,e.user_id,d.revision,'ready',$2 FROM events e
+ INSERT INTO deliveries(event_id,destination_id,user_id,destination_revision,subscription_revision,status,next_at)
+ SELECT e.id,d.id,e.user_id,d.revision,COALESCE(s.revision,0),
+ CASE WHEN e.episode_id IS NOT NULL AND d.channel='telegram' THEN 'journal' ELSE 'ready' END,$2 FROM events e
  JOIN destinations d ON d.user_id=e.user_id
  LEFT JOIN subscriptions s ON s.destination_id=d.id AND s.event_kind=e.kind
- WHERE e.id=$1 AND (e.episode_id IS NULL OR d.channel<>'telegram')
+ WHERE e.id=$1
  AND d.enabled AND d.verified_at IS NOT NULL AND COALESCE(s.enabled,TRUE)`, id, due.UTC())
 	return err
 }
 
-// Telegram continues to use its crash-safe reconnect journal. Other channels
+// Telegram keeps a recipient snapshot with status journal. Its crash-safe
+// reconnect journal remains the only sender for those rows. Other channels
 // receive the same episode once, independent of the journal's retry schedule.
 func queueReconnectEvent(ctx context.Context, tx *sql.Tx, userID int64) error {
 	now := time.Now().UTC()

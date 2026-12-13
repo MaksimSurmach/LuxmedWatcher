@@ -220,8 +220,11 @@ func (db *DB) claimLuxMedReconnectDelivery(ctx context.Context, userID int64, no
 		// A stale caller must not bypass revocation or a changed subscription.
 		guard += ` AND EXISTS (SELECT 1 FROM destinations d
  JOIN user_identities i ON i.user_id=d.user_id AND i.issuer=d.channel AND i.subject=d.address
+ JOIN deliveries l ON l.destination_id=d.id AND l.destination_revision=d.revision AND l.status='journal'
+ JOIN events e ON e.id=l.event_id AND e.episode_id=luxmed_reconnect.episode_id
  LEFT JOIN subscriptions s ON s.destination_id=d.id AND s.event_kind='reconnect_required'
  WHERE d.user_id=$1 AND d.channel='telegram' AND d.instance='default' AND d.address=$9
+ AND l.subscription_revision=COALESCE(s.revision,0)
  AND d.verified_at IS NOT NULL AND d.enabled AND i.revoked_at IS NULL AND COALESCE(s.enabled,TRUE))`
 		args = append(args, owner.CredentialRevision, domain.UserStatusActive, strconv.FormatInt(owner.TelegramChatID, 10))
 	}

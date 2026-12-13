@@ -15,18 +15,28 @@ func (b *Bot) Deliver(ctx context.Context, to delivery.Destination, msg delivery
 		return delivery.Result{Outcome: delivery.ProvenUnsent}
 	}
 	if !user.IsActive() || user.TelegramUserID <= 0 || user.TelegramChatID != user.TelegramUserID ||
-		to.Channel != "telegram" || to.Address != strconv.FormatInt(user.TelegramChatID, 10) {
+		to.Channel != "telegram" || to.Instance != "default" || to.Address != strconv.FormatInt(user.TelegramChatID, 10) {
 		return delivery.Result{Outcome: delivery.Rejected}
 	}
 	var receipt string
-	if msg.Kind == delivery.SlotsFound {
+	switch msg.Kind {
+	case delivery.SlotsFound:
+		if len(msg.Slots) == 0 || msg.Watch.UserID != user.ID {
+			return delivery.Result{Outcome: delivery.Rejected}
+		}
 		var id int
 		id, err = b.NotifyAppointments(ctx, user, msg.Watch, msg.Slots[:min(10, len(msg.Slots))], len(msg.Slots))
 		if id > 0 {
 			receipt = strconv.Itoa(id)
 		}
-	} else {
+	case delivery.BookingConfirmed, delivery.BookingWatchKept, delivery.BookingUnknown, delivery.ReminderDay, delivery.ReminderTwoHours:
+		if msg.Booking.UserID != user.ID {
+			return delivery.Result{Outcome: delivery.Rejected}
+		}
 		err = b.NotifyBooking(ctx, user, msg.Booking, msg.Kind)
+	default:
+		// Reconnect warnings can only be sent by the dedicated journal.
+		return delivery.Result{Outcome: delivery.Rejected}
 	}
 	if err != nil {
 		// The legacy widget transport cannot prove that a failed request did not
