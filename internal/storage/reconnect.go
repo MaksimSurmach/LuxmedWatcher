@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
@@ -145,6 +146,9 @@ func (db *DB) beginLuxMedReconnect(ctx context.Context, tx *sql.Tx, userID int64
 	if err != nil {
 		return err
 	}
+	if err = queueReconnectEvent(ctx, tx, userID); err != nil {
+		return err
+	}
 	return setLuxMedAccessStatus(ctx, tx, userID, LuxMedAccessRejected, true)
 }
 
@@ -212,7 +216,14 @@ func (db *DB) claimLuxMedReconnectDelivery(ctx context.Context, userID int64, no
 			guard += ` FOR SHARE`
 		}
 		guard += `)`
-		args = append(args, owner.CredentialRevision, domain.UserStatusActive)
+		// The legacy reconnect journal is specific to the default private chat.
+		// A stale caller must not bypass revocation or a changed subscription.
+		guard += ` AND EXISTS (SELECT 1 FROM destinations d
+ JOIN user_identities i ON i.user_id=d.user_id AND i.issuer=d.channel AND i.subject=d.address
+ LEFT JOIN subscriptions s ON s.destination_id=d.id AND s.event_kind='reconnect_required'
+ WHERE d.user_id=$1 AND d.channel='telegram' AND d.instance='default' AND d.address=$9
+ AND d.verified_at IS NOT NULL AND d.enabled AND i.revoked_at IS NULL AND COALESCE(s.enabled,TRUE))`
+		args = append(args, owner.CredentialRevision, domain.UserStatusActive, strconv.FormatInt(owner.TelegramChatID, 10))
 	}
 	guard += db.sql.claimFence(&args)
 	err := db.sql.DB.QueryRowContext(ctx, `

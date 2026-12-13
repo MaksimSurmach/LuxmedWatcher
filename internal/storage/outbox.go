@@ -22,10 +22,13 @@ CREATE TABLE IF NOT EXISTS events (
  config_version BIGINT,
  credential_revision BIGINT,
  booking_id %[5]s REFERENCES bookings(id) ON DELETE CASCADE,
+ episode_id TEXT,
  state TEXT NOT NULL CHECK(state IN ('held','ready','cancelled')),
  expires_at %[6]s NOT NULL,
- UNIQUE(user_id,id), UNIQUE(booking_id,kind),
- CHECK((watch_id IS NULL) <> (booking_id IS NULL))
+ UNIQUE(user_id,id), UNIQUE(booking_id,kind), UNIQUE(user_id,episode_id),
+ CHECK((watch_id IS NOT NULL AND booking_id IS NULL AND episode_id IS NULL)
+    OR (watch_id IS NULL AND booking_id IS NOT NULL AND episode_id IS NULL)
+    OR (watch_id IS NULL AND booking_id IS NULL AND episode_id IS NOT NULL))
 );
 CREATE TABLE IF NOT EXISTS event_slots (
  event_id %[5]s NOT NULL REFERENCES events(id) ON DELETE CASCADE,
@@ -49,6 +52,14 @@ CREATE TABLE IF NOT EXISTS deliveries (
  FOREIGN KEY(user_id,event_id) REFERENCES events(user_id,id) ON DELETE CASCADE,
  FOREIGN KEY(user_id,destination_id) REFERENCES destinations(user_id,id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS delivery_slots (
+ event_id %[5]s NOT NULL,
+ destination_id %[5]s NOT NULL,
+ slot_id %[5]s NOT NULL,
+ PRIMARY KEY(event_id,destination_id,slot_id),
+ FOREIGN KEY(event_id,destination_id) REFERENCES deliveries(event_id,destination_id) ON DELETE CASCADE,
+ FOREIGN KEY(event_id,slot_id) REFERENCES event_slots(event_id,slot_id) ON DELETE CASCADE
+);
 CREATE INDEX IF NOT EXISTS idx_deliveries_due ON deliveries(status,next_at);
 CREATE INDEX IF NOT EXISTS idx_events_watch ON events(watch_id,state);
 CREATE INDEX IF NOT EXISTS idx_events_expiry ON events(expires_at);
@@ -62,13 +73,41 @@ func snapshotRecipients(ctx context.Context, tx *sql.Tx, id int64, due time.Time
  SELECT e.id,d.id,e.user_id,d.revision,'ready',$2 FROM events e
  JOIN destinations d ON d.user_id=e.user_id
  LEFT JOIN subscriptions s ON s.destination_id=d.id AND s.event_kind=e.kind
- WHERE e.id=$1 AND d.enabled AND d.verified_at IS NOT NULL AND COALESCE(s.enabled,TRUE)`, id, due.UTC())
+ WHERE e.id=$1 AND (e.episode_id IS NULL OR d.channel<>'telegram')
+ AND d.enabled AND d.verified_at IS NOT NULL AND COALESCE(s.enabled,TRUE)`, id, due.UTC())
 	return err
+}
+
+// Telegram continues to use its crash-safe reconnect journal. Other channels
+// receive the same episode once, independent of the journal's retry schedule.
+func queueReconnectEvent(ctx context.Context, tx *sql.Tx, userID int64) error {
+	now := time.Now().UTC()
+	var eventID int64
+	err := tx.QueryRowContext(ctx, `
+ INSERT INTO events(user_id,episode_id,kind,state,expires_at,credential_revision)
+ SELECT r.user_id,r.episode_id,$2,'ready',$3,u.credential_revision
+ FROM luxmed_reconnect r JOIN users u ON u.id=r.user_id WHERE r.user_id=$1
+ ON CONFLICT(user_id,episode_id) DO NOTHING RETURNING id`, userID, delivery.ReconnectRequired, now.Add(24*time.Hour)).Scan(&eventID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return snapshotRecipients(ctx, tx, eventID, now)
 }
 
 // queueBookingEvent executes in the existing booking transaction. The original
 // timer row remains authoritative for cancellation and changes to the due time.
 func queueBookingEvent(ctx context.Context, tx *sql.Tx, bookingID int64, kind string, due time.Time) error {
+	// A crash after confirmation must never release the remaining held slots.
+	if kind == "confirmed" || kind == "confirmed_watch_kept" {
+		if _, err := tx.ExecContext(ctx, `UPDATE events SET state='cancelled'
+ WHERE state='held' AND (watch_id,config_version) IN
+ (SELECT watch_id,watch_version FROM bookings WHERE id=$1 AND automatic)`, bookingID); err != nil {
+			return err
+		}
+	}
 	ttl := 24 * time.Hour
 	if kind == "day" || kind == "two_hours" {
 		ttl = 15 * time.Minute
@@ -160,6 +199,7 @@ func (db *DB) PurgeOutbox(ctx context.Context, now time.Time) error {
 		return err
 	}
 	_, err = db.sql.ExecContext(ctx, `DELETE FROM events WHERE expires_at<=$1
+ AND NOT EXISTS (SELECT 1 FROM luxmed_reconnect WHERE user_id=events.user_id AND episode_id=events.episode_id)
  AND NOT EXISTS (SELECT 1 FROM event_slots WHERE event_id=events.id)`, now.UTC())
 	return err
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 )
 
 const leaseAvailable = `((status IN ('ready','proven_unsent') AND next_at<=$1)
@@ -57,6 +58,18 @@ func (db *DB) BeginDelivery(ctx context.Context, c delivery.Claim, now time.Time
 	if err != nil {
 		return to, msg, false, err
 	}
+	// Different channels may see different subsets of a batch. Snapshot the
+	// exact list before network I/O so receipts cannot mark unseen slots sent.
+	if len(msg.Slots) > 0 && status == "sending" {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM delivery_slots WHERE event_id=$1 AND destination_id=$2`, c.EventID, c.DestinationID); err != nil {
+			return to, msg, false, err
+		}
+		for _, slot := range msg.Slots {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO delivery_slots(event_id,destination_id,slot_id) VALUES($1,$2,$3)`, c.EventID, c.DestinationID, slot.ID); err != nil {
+				return to, msg, false, err
+			}
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return to, msg, false, err
 	}
@@ -76,10 +89,18 @@ func (db *DB) deliveryContent(ctx context.Context, tx *sql.Tx, c delivery.Claim,
  AND d.enabled AND d.verified_at IS NOT NULL AND COALESCE(s.enabled,TRUE)
  AND d.revision=l.destination_revision AND u.status='active' AND u.role<>''
  AND e.state='ready' AND e.expires_at>$6
- AND (e.watch_id IS NULL OR u.credential_revision=e.credential_revision)`,
+ AND (e.booking_id IS NOT NULL OR u.credential_revision=e.credential_revision)`,
 		c.EventID, c.DestinationID, c.Token, c.Route.Channel, c.Route.Instance, now.UTC()).Scan(
 		&to.UserID, &to.Address, &to.Locale, &msg.Kind, &watchID, &version, &bookingID)
 	if err != nil {
+		return to, msg, err
+	}
+	if msg.Kind == delivery.ReconnectRequired {
+		first, end := model.SearchDateBounds(now)
+		var found int
+		err = tx.QueryRowContext(ctx, `SELECT 1 FROM luxmed_reconnect
+ WHERE user_id=$1 AND episode_id=(SELECT episode_id FROM events WHERE id=$2)
+ AND `+db.hasCurrentReconnectSearch("$3", "$4", "$5"), to.UserID, c.EventID, model.WatchStatusActive, first.UTC(), end.UTC()).Scan(&found)
 		return to, msg, err
 	}
 	if bookingID.Valid {
@@ -153,14 +174,14 @@ func (db *DB) FinishDelivery(ctx context.Context, c delivery.Claim, result deliv
 			_, err = tx.ExecContext(ctx, `
    INSERT INTO notification_history(watch_id,appointment_history_id,appointment_fingerprint,sent_at,message_id,status,error)
    SELECT watch_id,id,fingerprint,$2,$3,'sent','' FROM appointment_history
-   WHERE id IN (SELECT slot_id FROM event_slots WHERE event_id=$1) AND status NOT IN ('expired','hidden')`,
-				c.EventID, now.UTC(), messageID)
+   WHERE id IN (SELECT slot_id FROM delivery_slots WHERE event_id=$1 AND destination_id=$4) AND status NOT IN ('expired','hidden')`,
+				c.EventID, now.UTC(), messageID, c.DestinationID)
 			if err != nil {
 				return err
 			}
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE appointment_history SET last_notified_at=COALESCE(last_notified_at,$1),status='notified'
-   WHERE id IN (SELECT slot_id FROM event_slots WHERE event_id=$2) AND status NOT IN ('expired','hidden')`, now.UTC(), c.EventID)
+   WHERE id IN (SELECT slot_id FROM delivery_slots WHERE event_id=$2 AND destination_id=$3) AND status NOT IN ('expired','hidden')`, now.UTC(), c.EventID, c.DestinationID)
 		if err != nil {
 			return err
 		}

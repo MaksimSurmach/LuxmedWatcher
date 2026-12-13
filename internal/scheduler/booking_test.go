@@ -11,6 +11,7 @@ import (
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
 )
 
 type bookingTestClient struct {
@@ -150,9 +151,7 @@ func TestManualBookingHonorsRetryAfterAndWithdrawsMissingSlot(t *testing.T) {
 }
 
 func TestAutoBookingBoundsAttemptsAndSkipsRejectedSlots(t *testing.T) {
-	runner, db, watch := testRunner(t, notifyFunc(func(context.Context, domain.User, domain.Watch, []domain.AppointmentHistory, int) (int, error) {
-		return 101, nil
-	}))
+	runner, db, watch := testRunner(t, nil)
 	ctx := t.Context()
 	watch.NextDays = 14
 	if err := db.UpdateWatch(ctx, watch); err != nil {
@@ -194,5 +193,36 @@ func TestAutoBookingBoundsAttemptsAndSkipsRejectedSlots(t *testing.T) {
 	}
 	if !slices.Equal(tried, []string{"0", "1", "2", "3"}) {
 		t.Fatalf("second pass retried excluded slots: %v", tried)
+	}
+}
+
+func TestAutoBookingDoesNotReleaseHeldBatchOnPartialSearch(t *testing.T) {
+	runner, db, watch := testRunner(t, nil)
+	ctx := t.Context()
+	if err := db.SetWatchAutoBook(ctx, watch.UserID, watch.ID, watch.ConfigVersion, true); err != nil {
+		t.Fatal(err)
+	}
+	slot := domain.Appointment{Fingerprint: "partial", DateTime: time.Now().Add(28 * time.Hour)}
+	var partial = true
+	runner.newClient = func(bool) luxmed.Client {
+		return &fakeLuxMed{search: func(context.Context) ([]domain.Appointment, error) {
+			if partial {
+				return []domain.Appointment{slot}, luxmed.ErrPartialResults
+			}
+			return []domain.Appointment{slot}, nil
+		}}
+	}
+	if err := runner.CheckWatch(ctx, watch); !errors.Is(err, luxmed.ErrPartialResults) {
+		t.Fatalf("partial search: %v", err)
+	}
+	if _, items := claimSlots(t, db, time.Now(), delivery.Accepted); len(items) > 0 {
+		t.Fatal("released incomplete batch")
+	}
+	partial = false
+	if err := runner.CheckWatch(ctx, watch); err != nil {
+		t.Fatal(err)
+	}
+	if _, items := claimSlots(t, db, time.Now(), delivery.Accepted); len(items) != 1 {
+		t.Fatal("lost batch after complete search")
 	}
 }

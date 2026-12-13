@@ -151,8 +151,9 @@ func TestOutboxHeldUntilBookingDecision(t *testing.T) {
 		if err = db.FinishBooking(ctx, attempt, w, "provider", now); err != nil {
 			t.Fatal(err)
 		}
-		if err = db.ResolveSlotEvents(ctx, w, true); err != nil {
-			t.Fatal(err)
+		var state string
+		if err = db.sql.QueryRowContext(ctx, "SELECT state FROM events WHERE watch_id=$1", w.ID).Scan(&state); err != nil || state != "cancelled" {
+			t.Fatalf("held batch after automatic confirmation: %s %v", state, err)
 		}
 		for _, channel := range []string{"telegram", "other"} {
 			c := nextDelivery(t, ctx, db, channel, now, true)
@@ -169,6 +170,177 @@ func TestOutboxHeldUntilBookingDecision(t *testing.T) {
 			if _, msg, ok, err := db.BeginDelivery(ctx, c, due); !ok || err != nil || msg.Kind != "day" {
 				t.Fatalf("missing day reminder %v %v %q", ok, err, msg.Kind)
 			}
+			if err = db.FinishDelivery(ctx, c, delivery.Result{Outcome: delivery.Accepted}, due); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Toggling reminders recreates timers, never already accepted deliveries.
+		for _, on := range []bool{false, true} {
+			if _, err = db.SetBookingReminders(ctx, user.ID, attempt.ID, on, now); err != nil {
+				t.Fatal(err)
+			}
+			for _, channel := range []string{"telegram", "other"} {
+				nextDelivery(t, ctx, db, channel, now.Add(6*time.Hour), false)
+				nextDelivery(t, ctx, db, channel, now.Add(28*time.Hour), on)
+			}
+		}
+	})
+}
+
+func TestOutboxReconnectEpisode(t *testing.T) {
+	testStores(t, func(t *testing.T, ctx context.Context, db *DB) {
+		user, _, update := outboxFixture(t, ctx, db, false)
+		now := update.StartedAt.Add(time.Second)
+		for _, channel := range []string{"telegram", "other"} {
+			c := nextDelivery(t, ctx, db, channel, now, true)
+			if _, _, ok, err := db.BeginDelivery(ctx, c, now); err != nil || !ok {
+				t.Fatalf("initial batch: %v %v", ok, err)
+			}
+			if err := db.FinishDelivery(ctx, c, delivery.Result{Outcome: delivery.Accepted}, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 2 {
+			if err := db.BeginLuxMedReconnectForMode(ctx, user); err != nil {
+				t.Fatal(err)
+			}
+		}
+		nextDelivery(t, ctx, db, "telegram", now, false)
+		c := nextDelivery(t, ctx, db, "other", now, true)
+		nextDelivery(t, ctx, db, "other", now, false)
+		if err := db.ResolveLuxMedReconnectForMode(ctx, user, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, ok, err := db.BeginDelivery(ctx, c, now); err != nil || ok {
+			t.Fatalf("resolved episode: %v %v", ok, err)
+		}
+		if err := db.BeginLuxMedReconnectForMode(ctx, user); err != nil {
+			t.Fatal(err)
+		}
+		fresh := nextDelivery(t, ctx, db, "other", now, true)
+		if _, msg, ok, err := db.BeginDelivery(ctx, fresh, now); err != nil || !ok || msg.Kind != delivery.ReconnectRequired || fresh.EventID == c.EventID {
+			t.Fatalf("fresh episode: %v %v %s", ok, err, msg.Kind)
+		}
+		if err := db.FinishDelivery(ctx, fresh, delivery.Result{Outcome: delivery.Accepted}, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.BeginLuxMedReconnectForMode(ctx, user); err != nil {
+			t.Fatal(err)
+		}
+		nextDelivery(t, ctx, db, "other", now, false)
+		nextDelivery(t, ctx, db, "telegram", now, false)
+	})
+}
+
+func TestOutboxOwnershipAndRevocation(t *testing.T) {
+	testStores(t, func(t *testing.T, ctx context.Context, db *DB) {
+		_, _, update := outboxFixture(t, ctx, db, false)
+		now := update.StartedAt.Add(time.Second)
+		second, err := db.UpsertTelegramUser(ctx, model.User{TelegramUserID: 43, TelegramChatID: 43, Status: model.UserStatusActive})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := nextDelivery(t, ctx, db, "other", now, true)
+		if _, err = db.sql.ExecContext(ctx, `INSERT INTO deliveries(event_id,destination_id,user_id,destination_revision,status,next_at)
+ SELECT $1,id,user_id,revision,'ready',$2 FROM destinations WHERE user_id=$3`, c.EventID, now, second.ID); err == nil {
+			t.Fatal("mixed event and destination ownership")
+		}
+		if _, err = db.sql.ExecContext(ctx, "UPDATE users SET status='blocked' WHERE id<>$1", second.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, ok, err := db.BeginDelivery(ctx, c, now); err != nil || ok {
+			t.Fatalf("blocked recipient: %v %v", ok, err)
+		}
+	})
+}
+
+func TestOutboxWithdrawnAndReappeared(t *testing.T) {
+	testStores(t, func(t *testing.T, ctx context.Context, db *DB) {
+		user, _, update := outboxFixture(t, ctx, db, false)
+		now := update.StartedAt.Add(time.Second)
+		c := nextDelivery(t, ctx, db, "other", now, true)
+		missing := update
+		missing.Appointments = nil
+		missing.StartedAt = time.Now()
+		if _, err := db.SaveSearchHistory(ctx, user, missing); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, ok, err := db.BeginDelivery(ctx, c, now); err != nil || ok {
+			t.Fatalf("withdrawn slot: %v %v", ok, err)
+		}
+		update.StartedAt = time.Now()
+		if _, err := db.SaveSearchHistory(ctx, user, update); err != nil {
+			t.Fatal(err)
+		}
+		fresh := nextDelivery(t, ctx, db, "other", now, true)
+		if _, msg, ok, err := db.BeginDelivery(ctx, fresh, now); err != nil || !ok || len(msg.Slots) != 1 || fresh.EventID == c.EventID {
+			t.Fatalf("reappearance: %v %v", ok, err)
+		}
+		if err := db.FinishDelivery(ctx, fresh, delivery.Result{Outcome: delivery.Accepted}, now); err != nil {
+			t.Fatal(err)
+		}
+		missing.StartedAt = time.Now()
+		if _, err := db.SaveSearchHistory(ctx, user, missing); err != nil {
+			t.Fatal(err)
+		}
+		update.StartedAt = time.Now()
+		if _, err := db.SaveSearchHistory(ctx, user, update); err != nil {
+			t.Fatal(err)
+		}
+		nextDelivery(t, ctx, db, "other", now, false)
+		missing.StartedAt = time.Now()
+		missing.RenotifyAt = now.Add(time.Hour)
+		if _, err := db.SaveSearchHistory(ctx, user, missing); err != nil {
+			t.Fatal(err)
+		}
+		update.StartedAt = time.Now()
+		if _, err := db.SaveSearchHistory(ctx, user, update); err != nil {
+			t.Fatal(err)
+		}
+		nextDelivery(t, ctx, db, "other", now.Add(2*time.Hour), true)
+	})
+}
+
+type testSender func(context.Context, delivery.Destination, delivery.Message) delivery.Result
+
+func (s testSender) Deliver(ctx context.Context, to delivery.Destination, msg delivery.Message) delivery.Result {
+	return s(ctx, to, msg)
+}
+
+func TestOutboxSlowSenderDoesNotStarveOtherChannels(t *testing.T) {
+	testStores(t, func(t *testing.T, ctx context.Context, db *DB) {
+		_, _, _ = outboxFixture(t, ctx, db, false)
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		slow := make(chan struct{})
+		fast := make(chan struct{})
+		d := delivery.New(db, map[delivery.Route]delivery.Sender{
+			{Channel: "telegram", Instance: "default"}: testSender(func(ctx context.Context, _ delivery.Destination, _ delivery.Message) delivery.Result {
+				close(slow)
+				<-ctx.Done()
+				return delivery.Result{Outcome: delivery.Unknown}
+			}),
+			{Channel: "other", Instance: "default"}: testSender(func(ctx context.Context, _ delivery.Destination, _ delivery.Message) delivery.Result {
+				select {
+				case <-slow:
+					close(fast)
+				case <-ctx.Done():
+				}
+				return delivery.Result{Outcome: delivery.Accepted}
+			}),
+		})
+		done := make(chan struct{})
+		go func() { defer close(done); d.Run(ctx, func(err error) { t.Error(err) }) }()
+		select {
+		case <-fast:
+		case <-ctx.Done():
+			t.Error("independent route stalled")
+		}
+		cancel()
+		<-done
+		var count int
+		if err := db.sql.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM deliveries WHERE status IN ('accepted','unknown')").Scan(&count); err != nil || count != 2 {
+			t.Fatalf("lost outcomes at shutdown: %d %v", count, err)
 		}
 	})
 }

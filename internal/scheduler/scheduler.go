@@ -28,15 +28,16 @@ var (
 	ErrNoAccount   = errors.New("LuxMed account is not connected")
 )
 
+// Notifier is the legacy reconnect channel that owns a crash-safe rejection journal.
 type Notifier interface {
-	NotifyAppointments(context.Context, domain.User, domain.Watch, []domain.AppointmentHistory, int) (int, error)
+	NotifyLuxMedReconnect(context.Context, domain.User) error
 }
 
 // ReconnectDeliveryRejected marks a retryable attempt known to have failed.
 type ReconnectDeliveryRejected struct {
 	RetryAfter time.Duration
 	BeforeSend bool
-	// A nonzero limit counts only explicit Telegram 403 responses in this episode.
+	// A nonzero limit counts explicit blocked responses in this episode.
 	ForbiddenLimit int
 }
 
@@ -45,10 +46,6 @@ func (err *ReconnectDeliveryRejected) Error() string {
 		return "reconnect warning could not be sent"
 	}
 	return "channel temporarily rejected reconnect warning"
-}
-
-type reconnectNotifier interface {
-	NotifyLuxMedReconnect(context.Context, domain.User) error
 }
 
 type accountCheck struct {
@@ -66,7 +63,7 @@ type accountCheck struct {
 }
 
 type Runner struct {
-	// ObserveDoctors checks identities locally before the Telegram preview is truncated.
+	// ObserveDoctors checks identities locally before any channel truncates the preview.
 	ObserveDoctors       func([]domain.Appointment)
 	browsers             map[int64]*luxmed.Browser
 	db                   store.Operations
@@ -84,7 +81,7 @@ type Runner struct {
 
 func NewRunner(db store.Operations, cryptor *security.Cryptor, notifier Notifier, minimumInterval, cooldown time.Duration, rawPayloads bool) *Runner {
 	return &Runner{
-		db: db, cryptor: cryptor, notifier: notifier,
+		db: db, cryptor: cryptor, notifier: notifier, dispatcher: delivery.New(db, nil),
 		newClient:       func(raw bool) luxmed.Client { return luxmed.NewHTTPClient(raw) },
 		minimumInterval: minimumInterval, notificationCooldown: cooldown, rawPayloads: rawPayloads,
 		accounts: make(map[int64]*accountCheck),
@@ -92,7 +89,7 @@ func NewRunner(db store.Operations, cryptor *security.Cryptor, notifier Notifier
 	}
 }
 
-// UseDelivery switches this runner to the durable multi-channel dispatcher.
+// UseDelivery registers senders for this runner's durable dispatcher.
 // Configure once before starting workers, including an empty registry for headless use.
 func (r *Runner) UseDelivery(senders map[delivery.Route]delivery.Sender) {
 	r.dispatcher = delivery.New(r.db, senders)
@@ -369,95 +366,41 @@ func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, 
 		seen[appointment.Fingerprint] = struct{}{}
 		distinct = append(distinct, appointment)
 	}
-	pending, err := r.db.SaveSearchHistory(ctx, user, store.SearchHistoryUpdate{
+	// Observe the complete response before the outbox becomes visible. A
+	// same-city namesake may occur outside a sender's short preview.
+	if r.ObserveDoctors != nil {
+		current, err := r.db.UserByID(ctx, user.ID)
+		if err != nil {
+			return len(seen), errors.Join(searchErr, err)
+		}
+		if current.IsActive() && current.CredentialRevision == user.CredentialRevision && current.Ratings.UsesZnanyLekarz() {
+			r.ObserveDoctors(appointments)
+		}
+	}
+	_, err = r.db.SaveSearchHistory(ctx, user, store.SearchHistoryUpdate{
 		WatchID: watch.ID, Appointments: distinct, Complete: searchErr == nil && result.Checked, CompleteDays: result.CompleteDays,
-		ConfigVersion: watch.ConfigVersion, Enqueue: r.dispatcher != nil,
+		ConfigVersion: watch.ConfigVersion, Enqueue: true,
 		StartedAt: started, RenotifyAt: started.Add(-r.notificationCooldown),
 	})
 	if err != nil {
 		return len(seen), errors.Join(searchErr, fmt.Errorf("save search history: %w", err))
 	}
-	observeDoctors := func(prefs domain.RatingSettings) {
-		if prefs.UsesZnanyLekarz() && r.ObserveDoctors != nil {
-			r.ObserveDoctors(appointments)
+	defer r.dispatcher.Wake()
+	if watch.AutoBook && !errors.Is(searchErr, luxmed.ErrUnavailable) && !errors.Is(searchErr, luxmed.ErrBrowserBusy) {
+		bookErr := r.autoBook(ctx, user, watch, distinct, client, state)
+		if errors.Is(bookErr, errAutoBooked) {
+			return len(seen), bookErr
 		}
+		searchErr = errors.Join(searchErr, bookErr)
 	}
-	if !errors.Is(searchErr, luxmed.ErrUnavailable) && !errors.Is(searchErr, luxmed.ErrBrowserBusy) {
-		if err := r.autoBook(ctx, user, watch, distinct, client, state); err != nil {
-			if errors.Is(err, errAutoBooked) {
-				observeDoctors(user.Ratings)
-				if r.dispatcher != nil {
-					if resolveErr := r.db.ResolveSlotEvents(ctx, watch, true); resolveErr != nil {
-						return len(seen), resolveErr
-					}
-					r.dispatcher.Wake()
-				}
-				return len(seen), err
-			}
-			searchErr = errors.Join(searchErr, err)
-		}
-	}
-	if r.dispatcher != nil {
-		if watch.AutoBook {
-			if err := r.db.ResolveSlotEvents(ctx, watch, false); err != nil {
-				return len(seen), errors.Join(searchErr, err)
-			}
-		}
-		current, err := r.db.UserByID(ctx, user.ID)
-		if err != nil {
-			return len(seen), errors.Join(searchErr, err)
-		}
-		if current.IsActive() && current.CredentialRevision == user.CredentialRevision {
-			observeDoctors(current.Ratings)
-		}
-		r.dispatcher.Wake()
-		return len(seen), searchErr
-	}
-	// Older synchronous callers supply a notifier without a dispatcher.
-	if r.notifier == nil {
-		return len(seen), searchErr
-	}
-	if watch.AutoBook && len(pending) > 0 {
-		ids := make([]int64, 0, len(pending))
-		for _, item := range pending {
-			ids = append(ids, item.ID)
-		}
-		pending, err = r.db.HistoryByIDs(ctx, user.ID, time.Now(), ids)
-		if err != nil {
+	// Only a complete response can release a held batch left by a previous
+	// crash. Partial results may omit a day whose slots have since disappeared.
+	if watch.AutoBook && result.Checked && searchErr == nil {
+		if err := r.db.ResolveSlotEvents(ctx, watch, false); err != nil {
 			return len(seen), errors.Join(searchErr, err)
 		}
 	}
-	if len(pending) == 0 {
-		// Rebuild the local namesake index even when all slots were already sent.
-		observeDoctors(user.Ratings)
-		return len(seen), searchErr
-	}
-
-	if err := r.checkWatchUnchanged(ctx, watch); err != nil {
-		return len(seen), errors.Join(searchErr, err)
-	}
-	recipient, err := r.db.UserByID(ctx, user.ID)
-	if err != nil {
-		return len(seen), errors.Join(searchErr, fmt.Errorf("reload notification recipient: %w", err))
-	}
-	if !recipient.IsActive() || recipient.CredentialRevision != user.CredentialRevision {
-		return len(seen), errors.Join(searchErr, ErrInactive)
-	}
-	observeDoctors(recipient.Ratings)
-	preview := pending[:min(10, len(pending))]
-	messageID, notifyErr := r.notifier.NotifyAppointments(ctx, recipient, watch, preview, len(pending))
-	status, errText := domain.NotificationStatusSent, ""
-	if notifyErr != nil {
-		status, errText = domain.NotificationStatusFailed, "notification delivery failed"
-		notifyErr = errors.New(errText)
-	}
-	deliveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	recordErr := r.db.MarkNotifications(deliveryCtx, pending, messageID, status, errText)
-	if recordErr != nil {
-		recordErr = fmt.Errorf("record notification delivery: %w", recordErr)
-	}
-	return len(seen), errors.Join(searchErr, notifyErr, recordErr)
+	return len(seen), searchErr
 }
 
 func (r *Runner) searchClient(ctx context.Context, user domain.User, state *accountCheck) (luxmed.Client, domain.LuxMedAccount, error) {
@@ -507,14 +450,15 @@ func (r *Runner) deliverReconnectAfterReplay(ctx context.Context, user domain.Us
 	if replayErr != nil && !errors.Is(replayErr, store.ErrReconnectJournalUnreadable) {
 		return replayErr
 	}
-	notifier, ok := r.notifier.(reconnectNotifier)
-	if !ok {
+	r.dispatcher.Wake()
+	notifier := r.notifier
+	if notifier == nil {
 		return nil
 	}
 	claim, err := r.db.ClaimLuxMedReconnectDeliveryForMode(ctx, user, now)
 	if err != nil {
 		// The database may have committed this ID before its response was lost.
-		// Telegram has not been called, so this particular claim can be retried.
+		// The channel has not been called, so this particular claim can be retried.
 		if claim.ID != "" {
 			recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			err = errors.Join(err, r.db.JournalUnsentReconnectReservation(recordCtx, user.ID, claim, time.Now().Add(time.Minute)))

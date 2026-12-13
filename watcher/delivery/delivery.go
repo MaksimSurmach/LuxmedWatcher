@@ -9,7 +9,10 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 )
 
-const SlotsFound = "slots_found"
+const (
+	SlotsFound        = "slots_found"
+	ReconnectRequired = "reconnect_required"
+)
 
 type Route struct {
 	Channel, Instance string
