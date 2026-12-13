@@ -139,6 +139,18 @@ func ValidFilters(w model.Watch, minimum time.Duration, now time.Time) bool {
 		len(w.FacilityIDs) > 30 || len(w.TimeWindows) > 7 {
 		return false
 	}
+	// A contradictory selector must never broaden a provider query.
+	doctorMode := model.DoctorModeAny
+	if w.DoctorID != nil {
+		doctorMode = model.DoctorModeExact
+	}
+	facilityMode := model.FacilityModeAll
+	if len(w.FacilityIDs) > 0 {
+		facilityMode = model.FacilityModeSelected
+	}
+	if w.DoctorMode != "" && w.DoctorMode != doctorMode || w.FacilityMode != "" && w.FacilityMode != facilityMode {
+		return false
+	}
 	seen := make(map[int]bool)
 	for _, id := range w.FacilityIDs {
 		if id <= 0 || seen[id] {
