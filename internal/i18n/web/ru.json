@@ -218,7 +218,7 @@
   "channels.title": "Уведомления",
   "channels.refresh": "Обновить",
   "channels.id": "Ваш Telegram ID",
-  "channels.hint": "Отправьте /id в личном чате с ботом. Он покажет ваш Telegram ID без регистрации. Вводите только свой ID.",
+  "channels.hint": "Отправьте /id в личном чате с ботом. Он покажет ваш Telegram ID без регистрации. Вводите только свой ID. После привязки этот аккаунт Telegram получит доступ к вашим поискам и записям.",
   "channels.link": "Привязать Telegram",
   "channels.instructions": "В течение 5 минут отправьте эту команду только в личный чат с ботом. Затем закройте окно и нажмите «Обновить».",
   "channels.copy": "Скопировать команду",
@@ -238,5 +238,6 @@
   "channels.unknown": "Нужно проверить запись",
   "channels.day": "Напоминание за день",
   "channels.two_hours": "Напоминание за два часа",
-  "channels.reconnect_required": "Нужно снова войти в LUX MED"
+  "channels.reconnect_required": "Нужно снова войти в LUX MED",
+  "channels.rejected": "Не удалось привязать Telegram ID. Проверьте его командой /id в личном чате с ботом. Уже используемые или навсегда отвязанные ID привязать нельзя."
 }

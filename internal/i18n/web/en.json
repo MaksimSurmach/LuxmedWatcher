@@ -218,7 +218,7 @@
   "channels.title": "Notifications",
   "channels.refresh": "Refresh",
   "channels.id": "Your Telegram ID",
-  "channels.hint": "Send /id in a private chat with the bot to see your Telegram ID without signing up. Enter only your own ID.",
+  "channels.hint": "Send /id in a private chat with the bot to see your Telegram ID without signing up. Enter only your own ID. Linking gives that Telegram account access to your searches and appointments.",
   "channels.link": "Link Telegram",
   "channels.instructions": "Send this command only in your private chat with the bot within 5 minutes. Then close this window and select Refresh.",
   "channels.copy": "Copy command",
@@ -238,5 +238,6 @@
   "channels.unknown": "Booking needs verification",
   "channels.day": "Reminder one day before",
   "channels.two_hours": "Reminder two hours before",
-  "channels.reconnect_required": "LUX MED sign-in required"
+  "channels.reconnect_required": "LUX MED sign-in required",
+  "channels.rejected": "This Telegram ID cannot be linked. Check it with /id in your private chat with the bot. IDs already in use or permanently unlinked cannot be linked again."
 }

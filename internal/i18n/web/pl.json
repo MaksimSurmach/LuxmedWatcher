@@ -218,7 +218,7 @@
   "channels.title": "Powiadomienia",
   "channels.refresh": "Odśwież",
   "channels.id": "Twój Telegram ID",
-  "channels.hint": "Wyślij /id na prywatnym czacie z botem, aby sprawdzić swój Telegram ID bez rejestracji. Wpisz tylko własny ID.",
+  "channels.hint": "Wyślij /id na prywatnym czacie z botem, aby sprawdzić swój Telegram ID bez rejestracji. Wpisz tylko własny ID. Po połączeniu konto Telegram uzyska dostęp do Twoich wyszukiwań i wizyt.",
   "channels.link": "Połącz Telegram",
   "channels.instructions": "W ciągu 5 minut wyślij tę komendę wyłącznie na prywatnym czacie z botem. Następnie zamknij okno i wybierz „Odśwież”.",
   "channels.copy": "Kopiuj komendę",
@@ -238,5 +238,6 @@
   "channels.unknown": "Rezerwacja wymaga sprawdzenia",
   "channels.day": "Przypomnienie dzień wcześniej",
   "channels.two_hours": "Przypomnienie dwie godziny wcześniej",
-  "channels.reconnect_required": "Konieczne ponowne logowanie do LUX MED"
+  "channels.reconnect_required": "Konieczne ponowne logowanie do LUX MED",
+  "channels.rejected": "Nie można połączyć tego Telegram ID. Sprawdź go poleceniem /id na prywatnym czacie z botem. Nie można ponownie połączyć ID, który jest już w użyciu lub został odłączony na stałe."
 }

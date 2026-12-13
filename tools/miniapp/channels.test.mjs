@@ -190,3 +190,16 @@ test('Escape and expiry erase the command, and refresh failures preserve saved c
   await page.locator('#channels .error').waitFor();
   assert.equal(await input.isChecked(), false);
 });
+
+test('Link refusals give recovery instructions and never reveal an old command', async t => {
+  const { page, handlers, link } = await dashboard(t);
+  const dialog = page.locator('#telegram-proof');
+  await link();
+  await dialog.waitFor();
+  await dialog.evaluate(el => el.close());
+  handlers['link-telegram'] = () => 403;
+  await link();
+  await page.getByText(words.en['channels.rejected']).waitFor();
+  assert.equal(await dialog.locator('code').textContent(), '');
+  assert.equal(await dialog.isVisible(), false);
+});

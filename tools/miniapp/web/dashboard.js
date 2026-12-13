@@ -134,6 +134,9 @@ async function api(action, data = {}, attemptID = '') {
     if (webSession) endWebTab();
     throw new DashboardError('error.reopen');
   }
+  if (action === 'link-telegram' && [400, 403, 409].includes(response.status)) {
+    throw new DashboardError('channels.rejected');
+  }
   if (response.status === 403) throw new DashboardError('error.access_denied');
   if ([409, 429].includes(response.status) && ['link-telegram', 'unlink-telegram', 'subscription', 'channels'].includes(action)) {
     throw new DashboardError(response.status === 429 ? 'channels.retry' : 'channels.conflict');
@@ -1066,11 +1069,12 @@ function telegramSettings({ telegramID, telegramEnabled, canLink }) {
         : `<p class="muted">${text('channels.primary')}</p>`}
     </div>`;
   }
-  if (!telegramEnabled || !canLink) return '';
+  if (!canLink) return `<p class="muted">${text('channels.primary')}</p>`;
+  if (!telegramEnabled) return '';
   return `<form class="stack" autocomplete="off">
     <p class="muted" id="telegram-hint">${text('channels.hint')}</p>
     <label class="field">${text('channels.id')}
-      <input type="text" inputmode="numeric" pattern="[1-9][0-9]{0,18}" maxlength="19" required aria-describedby="telegram-hint">
+      <input type="text" inputmode="numeric" pattern="[1-9][0-9]{0,15}" required aria-describedby="telegram-hint">
     </label>
     <button class="secondary" type="submit">${text('channels.link')}</button>
   </form>`;
@@ -1094,6 +1098,9 @@ function mountChannels(panel, id) {
   const current = () => webSession && webBinding && !telegram?.initData && panel.isConnected && id === renderID;
 
   dialog.oncancel = clearLinkProof;
+  dialog.onclose = () => {
+    if (!dialog.open) dialog.querySelector('code').textContent = '';
+  };
   dialog.querySelector('[data-close]').onclick = clearLinkProof;
   dialog.querySelector('[data-copy]').onclick = async () => {
     const status = dialog.querySelector('[role=status]');
@@ -1155,6 +1162,7 @@ function mountChannels(panel, id) {
     const button = routes.querySelector('button[type="submit"]');
     input.readOnly = true;
     await run(button, async () => {
+      if (!Number.isSafeInteger(Number(input.value))) throw new DashboardError('channels.rejected');
       const result = await api('link-telegram', { telegramID: input.value });
       if (!current() || generation !== proofGeneration) return;
       if (typeof result.proof !== 'string' || !/^[A-Z2-7]{26,128}$/.test(result.proof)) throw new Error();
