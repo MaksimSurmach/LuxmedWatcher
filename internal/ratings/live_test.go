@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maksimsurmach/luxmed-watcher/adapters/sqlite"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
 )
 
 // Public examples only. Never depend on external availability or a specific score in CI.
@@ -16,7 +16,7 @@ func TestPublicProfiles(t *testing.T) {
 		t.Skip("requires opt-in live access")
 	}
 	ctx := t.Context()
-	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "live.sqlite"))
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "live.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,7 +19,8 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/procedures"
 	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
-	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
 )
 
@@ -42,7 +43,8 @@ type dashboard struct {
 	historyViews historyViews
 	directoryMu  sync.Mutex
 	directories  map[int64][]providerDirectory
-	db           *storage.DB
+	db           ControlStore
+	personal     dashboardActions
 	browsers     map[int64]*luxmed.Browser
 	connect      func(context.Context, int64) (string, error)
 	runner       *scheduler.Runner
@@ -52,13 +54,13 @@ type dashboard struct {
 
 func Dashboard(
 	cfg DashboardConfig,
-	db *storage.DB,
+	db DashboardStore,
 	browsers map[int64]*luxmed.Browser,
 	app *luxmed.MiniApp,
 	runner *scheduler.Runner,
 ) http.Handler {
 	d := &dashboard{
-		cfg: cfg, key: productionKey(), sessions: newSessions(), db: db, browsers: browsers,
+		cfg: cfg, key: productionKey(), sessions: newSessions(), db: db, personal: db, browsers: browsers,
 		connect: app.Link, runner: runner, saveLogin: runner.SaveCredentialsForAttempt, checkAccount: runner.CheckBrowserSession,
 	}
 	return d.handler()
@@ -213,7 +215,7 @@ func (d *dashboard) load(w http.ResponseWriter, r *http.Request, user domain.Use
 		ReconnectRequired      bool
 		ReconnectEpisodeID     string `json:",omitempty"`
 		ConfirmedUnix          *int64
-		AccountStatus          storage.LuxMedAccessStatus
+		AccountStatus          store.LuxMedAccessStatus
 	}{user.Ratings, d.runner != nil, bookings, access.SavedLogin, access.HasCredentials, access.CredentialRevision, access.CredentialSaveRevision, watches, available, user.Locale, user.PreferredCityID, user.PreferredCityName,
 		int((d.cfg.MinimumInterval + time.Minute - 1) / time.Minute),
 		int((d.cfg.DefaultInterval + time.Minute - 1) / time.Minute), access.EpisodeID != "", access.EpisodeID, access.ConfirmedUnix, access.Status})
@@ -262,7 +264,7 @@ func (d *dashboard) history(w http.ResponseWriter, r *http.Request, user domain.
 			return
 		}
 	} else {
-		index, err := d.db.AvailableHistoryIndex(r.Context(), user.ID, now)
+		index, err := d.personal.AvailableHistoryIndex(r.Context(), user.ID, now)
 		if err != nil {
 			reply(w, http.StatusServiceUnavailable, nil)
 			return
@@ -292,7 +294,7 @@ func (d *dashboard) history(w http.ResponseWriter, r *http.Request, user domain.
 	visible := make([]domain.AppointmentHistory, 0, pageSize+1)
 	for len(visible) < pageSize && offset < len(ids) {
 		end := min(offset+pageSize-len(visible), len(ids))
-		items, err := d.db.HistoryByIDs(r.Context(), user.ID, now, ids[offset:end])
+		items, err := d.personal.HistoryByIDs(r.Context(), user.ID, now, ids[offset:end])
 		if err != nil {
 			reply(w, http.StatusServiceUnavailable, nil)
 			return
@@ -311,7 +313,7 @@ func (d *dashboard) history(w http.ResponseWriter, r *http.Request, user domain.
 	n := len(visible)
 	if input.SlotID > 0 {
 		// Chat coupons carry the original watch row, even when the list deduplicates overlapping watches.
-		items, err := d.db.HistoryByIDs(r.Context(), user.ID, now, []int64{input.SlotID})
+		items, err := d.personal.HistoryByIDs(r.Context(), user.ID, now, []int64{input.SlotID})
 		if err != nil {
 			reply(w, http.StatusServiceUnavailable, nil)
 			return
@@ -439,7 +441,7 @@ func (d *dashboard) procedurePicks(w http.ResponseWriter, r *http.Request, user 
 	}
 	portalCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	watches, err := d.db.WatchesByUser(ctx, user.ID)
+	watches, err := d.personal.WatchesByUser(ctx, user.ID)
 	if err != nil {
 		dashboardResult(w, nil, err)
 		return
@@ -665,7 +667,7 @@ func (d *dashboard) saveCredentials(w http.ResponseWriter, r *http.Request, user
 	}
 	if input.CredentialRevision == nil || *input.CredentialRevision != user.CredentialRevision ||
 		input.CredentialSaveRevision == nil || *input.CredentialSaveRevision != user.CredentialSaveRevision {
-		dashboardResult(w, nil, storage.ErrCredentialsChanged)
+		dashboardResult(w, nil, access.ErrCredentialsChanged)
 		return
 	}
 	dashboardResult(w, nil, d.saveLogin(r.Context(), user, creds, id))
@@ -685,7 +687,7 @@ func (d *dashboard) account(w http.ResponseWriter, r *http.Request, user domain.
 	switch {
 	case err == nil:
 		if check.NoSavedSearches {
-			result.State = string(storage.LuxMedAccessNoSearches)
+			result.State = string(store.LuxMedAccessNoSearches)
 		} else if check.VerificationPending {
 			result.State = "verification_pending"
 		}
@@ -727,7 +729,7 @@ func dashboardCredentialRevisions(w http.ResponseWriter, r *http.Request) (domai
 	}
 	if input.CredentialRevision == nil || *input.CredentialRevision < 0 ||
 		input.CredentialSaveRevision == nil || *input.CredentialSaveRevision < 0 {
-		dashboardResult(w, nil, storage.ErrCredentialsChanged)
+		dashboardResult(w, nil, access.ErrCredentialsChanged)
 		return domain.CredentialRevisions{}, false
 	}
 	return domain.CredentialRevisions{
@@ -746,15 +748,15 @@ func (d *dashboard) forgetCredentials(w http.ResponseWriter, r *http.Request, us
 		return
 	}
 	if token != "" {
-		choice := d.db.SelectBrowserLogin(user.ID, token, revisions, true)
-		dashboardResult(w, nil, d.db.ChooseBrowserLogin(r.Context(), user, choice))
+		choice := d.personal.SelectBrowserLogin(user.ID, token, revisions, true)
+		dashboardResult(w, nil, d.personal.ChooseBrowserLogin(r.Context(), user, choice))
 		return
 	}
 	if revisions != user.CredentialRevisions() {
-		dashboardResult(w, nil, storage.ErrCredentialsChanged)
+		dashboardResult(w, nil, access.ErrCredentialsChanged)
 		return
 	}
-	dashboardResult(w, nil, d.db.ForgetCredentials(r.Context(), user))
+	dashboardResult(w, nil, d.personal.ForgetCredentials(r.Context(), user))
 }
 
 func (d *dashboard) browserLogin(w http.ResponseWriter, r *http.Request) {
@@ -778,13 +780,13 @@ func (d *dashboard) browserLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.withUser(func(w http.ResponseWriter, r *http.Request, user domain.User) {
-		attempt := d.db.SelectBrowserLogin(user.ID, token, revisions, false)
+		attempt := d.personal.SelectBrowserLogin(user.ID, token, revisions, false)
 		d.openBrowser(w, r, user, attempt)
 	}, func(*http.Request) (int64, bool) { return id, true })(w, r)
 }
 
-func (d *dashboard) openBrowser(w http.ResponseWriter, r *http.Request, user domain.User, attempt *storage.ChromeChoice) {
-	if err := d.db.ChooseBrowserLogin(r.Context(), user, attempt); err != nil {
+func (d *dashboard) openBrowser(w http.ResponseWriter, r *http.Request, user domain.User, attempt *access.ChromeChoice) {
+	if err := d.personal.ChooseBrowserLogin(r.Context(), user, attempt); err != nil {
 		dashboardResult(w, nil, err)
 		return
 	}
@@ -797,13 +799,13 @@ func (d *dashboard) resumeViewer(w http.ResponseWriter, r *http.Request, user do
 		reply(w, http.StatusUnauthorized, nil)
 		return
 	}
-	_, saved, _, err := d.db.BrowserLoginMode(r.Context(), user.ID)
+	_, saved, _, err := d.personal.BrowserLoginMode(r.Context(), user.ID)
 	if err != nil {
 		dashboardResult(w, nil, err)
 		return
 	}
 	if saved {
-		dashboardResult(w, nil, storage.ErrCredentialsChanged)
+		dashboardResult(w, nil, access.ErrCredentialsChanged)
 		return
 	}
 	d.issueViewerLink(w, r, user)
@@ -833,7 +835,7 @@ func dashboardResult(w http.ResponseWriter, value any, err error) {
 		reply(w, http.StatusForbidden, nil)
 	case errors.Is(err, watches.ErrVersionRequired):
 		reply(w, http.StatusPreconditionRequired, nil)
-	case errors.Is(err, storage.ErrCredentialsChanged), errors.Is(err, watches.ErrStale):
+	case errors.Is(err, access.ErrCredentialsChanged), errors.Is(err, watches.ErrStale):
 		reply(w, http.StatusPreconditionFailed, nil)
 	case errors.Is(err, sql.ErrNoRows), errors.Is(err, watches.ErrNotFound):
 		reply(w, http.StatusNotFound, nil)

@@ -13,17 +13,24 @@ import (
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/time/rate"
 )
 
 const DisplayTimeout = 2 * time.Second
 
+// Store checks current consent and caches public provider profiles. A cache
+// miss returns sql.ErrNoRows. Other errors suppress outbound lookups.
+type Store interface {
+	UserByID(context.Context, int64) (domain.User, error)
+	DoctorProfile(ctx context.Context, source, slug string, now time.Time) (string, error)
+	SaveDoctorProfile(ctx context.Context, source, slug, profile string, expires time.Time) error
+}
+
 type Service struct {
 	ids        identities
 	lifetime   context.Context
-	db         *storage.DB
+	db         Store
 	client     *http.Client
 	limit      *rate.Limiter
 	requests   singleflight.Group
@@ -31,7 +38,7 @@ type Service struct {
 	retryAfter atomic.Int64
 }
 
-func New(ctx context.Context, db *storage.DB) *Service {
+func New(ctx context.Context, db Store) *Service {
 	return &Service{
 		lifetime: ctx, db: db,
 		client: &http.Client{Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},

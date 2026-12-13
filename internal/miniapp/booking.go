@@ -58,7 +58,7 @@ func (d *dashboard) autoBook(w http.ResponseWriter, r *http.Request, user domain
 func (d *dashboard) reminders(w http.ResponseWriter, r *http.Request, user domain.User) {
 	input, ok := readBookingInput(w, r)
 	if ok {
-		visit, err := d.db.SetBookingReminders(r.Context(), user.ID, input.ID, input.Enabled, time.Now())
+		visit, err := d.personal.SetBookingReminders(r.Context(), user.ID, input.ID, input.Enabled, time.Now())
 		dashboardResult(w, visit, err)
 	}
 }

@@ -9,15 +9,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maksimsurmach/luxmed-watcher/adapters/sqlite"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
-	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
 )
 
 func TestControlScopesReadsAndChangesToAssignedUser(t *testing.T) {
 	ctx := t.Context()
-	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "control.sqlite"))
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "control.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,9 @@ func TestControlScopesReadsAndChangesToAssignedUser(t *testing.T) {
 	browsers := map[int64]*luxmed.Browser{10: browser, 20: {}, 30: {}}
 	runner := scheduler.NewRunner(db, nil, nil, 0, 0, false)
 	runner.UseBrowsers(browsers)
-	handler := Control(DashboardConfig{MinimumInterval: 2 * time.Minute}, db, browsers, owner.TelegramUserID, key, runner)
+	// Restrict the fixture to the same capabilities as a control-only adapter.
+	controlDB := struct{ ControlStore }{db}
+	handler := Control(DashboardConfig{MinimumInterval: 2 * time.Minute}, controlDB, browsers, owner.TelegramUserID, key, runner)
 	req := func(method, path, token, body string, want int) string {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -78,7 +80,7 @@ func TestControlScopesReadsAndChangesToAssignedUser(t *testing.T) {
 	req("GET", "/v1/workspace", "", "", http.StatusUnauthorized)
 	req("GET", "/v1/workspace", strings.Repeat("6b", 32), "", http.StatusUnauthorized)
 	handlerForOwner := handler
-	handler = Control(DashboardConfig{}, db, browsers, blocked.TelegramUserID, key, runner)
+	handler = Control(DashboardConfig{}, controlDB, browsers, blocked.TelegramUserID, key, runner)
 	req("GET", "/v1/workspace", key, "", http.StatusForbidden)
 	handler = handlerForOwner
 	view := req("GET", "/v1/workspace", key, "", http.StatusOK)

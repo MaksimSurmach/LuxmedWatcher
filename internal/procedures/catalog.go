@@ -9,7 +9,6 @@ import (
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
-	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
 )
 
 //go:embed names.json
@@ -59,8 +58,14 @@ func WatchTitle(watch domain.Watch) string {
 	return label
 }
 
+// Catalog returns procedures in display order. A zero limit requests the
+// complete city catalog so translated aliases can be matched before paging.
+type Catalog interface {
+	SearchProceduresPage(ctx context.Context, cityID int, query string, limit, offset int) ([]domain.Procedure, error)
+}
+
 // Search matches the Polish source and the localized alias before pagination.
-func Search(ctx context.Context, db *storage.DB, cityID int, locale, query string, limit, offset int) ([]domain.Procedure, error) {
+func Search(ctx context.Context, db Catalog, cityID int, locale, query string, limit, offset int) ([]domain.Procedure, error) {
 	locale = i18n.Normalize(locale, "pl")
 	query = normalizeName(query)
 	if query == "" {

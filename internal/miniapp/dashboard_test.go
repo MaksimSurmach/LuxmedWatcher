@@ -17,17 +17,18 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/maksimsurmach/luxmed-watcher/adapters/sqlite"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
-	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
 )
 
 func TestDashboardUsesTelegramIdentityAndExistingUserData(t *testing.T) {
 	ctx := t.Context()
-	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "database.sqlite"))
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "database.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +81,7 @@ func TestDashboardUsesTelegramIdentityAndExistingUserData(t *testing.T) {
 	browsers := map[int64]*luxmed.Browser{owner.TelegramUserID: browser, other.TelegramUserID: browser}
 	runner := scheduler.NewRunner(db, nil, nil, 2*time.Minute, time.Hour, false)
 	runner.UseBrowsers(browsers)
-	d := &dashboard{db: db, key: pub, sessions: newSessions(),
+	d := &dashboard{db: db, personal: db, key: pub, sessions: newSessions(),
 		browsers: browsers, runner: runner, checkAccount: runner.CheckBrowserSession,
 		cfg: DashboardConfig{Origin: origin, BotID: 12, MinimumInterval: 2 * time.Minute}}
 	failConnect := true
@@ -278,7 +279,7 @@ func TestDashboardUsesTelegramIdentityAndExistingUserData(t *testing.T) {
 	if !errors.Is(chatAttempt.Context().Err(), context.Canceled) {
 		t.Fatal("Mini App did not cancel the active chat request")
 	}
-	if _, err := db.SaveCredentialAttempt(ctx, chatAttempt); !errors.Is(err, storage.ErrCredentialsChanged) {
+	if _, err := db.SaveCredentialAttempt(ctx, chatAttempt); !errors.Is(err, access.ErrCredentialsChanged) {
 		t.Fatalf("late chat login crossed the Mini App Chrome choice: %v", err)
 	}
 	chatAttempt.Finish()
@@ -583,7 +584,7 @@ func TestDashboardHistoryKeepsPageOrderWhenAvailabilityChanges(t *testing.T) {
 func testDashboardHistoryPageOrder(t *testing.T, change string) {
 	t.Helper()
 	ctx := t.Context()
-	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "database.sqlite"))
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "database.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -621,7 +622,7 @@ func testDashboardHistoryPageOrder(t *testing.T, change string) {
 	}
 
 	const origin = "https://app.example"
-	d := &dashboard{db: db, sessions: newSessions(), cfg: DashboardConfig{Origin: origin},
+	d := &dashboard{db: db, personal: db, sessions: newSessions(), cfg: DashboardConfig{Origin: origin},
 		browsers: map[int64]*luxmed.Browser{user.TelegramUserID: {}}}
 	handler := d.handler()
 	token := d.sessions.issue(user.TelegramUserID, now)
@@ -729,13 +730,13 @@ func testDashboardHistoryPageOrder(t *testing.T, change string) {
 
 func TestDashboardProcedurePicksUseOwnSearchesAndBrowser(t *testing.T) {
 	ctx := t.Context()
-	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "database.sqlite"))
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "database.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
 	const origin = "https://app.example"
-	d := &dashboard{db: db, sessions: newSessions(), cfg: DashboardConfig{Origin: origin},
+	d := &dashboard{db: db, personal: db, sessions: newSessions(), cfg: DashboardConfig{Origin: origin},
 		browsers: make(map[int64]*luxmed.Browser)}
 	d.runner = scheduler.NewRunner(db, nil, nil, 0, 0, false)
 	d.runner.UseBrowsers(d.browsers)
@@ -932,12 +933,12 @@ func TestDashboardProcedurePicksUseOwnSearchesAndBrowser(t *testing.T) {
 
 func TestCouponResolvesAvailableRowOutsideVisiblePage(t *testing.T) {
 	ctx := t.Context()
-	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "coupons.sqlite"))
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "coupons.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	d := dashboard{db: db}
+	d := dashboard{db: db, personal: db}
 	owner := func(telegramID int64) domain.User {
 		t.Helper()
 		u, err := db.UpsertTelegramUser(ctx, domain.User{TelegramUserID: telegramID, Status: domain.UserStatusActive})
