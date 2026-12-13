@@ -82,6 +82,7 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("POST "+dashboardPrefix+"watch", d.authorize(d.saveWatch))
 	mux.HandleFunc("POST "+dashboardPrefix+"status", d.authorize(d.status))
 	if d.runner != nil {
+		mux.HandleFunc("POST "+dashboardPrefix+"check", dashboardDeadline(d.authorize(d.check)))
 		mux.HandleFunc("POST "+dashboardPrefix+"book", dashboardDeadline(d.authorize(d.book)))
 		mux.HandleFunc("POST "+dashboardPrefix+"autobook", d.authorize(d.autoBook))
 		mux.HandleFunc("POST "+dashboardPrefix+"reminders", d.authorize(d.reminders))

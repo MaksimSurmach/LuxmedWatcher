@@ -525,6 +525,7 @@ func TestBrowserReconnectRetriesDeliveryAndResumesSavedSearches(t *testing.T) {
 		return started
 	}
 	runner = restart()
+	watch = refreshedWatch(t, db, watch.ID)
 	if _, err := runner.ManualCheck(ctx, watch); !errors.Is(err, luxmed.ErrAuthentication) {
 		t.Fatalf("expired session: %v", err)
 	}
@@ -547,6 +548,7 @@ func TestBrowserReconnectRetriesDeliveryAndResumesSavedSearches(t *testing.T) {
 		t.Fatal(err)
 	}
 	requestsBefore := requests.Load()
+	expired = refreshedWatch(t, db, expired.ID)
 	if count, err := runner.ManualCheck(ctx, expired); count != 0 || err != nil || requests.Load() != requestsBefore {
 		t.Fatalf("past date range should make no requests: count=%d, error=%v", count, err)
 	}
@@ -559,6 +561,7 @@ func TestBrowserReconnectRetriesDeliveryAndResumesSavedSearches(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	other = refreshedWatch(t, db, other.ID)
 	if _, err := runner.ManualCheck(ctx, other); !errors.Is(err, luxmed.ErrAuthentication) {
 		t.Fatalf("second search with expired session: %v", err)
 	}
@@ -741,6 +744,7 @@ func TestSessionProbeResumesWatchesWithoutBypassingSearchCooldown(t *testing.T) 
 	if required, err := db.LuxMedReconnectRequired(ctx, watch.UserID); err != nil || !required {
 		t.Fatalf("session probe closed the episode during cooldown: required=%v, err=%v", required, err)
 	}
+	watch = refreshedWatch(t, db, watch.ID)
 	if _, err := start().ManualCheck(ctx, watch); !errors.Is(err, ErrRateLimited) || searches.Load() != 1 {
 		t.Fatalf("search bypassed the persisted cooldown: searches=%d, err=%v", searches.Load(), err)
 	}
@@ -2496,4 +2500,13 @@ func TestNamesakeBeyondNotificationPreview(t *testing.T) {
 	if page[0].Rating != nil {
 		t.Error("unchanged search missed the namesake after restart")
 	}
+}
+
+func refreshedWatch(t *testing.T, db *storage.DB, id int64) domain.Watch {
+	t.Helper()
+	w, err := db.Watch(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w
 }

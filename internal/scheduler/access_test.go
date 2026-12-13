@@ -335,6 +335,7 @@ func TestPausedSearchLoginBackoffExpiresWithoutReplacingCredentials(t *testing.T
 	if err := db.SetWatchStatus(ctx, watch.ID, domain.WatchStatusActive); err != nil {
 		t.Fatal(err)
 	}
+	watch = refreshedWatch(t, db, watch.ID)
 	if _, err := runner.ManualCheck(ctx, watch); err != nil || client.logins != 2 {
 		t.Fatalf("search did not resume after backoff: err=%v logins=%d", err, client.logins)
 	}
@@ -374,6 +375,7 @@ func TestOpeningChromeKeepsInFlightChromeSearch(t *testing.T) {
 	runner.UseBrowsers(map[int64]*luxmed.Browser{user.TelegramUserID: browser})
 	runner.minimumInterval = time.Minute
 
+	watch = refreshedWatch(t, db, watch.ID)
 	if _, err := runner.ManualCheck(ctx, watch); err != nil {
 		t.Fatalf("Chrome search was interrupted: %v", err)
 	}

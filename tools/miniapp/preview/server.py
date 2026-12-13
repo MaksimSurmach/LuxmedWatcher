@@ -176,6 +176,7 @@ class H(BaseHTTPRequestHandler):
         booking = scenario == 'booking'
         handler = {'auth': lambda: {'token': raw or ''},
                 'book': lambda: book(body),
+                'check': lambda: dict(Count=available_count(scenario), Partial=False),
                 'reminders': lambda: reminders(body),
                 'watch': lambda: save_watch(body),
                 'autobook': lambda: autobook(body),

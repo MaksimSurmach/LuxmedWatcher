@@ -116,6 +116,10 @@ async function api(action, data = {}, attemptID = '') {
   }
   if (response.status === 401) throw new DashboardError('error.reopen');
   if (response.status === 403) throw new DashboardError('error.access_denied');
+  if (response.status === 429 && action === 'check') {
+    const reason = await response.json().catch(() => null);
+    if (reason?.error === 'cooldown') throw new DashboardError('watches.check_cooldown');
+  }
   if (response.status === 429) throw new DashboardError('error.browser_busy');
   if (response.status === 409 && action === 'credentials') throw new DashboardError('account.login_failed');
   if (response.status === 409) throw new DashboardError('error.connect_first');
@@ -482,6 +486,7 @@ function watchCard(watch) {
       ${state.Booking ? `<p class="meta autobook" data-on="${Boolean(watch.AutoBook)}">${text('watches.autobook')}: ${text(watch.AutoBook ? 'watches.autobook_on' : 'watches.autobook_off')}</p>` : ''}
       ${checkError && !needsLogin ? `<p class="notice" role="status">${text(checkError)}</p>` : ''}
       <div class="links">
+        ${active ? `<button type="button" class="flat" data-check="${watch.ID}" aria-describedby="watch-${watch.ID}">${text('watches.check_now')}</button>` : ''}
         <button type="button" class="flat" data-edit="${watch.ID}" aria-describedby="watch-${watch.ID}">${text('watches.edit')}</button>
         <button type="button" class="flat" data-watch="${watch.ID}" data-status="${active ? 'paused' : 'active'}" aria-describedby="watch-${watch.ID}">${text(active ? 'watches.pause' : 'watches.resume')}</button>
         ${state.Booking ? `<button type="button" class="flat" data-autobook="${watch.ID}" aria-pressed="${Boolean(watch.AutoBook)}" aria-describedby="watch-${watch.ID}">${text(watch.AutoBook ? 'watches.autobook_disable' : 'watches.autobook_enable')}</button>` : ''}
@@ -523,10 +528,6 @@ function watches() {
   const items = state.Watches ?? [];
   show(titleFor('watches'), `${watchStatus()}<div class="stack list">
     ${items.length ? items.map(watchCard).join('') : `<div class="empty"><h2>${text('watches.empty')}</h2><p>${text('watches.empty_hint')}</p></div>`}
-    ${items.length ? `<section class="stack">
-      <p class="muted" id="check-hint">${text('watches.check_chat_hint')}</p>
-      <button type="button" class="secondary" id="check-in-chat" aria-describedby="check-hint">${text('watches.check_chat')}</button>
-    </section>` : ''}
   </div>${newWatchButton()}`);
   bindShared();
   for (const button of main.querySelectorAll('[data-edit]')) {
@@ -543,11 +544,20 @@ function watches() {
     const watch = items.find((item) => item.ID === Number(button.dataset.autobook));
     button.onclick = () => (watch.AutoBook ? setAutoBook(button, watch, false) : autoBookDialog(button, watch));
   }
-  const chat = main.querySelector('#check-in-chat');
-  if (chat) chat.onclick = () => {
-    if (telegram?.close) telegram.close();
-    else flash(t('watches.check_chat_hint'));
-  };
+  for (const button of main.querySelectorAll('[data-check]')) {
+    const watch = items.find((item) => item.ID === Number(button.dataset.check));
+    button.onclick = () => void run(button, async () => {
+      button.textContent = t('watches.checking_now');
+      try {
+        const result = await api('check', { ID: watch.ID, ConfigVersion: watch.ConfigVersion });
+        if (!button.isConnected) return;
+        await update('watches');
+        flash(result.Partial ? t('watches.check_partial') : t('watches.check_count', { count: result.Count }));
+      } finally {
+        button.textContent = t('watches.check_now');
+      }
+    });
+  }
 }
 
 // Day names come from the catalog: browsers lack some locales (Belarusian falls back to Russian).

@@ -18,6 +18,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 )
@@ -216,6 +217,11 @@ func (r *Runner) checkWithAccount(ctx context.Context, requested domain.Watch, m
 	}
 	if watch.UserID != requested.UserID || watch.Status != domain.WatchStatusActive {
 		return 0, ErrInactive
+	}
+	// Revalidate after acquiring capacity. The settings may have changed
+	// while this manual request was waiting for another search to finish.
+	if manual && requested.ConfigVersion > 0 && watch.ConfigVersion != requested.ConfigVersion {
+		return 0, model.ErrWatchChanged
 	}
 	if !luxmed.SearchWindowOpen(watch, time.Now()) {
 		return 0, nil
