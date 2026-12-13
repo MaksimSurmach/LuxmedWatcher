@@ -100,7 +100,7 @@ func (b *Bot) sendHistoryPage(
 			}
 		}
 	}
-	b.cfg.Ratings.Enrich(ctx, user.Ratings, items)
+	b.cfg.Ratings.Enrich(ctx, user, items)
 	var lines []string
 	var bookingURL string
 	var coupons []widgetSlot

@@ -21,16 +21,17 @@ func TestPublicProfiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	enableTestRatings(t, db)
 	s := New(ctx, db)
 	for _, name := range []string{"Tomasz Cedro", "Emil Niedziński"} {
 		start := time.Now()
-		p := s.lookup(profileSlug(name))
+		p := s.lookup(enabled.ID, profileSlug(name))
 		if !p.matches(domain.Appointment{DoctorName: name, CityName: "Warszawa", ServiceName: "Konsultacja kardiologiczna"}) {
 			t.Errorf("unmatched profile %s: %+v", name, p)
 		}
 		t.Logf("cold lookup %s %+v", time.Since(start), p)
 		start = time.Now()
-		if cached := New(ctx, db).lookup(profileSlug(name)); cached != p {
+		if cached := New(ctx, db).lookup(enabled.ID, profileSlug(name)); cached != p {
 			t.Error("changed after restart")
 		}
 		t.Logf("warm lookup %s", time.Since(start))

@@ -7,8 +7,10 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 )
 
-// Only the selected doctor may trigger a lookup. Keep one directory per user
-// so the client cannot supply arbitrary names or cause a second LUX MED call.
+// Retain recent server-verified selections for concurrent editor sessions.
+// An arbitrary client-supplied name can never trigger a lookup.
+const maxProviderDirectories = 8
+
 type providerDirectory struct {
 	cityID, serviceID int
 	service           string
@@ -22,7 +24,33 @@ func (d *dashboard) rememberProviders(userID int64, cityID int, service domain.P
 	for _, doctor := range doctors {
 		names[doctor.ID] = doctor.FirstName + " " + doctor.LastName
 	}
-	d.directories.Store(userID, providerDirectory{cityID, service.ID, service.Name, time.Now().Add(dashboardSessionLifetime), names})
+	now := time.Now()
+	d.directoryMu.Lock()
+	defer d.directoryMu.Unlock()
+	if d.directories == nil {
+		d.directories = make(map[int64][]providerDirectory)
+	}
+	recent := []providerDirectory{{cityID, service.ID, service.Name, now.Add(dashboardSessionLifetime), names}}
+	for _, old := range d.directories[userID] {
+		if now.Before(old.expires) && (old.cityID != cityID || old.serviceID != service.ID) {
+			recent = append(recent, old)
+			if len(recent) == maxProviderDirectories {
+				break
+			}
+		}
+	}
+	d.directories[userID] = recent
+}
+
+func (d *dashboard) providerSelection(userID int64, cityID, serviceID int) providerDirectory {
+	d.directoryMu.Lock()
+	defer d.directoryMu.Unlock()
+	for _, dir := range d.directories[userID] {
+		if dir.cityID == cityID && dir.serviceID == serviceID && time.Now().Before(dir.expires) {
+			return dir
+		}
+	}
+	return providerDirectory{}
 }
 
 func (d *dashboard) doctorRating(w http.ResponseWriter, r *http.Request, user domain.User) {
@@ -30,10 +58,8 @@ func (d *dashboard) doctorRating(w http.ResponseWriter, r *http.Request, user do
 	if !decodeDashboard(w, r, &input) {
 		return
 	}
-	v, _ := d.directories.Load(user.ID)
-	dir, ok := v.(providerDirectory)
-	if !ok || !user.Ratings.UsesZnanyLekarz() || time.Now().After(dir.expires) ||
-		dir.cityID != input.CityID || dir.serviceID != input.ServiceID || input.DoctorID <= 0 || dir.names[input.DoctorID] == "" {
+	dir := d.providerSelection(user.ID, input.CityID, input.ServiceID)
+	if !user.Ratings.UsesZnanyLekarz() || input.DoctorID <= 0 || dir.names[input.DoctorID] == "" {
 		reply(w, http.StatusNoContent, nil)
 		return
 	}
@@ -42,7 +68,7 @@ func (d *dashboard) doctorRating(w http.ResponseWriter, r *http.Request, user do
 		reply(w, http.StatusNoContent, nil)
 		return
 	}
-	rating := d.cfg.Ratings.ForWatch(r.Context(), user.Ratings, domain.Watch{
+	rating := d.cfg.Ratings.ForWatch(r.Context(), user, domain.Watch{
 		DoctorMode: domain.DoctorModeExact, DoctorID: &input.DoctorID, DoctorName: dir.names[input.DoctorID],
 		CityID: city.ID, CityName: city.Name, ServiceName: dir.service,
 	})

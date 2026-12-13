@@ -36,6 +36,7 @@ func testService(t *testing.T, status int, body string) (*Service, *atomic.Int32
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	enableTestRatings(t, db)
 	s := New(t.Context(), db)
 	calls := new(atomic.Int32)
 	s.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
@@ -48,14 +49,26 @@ func testService(t *testing.T, status int, body string) (*Service, *atomic.Int32
 	return s, calls
 }
 
-var enabled = domain.RatingSettings{Enabled: true, ZnanyLekarz: true}
+var enabled = domain.User{ID: 1, Ratings: domain.RatingSettings{Enabled: true, ZnanyLekarz: true}, Status: domain.UserStatusActive}
+
+func enableTestRatings(t *testing.T, db *storage.DB) {
+	t.Helper()
+	u, err := db.UpsertTelegramUser(t.Context(), domain.User{TelegramUserID: 1, Status: domain.UserStatusActive})
+	if err != nil || u.ID != enabled.ID {
+		t.Fatalf("user ID %d: %v", u.ID, err)
+	}
+	if _, err = db.UpdateRatings(t.Context(), u.ID, domain.RatingChanges{Enabled: new(true)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 var watch = domain.Watch{DoctorMode: domain.DoctorModeExact, DoctorName: "lek. Anna Żuk", CityName: "Łódź", ServiceName: "Konsultacja kardiologiczna"}
 
 func TestSharedProfileAndIdentity(t *testing.T) {
 	ctx := t.Context()
 	s, calls := testService(t, 200, sample)
 	for _, prefs := range []domain.RatingSettings{{ZnanyLekarz: true}, {Enabled: true}} {
-		if s.ForWatch(ctx, prefs, watch) != nil {
+		if s.ForWatch(ctx, domain.User{ID: enabled.ID, Ratings: prefs}, watch) != nil {
 			t.Fatal("disabled rating")
 		}
 	}
@@ -138,7 +151,7 @@ func TestMissAndFailureCooldown(t *testing.T) {
 				t.Error("entry never expires")
 			}
 			if tc.status == 429 {
-				s.lookup("other-doctor")
+				s.lookup(enabled.ID, "other-doctor")
 				if calls.Load() != 1 {
 					t.Error("provider cooldown ignored")
 				}
@@ -228,7 +241,7 @@ func TestWatchListOnlyReadsLocalProfiles(t *testing.T) {
 	other := watch
 	other.DoctorName = "Anna Kowalska"
 	list := []domain.Watch{watch, other, watch, {DoctorMode: domain.DoctorModeAny}}
-	for _, r := range s.CachedWatches(ctx, enabled, list) {
+	for _, r := range s.CachedWatches(ctx, enabled.Ratings, list) {
 		if r != nil {
 			t.Fatal("unexpected cold rating")
 		}
@@ -239,7 +252,7 @@ func TestWatchListOnlyReadsLocalProfiles(t *testing.T) {
 	if s.ForWatch(ctx, enabled, watch) == nil {
 		t.Fatal("missing profile")
 	}
-	for i, r := range s.CachedWatches(ctx, enabled, list) {
+	for i, r := range s.CachedWatches(ctx, enabled.Ratings, list) {
 		if (r != nil) != (i == 0 || i == 2) {
 			t.Errorf("wrong rating at %d: %+v", i, r)
 		}
@@ -260,5 +273,35 @@ func TestUnknownServiceDoesNotContactProvider(t *testing.T) {
 	s.Enrich(t.Context(), enabled, items)
 	if items[0].Rating != nil || calls.Load() != 0 {
 		t.Fatal("looked up a doctor without specialty evidence")
+	}
+}
+
+func TestQueuedLookupRechecksSourceAfterOptOut(t *testing.T) {
+	s, calls := testService(t, 200, sample)
+	ctx := t.Context()
+	// Hold the next request behind the rate limiter, then disable its source.
+	if !s.limit.Allow() {
+		t.Fatal("expected initial token")
+	}
+	done := make(chan *domain.DoctorRating, 1)
+	go func() { done <- s.ForWatch(ctx, enabled, watch) }()
+	deadline := time.Now().Add(time.Second)
+	for s.limit.Tokens() >= 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if s.limit.Tokens() >= 0 {
+		t.Fatal("lookup did not queue")
+	}
+	if _, err := s.db.UpdateRatings(ctx, enabled.ID, domain.RatingChanges{ZnanyLekarz: new(false)}); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-done; r != nil || calls.Load() != 0 {
+		t.Fatal("queued request contacted a disabled source")
+	}
+	if _, err := s.db.UpdateRatings(ctx, enabled.ID, domain.RatingChanges{ZnanyLekarz: new(true)}); err != nil {
+		t.Fatal(err)
+	}
+	if r := s.ForWatch(ctx, enabled, watch); r == nil || calls.Load() != 1 {
+		t.Fatal("denied request polluted cache")
 	}
 }

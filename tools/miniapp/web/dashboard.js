@@ -1010,6 +1010,7 @@ async function settingsScreen(id) {
       <div class="preference-options"></div>
     </dialog></div>`);
   const form = main.querySelector('#preferences');
+  const changedToggle = (input) => input.checked === input.defaultChecked ? undefined : input.checked;
   const syncRatings = () => { form.elements.znany.disabled = !form.elements.ratings.checked; };
   form.elements.ratings.onchange = syncRatings;
   syncRatings();
@@ -1053,7 +1054,11 @@ async function settingsScreen(id) {
     void run(form.querySelector('[type="submit"]'), async () => {
       await api('settings', {
         Locale: form.elements.locale.value, CityID: Number(form.elements.city.value),
-        Ratings: { Enabled: form.elements.ratings.checked, ZnanyLekarz: form.elements.znany.checked },
+        // An open form may predate a toggle in Telegram. Send only actual edits.
+        Ratings: {
+          Enabled: changedToggle(form.elements.ratings),
+          ZnanyLekarz: changedToggle(form.elements.znany),
+        },
       });
       await update('settings');
       flash(t('settings.saved'));

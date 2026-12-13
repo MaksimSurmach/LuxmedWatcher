@@ -74,27 +74,27 @@ func (db *DB) SetUserPreferredCity(ctx context.Context, userID int64, city domai
 }
 
 func (db *DB) SetUserPreferences(ctx context.Context, userID int64, locale string, city domain.City) error {
-	return db.SavePreferences(ctx, userID, locale, city, nil)
+	return db.SavePreferences(ctx, userID, locale, city, domain.RatingChanges{})
 }
 
 // An older client saving its city or language must leave rating settings alone.
-func (db *DB) SavePreferences(ctx context.Context, userID int64, locale string, city domain.City, ratings *domain.RatingSettings) error {
-	var enabled, source *bool
-	if ratings != nil {
-		enabled, source = &ratings.Enabled, &ratings.ZnanyLekarz
-	}
+func (db *DB) SavePreferences(ctx context.Context, userID int64, locale string, city domain.City, ratings domain.RatingChanges) error {
 	res, err := db.sql.ExecContext(ctx, `
 		UPDATE users SET locale=$1, preferred_city_id=NULLIF($2, 0), preferred_city_name=$3, updated_at=$4,
 			ratings_enabled=COALESCE($5,ratings_enabled), ratings_znanylekarz=COALESCE($6,ratings_znanylekarz)
 		WHERE id=$7
-	`, locale, city.ID, city.Name, time.Now().UTC(), enabled, source, userID)
+	`, locale, city.ID, city.Name, time.Now().UTC(), ratings.Enabled, ratings.ZnanyLekarz, userID)
 	return requireOneRow(res, err)
 }
 
-func (db *DB) SetRatingSettings(ctx context.Context, userID int64, ratings domain.RatingSettings) error {
-	res, err := db.sql.ExecContext(ctx, `UPDATE users SET ratings_enabled=$1, ratings_znanylekarz=$2, updated_at=$3 WHERE id=$4`,
-		ratings.Enabled, ratings.ZnanyLekarz, time.Now().UTC(), userID)
-	return requireOneRow(res, err)
+func (db *DB) UpdateRatings(ctx context.Context, userID int64, changes domain.RatingChanges) (domain.RatingSettings, error) {
+	var saved domain.RatingSettings
+	err := db.sql.QueryRowContext(ctx, `
+		UPDATE users SET ratings_enabled=COALESCE($1,ratings_enabled),
+			ratings_znanylekarz=COALESCE($2,ratings_znanylekarz), updated_at=$3
+		WHERE id=$4 RETURNING ratings_enabled,ratings_znanylekarz`,
+		changes.Enabled, changes.ZnanyLekarz, time.Now().UTC(), userID).Scan(&saved.Enabled, &saved.ZnanyLekarz)
+	return saved, err
 }
 
 func (db *DB) CreateInvite(ctx context.Context, code string, createdBy int64, maxUses int, expiresAt *time.Time) error {

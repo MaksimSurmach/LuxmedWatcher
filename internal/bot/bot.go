@@ -176,16 +176,12 @@ func (b *Bot) NotifyAppointments(ctx context.Context, user domain.User, watch do
 		return 0, nil
 	}
 	count := max(total, len(histories))
-	if user.Ratings.UsesZnanyLekarz() {
-		// Leave the scheduler's remaining budget to Telegram when delivery is urgent.
-		ratingCtx := ctx
-		if deadline, ok := ctx.Deadline(); ok {
-			var cancel context.CancelFunc
-			ratingCtx, cancel = context.WithDeadline(ctx, deadline.Add(-5*time.Second))
-			defer cancel()
-		}
+	// Keep a full 10-second Telegram budget for each of sendWidget and
+	// sendMessage. Never start a lookup with only a partial window left.
+	deadline, bounded := ctx.Deadline()
+	if user.Ratings.UsesZnanyLekarz() && (!bounded || time.Until(deadline) >= 2*10*time.Second+ratings.DisplayTimeout) {
 		histories = slices.Clone(histories)
-		b.cfg.Ratings.EnrichPreview(ratingCtx, user.Ratings, histories, notificationLimit(count, maxNotificationSlots))
+		b.cfg.Ratings.EnrichPreview(ctx, user, histories, notificationLimit(count, maxNotificationSlots))
 	}
 	text, shown := b.appointmentNotification(user.Locale, watch, histories, count, maxNotificationSlots)
 	msg := tgbotapi.NewMessage(user.TelegramChatID, text)
@@ -650,12 +646,14 @@ func (b *Bot) handleAction(ctx context.Context, telegramID int64, data string, a
 	case data == "settings":
 		b.showSettings(user)
 	case data == "ratings:on" || data == "ratings:off" || data == "znany:on" || data == "znany:off":
+		var changes domain.RatingChanges
 		if strings.HasPrefix(data, "ratings:") {
-			user.Ratings.Enabled = data == "ratings:on"
+			changes.Enabled = new(data == "ratings:on")
 		} else {
-			user.Ratings.ZnanyLekarz = data == "znany:on"
+			changes.ZnanyLekarz = new(data == "znany:on")
 		}
-		if err := b.db.SetRatingSettings(ctx, user.ID, user.Ratings); err != nil {
+		user.Ratings, err = b.db.UpdateRatings(ctx, user.ID, changes)
+		if err != nil {
 			b.send(user, b.catalog.T(user.Locale, "errors.generic"), nil)
 			return
 		}
@@ -1874,7 +1872,7 @@ func (b *Bot) showWatches(ctx context.Context, user domain.User) {
 }
 
 func (b *Bot) showWatch(ctx context.Context, user domain.User, watch domain.Watch) {
-	b.renderWatch(ctx, user, watch, b.cfg.Ratings.ForWatch(ctx, user.Ratings, watch))
+	b.renderWatch(ctx, user, watch, b.cfg.Ratings.ForWatch(ctx, user, watch))
 }
 
 func (b *Bot) renderWatch(ctx context.Context, user domain.User, watch domain.Watch, rating *domain.DoctorRating) {

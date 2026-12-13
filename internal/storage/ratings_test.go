@@ -17,7 +17,7 @@ func TestDoctorProfilesAndPreferences(t *testing.T) {
 			t.Fatalf("defaults: %+v %v", u.Ratings, err)
 		}
 		prefs := domain.RatingSettings{Enabled: true}
-		if err = db.SavePreferences(ctx, u.ID, "pl", domain.City{}, &prefs); err != nil {
+		if err = db.SavePreferences(ctx, u.ID, "pl", domain.City{}, domain.RatingChanges{Enabled: &prefs.Enabled, ZnanyLekarz: &prefs.ZnanyLekarz}); err != nil {
 			t.Fatal(err)
 		}
 		if err = db.SetUserPreferences(ctx, u.ID, "ru", domain.City{}); err != nil {
@@ -26,6 +26,18 @@ func TestDoctorProfilesAndPreferences(t *testing.T) {
 		got, err := db.UserByID(ctx, u.ID)
 		if err != nil || got.Locale != "ru" || got.Ratings != prefs {
 			t.Fatalf("settings lost: %+v %v", got.Ratings, err)
+		}
+		// Telegram turns the feature off while an older Mini App form is open.
+		saved, err := db.UpdateRatings(ctx, u.ID, domain.RatingChanges{Enabled: new(false)})
+		if err != nil || saved.Enabled || saved.ZnanyLekarz {
+			t.Fatalf("toggle changed source: %+v %v", saved, err)
+		}
+		if err = db.SavePreferences(ctx, u.ID, "pl", domain.City{}, domain.RatingChanges{ZnanyLekarz: new(true)}); err != nil {
+			t.Fatal(err)
+		}
+		got, err = db.UserByID(ctx, u.ID)
+		if err != nil || got.Ratings.Enabled || !got.Ratings.ZnanyLekarz {
+			t.Fatalf("stale form enabled ratings: %+v %v", got.Ratings, err)
 		}
 		now := time.Now()
 		for _, raw := range []string{"{}", "updated"} {

@@ -53,6 +53,12 @@ type RatingSettings struct {
 	ZnanyLekarz bool
 }
 
+// RatingChanges leaves omitted switches untouched across Telegram and the Mini App.
+type RatingChanges struct {
+	Enabled     *bool
+	ZnanyLekarz *bool
+}
+
 func (s RatingSettings) UsesZnanyLekarz() bool {
 	return s.Enabled && s.ZnanyLekarz
 }

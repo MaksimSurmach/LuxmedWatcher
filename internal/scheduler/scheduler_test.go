@@ -2438,7 +2438,7 @@ func TestNamesakeBeyondNotificationPreview(t *testing.T) {
 	calls := 0
 	runner, db, watch := testRunner(t, notifyFunc(func(ctx context.Context, u domain.User, w domain.Watch, items []domain.AppointmentHistory, total int) (int, error) {
 		calls++
-		svc.EnrichPreview(ctx, u.Ratings, items, 5)
+		svc.EnrichPreview(ctx, u, items, 5)
 		if len(items) != 10 || total != 11 {
 			t.Fatalf("preview=%d total=%d", len(items), total)
 		}
@@ -2449,7 +2449,7 @@ func TestNamesakeBeyondNotificationPreview(t *testing.T) {
 	}))
 	svc = ratings.New(ctx, db)
 	runner.ObserveDoctors = svc.ObserveAppointments
-	if err := db.SetRatingSettings(ctx, watch.UserID, domain.RatingSettings{Enabled: true, ZnanyLekarz: true}); err != nil {
+	if _, err := db.UpdateRatings(ctx, watch.UserID, domain.RatingChanges{Enabled: new(true)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.SaveDoctorProfile(ctx, "ZnanyLekarz", "anna-zuk", `{"Name":"anna żuk","City":"łódź","Specialty":"kardiolog","Score":4.8,"Reviews":57}`, time.Now().Add(time.Hour)); err != nil {
@@ -2479,7 +2479,7 @@ func TestNamesakeBeyondNotificationPreview(t *testing.T) {
 		t.Fatalf("repeat check: notifications=%d err=%v", calls, err)
 	}
 	page := []domain.AppointmentHistory{{Appointment: slots[0]}}
-	svc.Enrich(ctx, domain.RatingSettings{Enabled: true, ZnanyLekarz: true}, page)
+	svc.Enrich(ctx, domain.User{ID: watch.UserID, Ratings: domain.RatingSettings{Enabled: true, ZnanyLekarz: true}}, page)
 	if page[0].Rating != nil {
 		t.Error("unchanged search missed the namesake after restart")
 	}

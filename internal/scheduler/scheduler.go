@@ -368,9 +368,15 @@ func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, 
 	if err != nil {
 		return len(seen), errors.Join(searchErr, fmt.Errorf("save search history: %w", err))
 	}
+	observeDoctors := func(prefs domain.RatingSettings) {
+		if prefs.UsesZnanyLekarz() && r.ObserveDoctors != nil {
+			r.ObserveDoctors(appointments)
+		}
+	}
 	if !errors.Is(searchErr, luxmed.ErrUnavailable) && !errors.Is(searchErr, luxmed.ErrBrowserBusy) {
 		if err := r.autoBook(ctx, user, watch, distinct, client, state); err != nil {
 			if errors.Is(err, errAutoBooked) {
+				observeDoctors(user.Ratings)
 				return len(seen), err
 			}
 			searchErr = errors.Join(searchErr, err)
@@ -384,11 +390,6 @@ func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, 
 		pending, err = r.db.HistoryByIDs(ctx, user.ID, time.Now(), ids)
 		if err != nil {
 			return len(seen), errors.Join(searchErr, err)
-		}
-	}
-	observeDoctors := func(prefs domain.RatingSettings) {
-		if prefs.UsesZnanyLekarz() && r.ObserveDoctors != nil {
-			r.ObserveDoctors(appointments)
 		}
 	}
 	if len(pending) == 0 {

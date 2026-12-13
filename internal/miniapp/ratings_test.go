@@ -65,6 +65,9 @@ func TestRatingsForSelectedDoctorAndAvailableSlots(t *testing.T) {
 	request("doctor-rating", selection, 204)
 	d.rememberProviders(user.ID, 1, domain.Procedure{ID: 2, Name: "Konsultacja kardiologa"}, docs)
 	request("doctor-rating", `{"CityID":1,"ServiceID":3,"DoctorID":7}`, 204)
+	// A second editor for another service must not evict the first.
+	d.rememberProviders(user.ID, 1, domain.Procedure{ID: 3, Name: "Konsultacja neurologa"}, []domain.Doctor{{ID: 9, FirstName: "Jan", LastName: "Kowalski"}})
+	request("doctor-rating", `{"CityID":1,"ServiceID":3,"DoctorID":7}`, 204)
 	if !strings.Contains(request("doctor-rating", selection, 200), profileURL) {
 		t.Fatal("missing selected doctor")
 	}

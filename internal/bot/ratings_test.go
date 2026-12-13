@@ -90,7 +90,7 @@ func TestNotificationSkipsRatingsNearDeadlineAndOnMiss(t *testing.T) {
 		}
 	}
 	cache(`{"Name":"anna żuk","City":"łódź","Specialty":"kardiolog","Score":4.8,"Reviews":57}`)
-	short, cancel := context.WithTimeout(ctx, time.Second)
+	short, cancel := context.WithTimeout(ctx, 6500*time.Millisecond)
 	defer cancel()
 	if deliver(short, true) != control {
 		t.Fatal("urgent delivery should skip the lookup entirely")

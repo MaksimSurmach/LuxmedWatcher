@@ -237,7 +237,7 @@ func (b *Bot) previewWatch(ctx context.Context, user domain.User, state *flow, i
 			b.catalog.T(user.Locale, key), "autobook:toggle",
 		)}}, rows...)
 	}
-	if rating := b.cfg.Ratings.ForWatch(ctx, user.Ratings, state.Watch); rating != nil {
+	if rating := b.cfg.Ratings.ForWatch(ctx, user, state.Watch); rating != nil {
 		rows = append([][]tgbotapi.InlineKeyboardButton{ratingButton(rating)}, rows...)
 	}
 	b.sendWatchStep(user, summary, tgbotapi.NewInlineKeyboardMarkup(rows...))

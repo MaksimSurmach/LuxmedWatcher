@@ -17,6 +17,8 @@ import (
 	"golang.org/x/time/rate"
 )
 
+const DisplayTimeout = 2 * time.Second
+
 type Service struct {
 	ids        identities
 	lifetime   context.Context
@@ -37,20 +39,20 @@ func New(ctx context.Context, db *storage.DB) *Service {
 
 // Enrich only the caller's display copy. The whole page has one time budget.
 // Concurrent views and notifications share work, even after a caller stops waiting.
-func (s *Service) Enrich(ctx context.Context, prefs domain.RatingSettings, items []domain.AppointmentHistory) {
-	s.EnrichPreview(ctx, prefs, items, len(items))
+func (s *Service) Enrich(ctx context.Context, user domain.User, items []domain.AppointmentHistory) {
+	s.EnrichPreview(ctx, user, items, len(items))
 }
 
 // EnrichPreview checks the whole batch for namesakes, including rows beyond
 // the notification cutoff, but only looks up doctors in the preview.
-func (s *Service) EnrichPreview(ctx context.Context, prefs domain.RatingSettings, items []domain.AppointmentHistory, limit int) {
+func (s *Service) EnrichPreview(ctx context.Context, user domain.User, items []domain.AppointmentHistory, limit int) {
 	for i := range items {
 		items[i].Rating = nil
 	}
-	if s == nil || !prefs.UsesZnanyLekarz() || ctx.Err() != nil {
+	if s == nil || !user.Ratings.UsesZnanyLekarz() || ctx.Err() != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, DisplayTimeout)
 	defer cancel()
 	s.ids.observe(len(items), func(i int) domain.Appointment { return items[i].Appointment })
 	items = items[:min(limit, len(items))]
@@ -59,6 +61,7 @@ func (s *Service) EnrichPreview(ctx context.Context, prefs domain.RatingSettings
 		p    profile
 	}
 	results := make(chan result, len(items))
+	userID := user.ID
 	groups := make(map[string][]int)
 	for i, item := range items {
 		slug := profileSlug(item.DoctorName)
@@ -67,7 +70,7 @@ func (s *Service) EnrichPreview(ctx context.Context, prefs domain.RatingSettings
 		}
 		if _, ok := groups[slug]; !ok {
 			go func() {
-				value, _, _ := s.requests.Do(slug, func() (any, error) { return s.lookup(slug), nil })
+				value, _, _ := s.requests.Do(slug, func() (any, error) { return s.lookup(userID, slug), nil })
 				results <- result{slug, value.(profile)}
 			}()
 		}
@@ -108,7 +111,7 @@ func (s *Service) cached(ctx context.Context, slug string) (profile, bool) {
 	return profile{}, false
 }
 
-func (s *Service) lookup(slug string) profile {
+func (s *Service) lookup(userID int64, slug string) profile {
 	// Limit queued work as well as request rate. A full history page has 24 slots.
 	ctx, cancel := context.WithTimeout(s.lifetime, 17*time.Second)
 	defer cancel()
@@ -116,6 +119,12 @@ func (s *Service) lookup(slug string) profile {
 		return p
 	}
 	if time.Now().Unix() < s.retryAfter.Load() || s.limit.Wait(ctx) != nil || time.Now().Unix() < s.retryAfter.Load() {
+		return profile{}
+	}
+	// A user may opt out while this cold miss waits behind other lookups.
+	// Recheck consent after the limiter. Never cache a denied lookup.
+	current, err := s.db.UserByID(ctx, userID)
+	if err != nil || !current.IsActive() || !current.Ratings.UsesZnanyLekarz() {
 		return profile{}
 	}
 	p, err := fetchProfile(ctx, s.client, slug)
@@ -147,9 +156,9 @@ func watchItem(w domain.Watch) domain.AppointmentHistory {
 	return item
 }
 
-func (s *Service) ForWatch(ctx context.Context, prefs domain.RatingSettings, w domain.Watch) *domain.DoctorRating {
+func (s *Service) ForWatch(ctx context.Context, user domain.User, w domain.Watch) *domain.DoctorRating {
 	items := []domain.AppointmentHistory{watchItem(w)}
-	s.Enrich(ctx, prefs, items)
+	s.Enrich(ctx, user, items)
 	return items[0].Rating
 }
 

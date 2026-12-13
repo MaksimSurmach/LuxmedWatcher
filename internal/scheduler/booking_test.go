@@ -25,6 +25,11 @@ func (c *bookingTestClient) BookAppointment(_ context.Context, slot domain.Appoi
 func TestAutoBooksFirstSlotThatCanBeConfirmed(t *testing.T) {
 	runner, db, watch := testRunner(t, nil)
 	ctx := t.Context()
+	if _, err := db.UpdateRatings(ctx, watch.UserID, domain.RatingChanges{Enabled: new(true)}); err != nil {
+		t.Fatal(err)
+	}
+	var observed int
+	runner.ObserveDoctors = func(items []domain.Appointment) { observed = len(items) }
 	watch.NextDays, watch.AutoBook = 14, true
 	if err := db.UpdateWatch(ctx, watch); err != nil {
 		t.Fatal(err)
@@ -51,6 +56,9 @@ func TestAutoBooksFirstSlotThatCanBeConfirmed(t *testing.T) {
 	}
 	if err := runner.CheckWatch(ctx, watch); err != nil {
 		t.Fatal(err)
+	}
+	if observed != 3 {
+		t.Fatalf("auto-booking observed %d of 3 slots", observed)
 	}
 	if !slices.Equal(tried, []string{"early", "middle"}) {
 		t.Fatalf("booking order = %v", tried)

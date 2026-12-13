@@ -38,7 +38,8 @@ type dashboard struct {
 	key          ed25519.PublicKey
 	sessions     sessions
 	historyViews historyViews
-	directories  sync.Map // Latest provider selection per assigned user.
+	directoryMu  sync.Mutex
+	directories  map[int64][]providerDirectory
 	db           *storage.DB
 	browsers     map[int64]*luxmed.Browser
 	connect      func(context.Context, int64) (string, error)
@@ -317,7 +318,7 @@ func (d *dashboard) history(w http.ResponseWriter, r *http.Request, user domain.
 			visible = append(visible, items[0])
 		}
 	}
-	d.cfg.Ratings.Enrich(r.Context(), user.Ratings, visible)
+	d.cfg.Ratings.Enrich(r.Context(), user, visible)
 	slots := make([]dashboardHistory, n)
 	for i := range slots {
 		slots[i] = historySlot(visible[i])
@@ -575,7 +576,7 @@ func (d *dashboard) settings(w http.ResponseWriter, r *http.Request, user domain
 	var input struct {
 		Locale  string
 		CityID  int
-		Ratings *domain.RatingSettings
+		Ratings domain.RatingChanges
 	}
 	if !decodeDashboard(w, r, &input) {
 		return
