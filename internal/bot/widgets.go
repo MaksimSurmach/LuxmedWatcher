@@ -92,6 +92,14 @@ func validWidgetAction(action string) bool {
 	}
 	for _, prefix := range []string{"watch:pause:", "watch:resume:", "watch:show:", "watch:check:", "watch:history:", "watch:edit:", "watch:delete:"} {
 		if value, ok := strings.CutPrefix(action, prefix); ok {
+			if prefix == "watch:pause:" || prefix == "watch:resume:" {
+				raw, revision, ok := strings.Cut(value, ":")
+				v, err := strconv.ParseInt(revision, 36, 64)
+				if !ok || err != nil || v <= 0 {
+					return false
+				}
+				value = raw
+			}
 			id, err := strconv.ParseInt(value, 10, 64)
 			return err == nil && id > 0
 		}

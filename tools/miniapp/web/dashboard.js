@@ -120,7 +120,7 @@ async function api(action, data = {}, attemptID = '') {
   if (response.status === 409 && action === 'credentials') throw new DashboardError('account.login_failed');
   if (response.status === 409) throw new DashboardError('error.connect_first');
   if (response.status === 400) throw new DashboardError('error.invalid_fields');
-  if (response.status === 404 || response.status === 412) throw new DashboardError('error.stale');
+  if (response.status === 404 || response.status === 412 || response.status === 428) throw new DashboardError('error.stale');
   throw new DashboardError('error.unavailable');
 }
 
@@ -492,7 +492,7 @@ function watchCard(watch) {
 
 function setAutoBook(button, watch, enabled) {
   void run(button, async () => {
-    await api('autobook', { ID: watch.ID, Enabled: enabled });
+    await api('autobook', { ID: watch.ID, ConfigVersion: watch.ConfigVersion, Enabled: enabled });
     await update('watches');
     flash(t(enabled ? 'watches.autobook_enabled' : 'watches.autobook_disabled'));
   });
@@ -534,7 +534,8 @@ function watches() {
   }
   for (const button of main.querySelectorAll('[data-watch]')) {
     button.onclick = () => void run(button, async () => {
-      await api('status', { ID: Number(button.dataset.watch), Status: button.dataset.status });
+      const watch = items.find((item) => item.ID === Number(button.dataset.watch));
+      await api('status', { ID: watch.ID, ConfigVersion: watch.ConfigVersion, Status: button.dataset.status });
       await update('watches');
     });
   }
@@ -1144,7 +1145,7 @@ async function editor(watch, focusPicks = false) {
     <section class="step" data-step="3" hidden>
       <h2 tabindex="-1" id="summary-heading">${text('editor.summary')}</h2>
       <dl id="summary" class="summary"></dl>
-      ${state.Booking ? `<label class="option"><input type="checkbox" name="autoBook" aria-describedby="auto-book-note" ${watch?.AutoBook ? 'checked' : ''}>${text('watches.autobook_enable')}</label>
+      ${state.Booking ? `<label class="option"><input type="checkbox" name="autoBook" aria-describedby="auto-book-note">${text('watches.autobook_enable')}</label>
         <p class="muted" id="auto-book-note">${text('watches.autobook_note')}</p>` : ''}
       <div class="advanced" id="advanced" hidden>
         <div class="stack">
@@ -1549,9 +1550,20 @@ async function editor(watch, focusPicks = false) {
       const range = fields.dateMode.value === 'range';
       form.inert = true;
       try {
-        await api('watch', { ID: watch?.ID ?? 0, CityID: Number(fields.city.value), ServiceID: service.ID, DoctorID: doctor,
+        const saved = await api('watch', { ID: watch?.ID ?? 0, ConfigVersion: watch?.ConfigVersion ?? 0, ReturnVersion: true, CityID: Number(fields.city.value), ServiceID: service.ID, DoctorID: doctor,
           FacilityIDs: [...facilities], DateFrom: range ? fields.from.value : '', DateTo: range ? fields.to.value : '',
-          NextDays: range ? 0 : Number(fields.days.value), TimeWindows: windows, CheckMinutes: Number(fields.minutes.value), AutoBook: Boolean(fields.autoBook?.checked) });
+          NextDays: range ? 0 : Number(fields.days.value), TimeWindows: windows, CheckMinutes: Number(fields.minutes.value) });
+        if (fields.autoBook?.checked) {
+          try {
+            await api('autobook', { ID: saved.ID, ConfigVersion: saved.ConfigVersion, Enabled: true });
+          } catch (failure) {
+            // The search was already saved. Avoid creating a duplicate if the
+            // separate consent request lost a race or the response was lost.
+            await switchTab('watches');
+            flash(errorText(failure));
+            return;
+          }
+        }
       } finally {
         form.inert = false;
       }
@@ -1564,7 +1576,7 @@ async function editor(watch, focusPicks = false) {
   if (remove) remove.onclick = () => {
     if (!window.confirm(t('editor.confirm_delete'))) return;
     void run(remove, async () => {
-      await api('status', { ID: watch.ID, Status: 'deleted' });
+      await api('status', { ID: watch.ID, ConfigVersion: watch.ConfigVersion, Status: 'deleted' });
       await update('watches');
       flash(t('watches.deleted'));
     }, error);

@@ -206,7 +206,7 @@ func (b *Bot) NotifyAppointments(ctx context.Context, user domain.User, watch do
 	keyboard = append(keyboard,
 		[]miniAppButton{b.actionButton(user, "button.show_watch", fmt.Sprintf("watch:show:%d", watch.ID))},
 		[]miniAppButton{
-			b.actionButton(user, "button.pause", fmt.Sprintf("watch:pause:%d", watch.ID)),
+			b.actionButton(user, "button.pause", statusAction("pause", watch.ID, watch.ConfigVersion)),
 			b.actionButton(user, "button.check_again", fmt.Sprintf("watch:check:%d", watch.ID)),
 		},
 	)
@@ -299,7 +299,9 @@ func (b *Bot) handleUpdate(ctx context.Context, update tgbotapi.Update) {
 	}
 	switch command {
 	case "logout_luxmed":
-		b.db.CancelActiveCredentialAttempt(telegramID)
+		if u, err := b.db.UserByTelegramID(ctx, telegramID); err == nil {
+			b.db.CancelActiveCredentialAttempt(u.ID)
+		}
 	case "connect":
 		b.clearCredentialFlow(telegramID)
 	}
@@ -562,9 +564,9 @@ func (b *Bot) handleAction(ctx context.Context, telegramID int64, data string, a
 	}
 	credentialMode, revisions := credentialButton(data)
 	switch {
-	case data == "autobook:toggle":
+	case strings.HasPrefix(data, "autobook:toggle:"):
 		state := b.getFlow(user.TelegramUserID)
-		if state != nil && state.Kind == flowWatchConfirm {
+		if state != nil && state.Kind == flowWatchConfirm && data == "autobook:toggle:"+state.Confirmation {
 			state.Watch.AutoBook = !state.Watch.AutoBook
 			b.previewWatch(ctx, user, state, time.Duration(state.Watch.CheckIntervalSeconds)*time.Second)
 		}
@@ -1724,7 +1726,8 @@ func (b *Bot) handleWatchAction(ctx context.Context, user domain.User, data stri
 		return
 	}
 	confirmation := parts[1] == "deleteyes" || parts[1] == "keep"
-	if confirmation != (len(parts) == 4) {
+	if (confirmation || parts[1] == "pause" || parts[1] == "resume") != (len(parts) == 4) {
+		b.send(user, b.catalog.T(user.Locale, "watch.step_expired"), mainKeyboard(b.catalog, user.Locale))
 		return
 	}
 	id, err := strconv.ParseInt(parts[2], 10, 64)
@@ -1736,20 +1739,22 @@ func (b *Bot) handleWatchAction(ctx context.Context, user domain.User, data stri
 		b.send(user, b.catalog.T(user.Locale, "errors.no_watches"), mainKeyboard(b.catalog, user.Locale))
 		return
 	}
+	if len(parts) == 4 {
+		raw, _, _ := strings.Cut(parts[3], ".")
+		version, err := strconv.ParseInt(raw, 36, 64)
+		if err != nil || version != watch.ConfigVersion {
+			b.send(user, b.catalog.T(user.Locale, "watch.step_expired"), mainKeyboard(b.catalog, user.Locale))
+			return
+		}
+	}
 	var state domain.WatchStatus
 	switch parts[1] {
 	case "pause":
 		state = domain.WatchStatusPaused
 	case "resume":
-		if err := b.checkWatchAccount(ctx, user); err != nil {
-			key := accountCheckMessage(err)
-			markup := b.withAccountRecovery(user, key, watchKeyboard(b.catalog, user.Locale, watch))
-			b.send(user, b.catalog.T(user.Locale, key), markup)
-			return
-		}
 		state = domain.WatchStatusActive
 	case "delete":
-		challenge := fmt.Sprintf("%d:%s", id, randomCode())
+		challenge := fmt.Sprintf("%d:%s.%s", id, strconv.FormatInt(watch.ConfigVersion, 36), randomCode()[:12])
 		b.deletePrompts.Store(user.TelegramUserID, challenge)
 		b.send(user, b.catalog.T(user.Locale, "watch.delete_confirm", procedures.WatchTitle(watch)), tgbotapi.NewInlineKeyboardMarkup(tgbotapi.NewInlineKeyboardRow(
 			tgbotapi.NewInlineKeyboardButtonData(b.catalog.T(user.Locale, "button.keep"), "watch:keep:"+challenge),
@@ -1795,20 +1800,21 @@ func (b *Bot) handleWatchAction(ctx context.Context, user domain.User, data stri
 	default:
 		return
 	}
-	if state == domain.WatchStatusActive {
-		err = b.db.ResumeWatchForMode(ctx, user, id)
-	} else {
-		err = b.db.SetUserWatchStatus(ctx, user.ID, id, state)
-	}
-	if err != nil {
-		b.send(user, b.catalog.T(user.Locale, "errors.generic"), nil)
+	if err := b.watchService().SetStatus(ctx, user, id, watch.ConfigVersion, state); err != nil {
+		if state == domain.WatchStatusActive {
+			key := accountCheckMessage(err)
+			markup := b.withAccountRecovery(user, key, watchKeyboard(b.catalog, user.Locale, watch))
+			b.send(user, b.catalog.T(user.Locale, key), markup)
+		} else {
+			b.send(user, b.catalog.T(user.Locale, "watch.step_expired"), mainKeyboard(b.catalog, user.Locale))
+		}
 		return
 	}
 	key := map[domain.WatchStatus]string{domain.WatchStatusPaused: "watch.paused", domain.WatchStatusActive: "watch.resumed", domain.WatchStatusDeleted: "watch.deleted"}[state]
 	markup := mainKeyboard(b.catalog, user.Locale)
 	if state == domain.WatchStatusPaused {
 		markup = tgbotapi.NewInlineKeyboardMarkup(tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData(b.catalog.T(user.Locale, "button.resume"), fmt.Sprintf("watch:resume:%d", id)),
+			tgbotapi.NewInlineKeyboardButtonData(b.catalog.T(user.Locale, "button.resume"), statusAction("resume", id, watch.ConfigVersion+1)),
 			tgbotapi.NewInlineKeyboardButtonData(b.catalog.T(user.Locale, "button.my_watches"), "watches"),
 		))
 	}

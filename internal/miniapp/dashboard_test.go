@@ -77,7 +77,7 @@ func TestDashboardUsesTelegramIdentityAndExistingUserData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	browsers := map[int64]*luxmed.Browser{owner.TelegramUserID: {}, other.TelegramUserID: browser}
+	browsers := map[int64]*luxmed.Browser{owner.TelegramUserID: browser, other.TelegramUserID: browser}
 	runner := scheduler.NewRunner(db, nil, nil, 2*time.Minute, time.Hour, false)
 	runner.UseBrowsers(browsers)
 	d := &dashboard{db: db, key: pub, sessions: newSessions(),
@@ -427,7 +427,7 @@ func TestDashboardUsesTelegramIdentityAndExistingUserData(t *testing.T) {
 		}
 
 		if status == domain.WatchStatusPaused {
-			body := fmt.Sprintf(`{"ID":%d,"Status":"active"}`, otherWatch)
+			body := fmt.Sprintf(`{"ID":%d,"Status":"active","ConfigVersion":%d}`, otherWatch, saved.ConfigVersion)
 			request("status", body, origin, otherToken, http.StatusNoContent)
 			saved, err = db.Watch(ctx, otherWatch)
 			if err != nil || saved.Status != domain.WatchStatusActive || saved.LastError != "" {
@@ -467,7 +467,11 @@ func TestDashboardUsesTelegramIdentityAndExistingUserData(t *testing.T) {
 	if err != nil || episodeID == "" {
 		t.Fatalf("expected an open episode: %q, %v", episodeID, err)
 	}
-	request("status", fmt.Sprintf(`{"ID":%d,"Status":"deleted"}`, otherWatch), origin, otherToken, http.StatusNoContent)
+	toDelete, err := db.Watch(ctx, otherWatch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request("status", fmt.Sprintf(`{"ID":%d,"Status":"deleted","ConfigVersion":%d}`, otherWatch, toDelete.ConfigVersion), origin, otherToken, http.StatusNoContent)
 	for _, endpoint := range []struct{ name, statusField string }{
 		{"load", "AccountStatus"},
 		{"account", "state"},
@@ -502,16 +506,26 @@ func TestDashboardUsesTelegramIdentityAndExistingUserData(t *testing.T) {
 	}
 	id := view.Watches[0].ID
 	request("status", fmt.Sprintf(`{"ID":%d,"Status":"deleted"}`, otherWatch), origin, token, http.StatusNotFound)
-	request("status", fmt.Sprintf(`{"ID":%d,"Status":"paused"}`, id), origin, token, http.StatusNoContent)
-	request("watch", fmt.Sprintf(`{"ID":%d,"CityID":1,"ServiceID":2,"NextDays":7,"CheckMinutes":10}`, id), origin, token, http.StatusNoContent)
+	request("status", fmt.Sprintf(`{"ID":%d,"Status":"paused","ConfigVersion":1}`, id), origin, token, http.StatusNoContent)
+	request("watch", fmt.Sprintf(`{"ID":%d,"ConfigVersion":2,"CityID":1,"ServiceID":2,"NextDays":7,"CheckMinutes":10}`, id), origin, token, http.StatusNoContent)
 	watch, err := db.Watch(ctx, id)
 	if err != nil || watch.Status != domain.WatchStatusPaused || watch.NextDays != 7 {
 		t.Fatalf("editing a paused watch: %+v, %v", watch, err)
 	}
-	request("status", fmt.Sprintf(`{"ID":%d,"Status":"active"}`, id), origin, token, http.StatusNoContent)
+	request("status", fmt.Sprintf(`{"ID":%d,"Status":"active","ConfigVersion":3}`, id), origin, token, http.StatusNoContent)
 	watch, err = db.Watch(ctx, id)
 	if err != nil || watch.Status != domain.WatchStatusActive {
 		t.Fatalf("Mini App did not resume the Chrome watch locally: %+v, %v", watch, err)
+	}
+	// A stale browser must not authorize booking again after another client withdraws it.
+	request("autobook", fmt.Sprintf(`{"ID":%d,"ConfigVersion":4,"Enabled":true}`, id), origin, token, http.StatusNoContent)
+	request("autobook", fmt.Sprintf(`{"ID":%d,"ConfigVersion":5,"Enabled":false}`, id), origin, token, http.StatusNoContent)
+	request("watch", fmt.Sprintf(`{"ID":%d,"CityID":1,"ServiceID":2,"NextDays":14,"CheckMinutes":10,"AutoBook":true}`, id), origin, token, http.StatusPreconditionRequired)
+	request("watch", fmt.Sprintf(`{"ID":%d,"ConfigVersion":5,"CityID":1,"ServiceID":2,"NextDays":14,"CheckMinutes":10}`, id), origin, token, http.StatusPreconditionFailed)
+	request("autobook", fmt.Sprintf(`{"ID":%d,"ConfigVersion":5,"Enabled":true}`, id), origin, token, http.StatusPreconditionFailed)
+	watch, err = db.Watch(ctx, id)
+	if err != nil || watch.AutoBook || watch.NextDays != 7 || watch.ConfigVersion != 6 {
+		t.Fatalf("stale edit restored consent or changed filters: %+v, %v", watch, err)
 	}
 	item := domain.Appointment{Fingerprint: "slot", DateTime: time.Now().AddDate(0, 0, 1), ServiceName: "Konsultacja okulistyczna  - bez badania dna oka", RawPayload: "private record"}
 	if _, _, err := db.UpsertAppointmentHistory(ctx, id, item); err != nil {

@@ -68,7 +68,7 @@ def history(scenario, body):
                 Slots=groups.get(day, []) if requested else slots(scenario), More=False)
 
 def watches(scenario):
-    base = dict(ID=1, Name='Echo serca', ServiceID=11, ServiceName='Echo serca (USG serca)', CityID=1, CityName='Warszawa', Status='active',
+    base = dict(ID=1, ConfigVersion=1, Name='Echo serca', ServiceID=11, ServiceName='Echo serca (USG serca)', CityID=1, CityName='Warszawa', Status='active',
                 NextDays=14, DateFrom=None, DateTo=None, DoctorName='', TimeWindows=[], CheckIntervalSeconds=600,
                 LastCheckedAt=day(0, 12, 0), LastSuccessAt=day(0, 12, 0), LastError='')
     if scenario == 'long':
@@ -101,8 +101,9 @@ def reminders(body):
 
 def save_watch(body):
     data = json.loads(body)
-    AUTOBOOK[data.get('ID') or 1] = bool(data.get('AutoBook'))
-    return {}
+    watch_id = data.get('ID') or 1
+    AUTOBOOK[watch_id] = False
+    return dict(ID=watch_id, ConfigVersion=data.get('ConfigVersion', 0) + 1)
 
 def autobook(body):
     data = json.loads(body or b'{}')

@@ -50,7 +50,17 @@ func TestControlScopesReadsAndChangesToAssignedUser(t *testing.T) {
 	}
 	ownID, otherID := createWatch(owner, "owner-watch"), createWatch(other, "other-watch")
 	key := strings.Repeat("9a", 32)
-	browsers := map[int64]*luxmed.Browser{10: {}, 20: {}, 30: {}}
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/session" {
+			t.Errorf("unexpected portal call %s", r.URL.Path)
+		}
+	}))
+	t.Cleanup(worker.Close)
+	browser, err := luxmed.NewBrowser(worker.URL, "http://localhost:18769")
+	if err != nil {
+		t.Fatal(err)
+	}
+	browsers := map[int64]*luxmed.Browser{10: browser, 20: {}, 30: {}}
 	runner := scheduler.NewRunner(db, nil, nil, 0, 0, false)
 	runner.UseBrowsers(browsers)
 	handler := Control(DashboardConfig{MinimumInterval: 2 * time.Minute}, db, browsers, owner.TelegramUserID, key, runner)
@@ -83,7 +93,11 @@ func TestControlScopesReadsAndChangesToAssignedUser(t *testing.T) {
 	}
 	status := func(id int64, value string, want int) {
 		t.Helper()
-		req("POST", "/v1/searches/status", key, fmt.Sprintf(`{"ID":%d,"Status":%q}`, id, value), want)
+		current, err := db.Watch(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req("POST", "/v1/searches/status", key, fmt.Sprintf(`{"ID":%d,"Status":%q,"ConfigVersion":%d}`, id, value, current.ConfigVersion), want)
 	}
 	status(otherID, "paused", http.StatusNotFound)
 	status(ownID, "deleted", http.StatusBadRequest)
@@ -102,5 +116,16 @@ func TestControlScopesReadsAndChangesToAssignedUser(t *testing.T) {
 	if err != nil || user.Locale != "uk" || user.PreferredCityID == nil || *user.PreferredCityID != 1 {
 		t.Fatalf("updated preferences: %+v, %v", user, err)
 	}
+	req("POST", "/v1/searches", key, `{"CityID":1,"ServiceID":2,"NextDays":7,"CheckMinutes":5,"AutoBook":true}`, http.StatusPreconditionRequired)
+	if err := db.SetWatchAutoBook(ctx, owner.ID, ownID, watch.ConfigVersion, true); err != nil {
+		t.Fatal(err)
+	}
+	status(ownID, "paused", http.StatusNoContent)
+	status(ownID, "active", http.StatusForbidden)
+	armed, err := db.Watch(ctx, ownID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req("POST", "/v1/searches", key, fmt.Sprintf(`{"ID":%d,"ConfigVersion":%d,"CityID":1,"ServiceID":2,"NextDays":7,"CheckMinutes":5}`, ownID, armed.ConfigVersion), http.StatusForbidden)
 	req("POST", "/v1/connect", key, "{}", http.StatusNotFound)
 }

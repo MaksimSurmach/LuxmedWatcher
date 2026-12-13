@@ -11,8 +11,9 @@ import (
 )
 
 type bookingInput struct {
-	ID      int64
-	Enabled bool
+	ConfigVersion int64
+	ID            int64
+	Enabled       bool
 }
 
 func readBookingInput(w http.ResponseWriter, r *http.Request) (bookingInput, bool) {
@@ -50,7 +51,7 @@ func (d *dashboard) book(w http.ResponseWriter, r *http.Request, user domain.Use
 func (d *dashboard) autoBook(w http.ResponseWriter, r *http.Request, user domain.User) {
 	input, ok := readBookingInput(w, r)
 	if ok {
-		dashboardResult(w, nil, d.db.SetWatchAutoBook(r.Context(), user.ID, input.ID, input.Enabled))
+		dashboardResult(w, nil, d.watchService().SetAutoBook(r.Context(), user, input.ID, input.ConfigVersion, input.Enabled))
 	}
 }
 

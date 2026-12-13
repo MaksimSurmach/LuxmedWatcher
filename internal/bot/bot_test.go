@@ -351,15 +351,15 @@ func TestWatchConfirmationAndResumeUseLocalAccountWithoutChrome(t *testing.T) {
 	}
 	b.setFlow(user.TelegramUserID, &flow{
 		Kind: flowWatchConfirm, Confirmation: "confirm",
-		Watch: domain.Watch{UserID: user.ID, CityID: 1, ServiceID: 2},
+		Watch: domain.Watch{UserID: user.ID, CityID: 1, ServiceID: 2, NextDays: 7, CheckIntervalSeconds: 600},
 	})
 	b.finishWatch(ctx, user, "confirm")
 	watches, err := b.db.WatchesByUser(ctx, user.ID)
 	if err != nil || len(watches) != 1 {
 		t.Fatalf("confirmation failed with an existing local account: %v", err)
 	}
-	b.handleWatchAction(ctx, user, fmt.Sprintf("watch:pause:%d", watches[0].ID))
-	b.handleWatchAction(ctx, user, fmt.Sprintf("watch:resume:%d", watches[0].ID))
+	b.handleWatchAction(ctx, user, statusAction("pause", watches[0].ID, 1))
+	b.handleWatchAction(ctx, user, statusAction("resume", watches[0].ID, 2))
 	watch, err := b.db.Watch(ctx, watches[0].ID)
 	if err != nil || watch.Status != domain.WatchStatusActive {
 		t.Fatalf("search did not resume: status=%s err=%v", watch.Status, err)
@@ -1280,12 +1280,12 @@ func TestResumeWatchUsesSavedLoginWithChromeConfigured(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.handleWatchAction(ctx, user, fmt.Sprintf("watch:resume:%d", id))
+	b.handleWatchAction(ctx, user, statusAction("resume", id, 1))
 	watch, err := b.db.Watch(ctx, id)
 	if err != nil || watch.Status != domain.WatchStatusActive {
 		t.Fatalf("saved-login search did not resume locally: status=%s err=%v", watch.Status, err)
 	}
-	watch.CityID, watch.ServiceID, watch.NextDays = 1, 2, 7
+	watch.CityID, watch.ServiceID, watch.NextDays, watch.CheckIntervalSeconds = 1, 2, 7, 600
 	b.setFlow(user.TelegramUserID, &flow{Kind: flowWatchConfirm, Watch: watch, Confirmation: "confirm"})
 	b.finishWatch(ctx, user, "confirm")
 	updated, err := b.db.Watch(ctx, id)
@@ -1516,7 +1516,7 @@ func TestChromeReconnectPreservesPendingWatchConfirmation(t *testing.T) {
 	runner := scheduler.NewRunner(b.db, b.cryptor, nil, time.Minute, time.Hour, false)
 	runner.UseBrowsers(b.cfg.Browsers)
 	b.SetRunner(runner)
-	watch := domain.Watch{UserID: user.ID, CityID: 5, ServiceID: 6, NextDays: 7}
+	watch := domain.Watch{UserID: user.ID, CityID: 5, ServiceID: 6, NextDays: 7, CheckIntervalSeconds: 600}
 	b.setFlow(user.TelegramUserID, &flow{Kind: flowWatchConfirm, Watch: watch, Confirmation: "draft"})
 	b.handleAction(ctx, user.TelegramUserID, "confirm:draft", nil)
 	if saved, err := b.db.WatchesByUser(ctx, user.ID); err != nil || len(saved) != 0 {
@@ -1749,7 +1749,7 @@ func TestTelegramPasswordReconnectPreservesPendingWatchConfirmation(t *testing.T
 	}
 	b.cfg.Browsers = map[int64]*luxmed.Browser{user.TelegramUserID: browser}
 	b.newClient = func(bool) luxmed.Client { return authClient{} }
-	watch := domain.Watch{UserID: user.ID, CityID: 5, ServiceID: 6, NextDays: 7}
+	watch := domain.Watch{UserID: user.ID, CityID: 5, ServiceID: 6, NextDays: 7, CheckIntervalSeconds: 600}
 	b.setFlow(user.TelegramUserID, &flow{Kind: flowWatchConfirm, Watch: watch, Confirmation: "draft"})
 	b.handleAction(ctx, user.TelegramUserID, "confirm:draft", nil)
 	if watches, err := b.db.WatchesByUser(ctx, user.ID); err != nil || len(watches) != 0 {

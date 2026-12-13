@@ -20,6 +20,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
 	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
 )
 
 const dashboardPrefix = "/api/dashboard/"
@@ -34,6 +35,7 @@ type DashboardConfig struct {
 }
 
 type dashboard struct {
+	restricted   bool
 	cfg          DashboardConfig
 	key          ed25519.PublicKey
 	sessions     sessions
@@ -606,10 +608,19 @@ func (d *dashboard) status(w http.ResponseWriter, r *http.Request, user domain.U
 	d.setStatus(w, r, user, true)
 }
 
+func (d *dashboard) watchService() watches.Service {
+	service := watches.Service{Store: d.db, MinimumInterval: d.cfg.MinimumInterval, Limited: d.restricted}
+	if d.runner != nil {
+		service.CheckAccount = d.runner.CheckWatchAccount
+	}
+	return service
+}
+
 func (d *dashboard) setStatus(w http.ResponseWriter, r *http.Request, user domain.User, allowDelete bool) {
 	var input struct {
-		ID     int64
-		Status domain.WatchStatus
+		ID            int64
+		ConfigVersion int64
+		Status        domain.WatchStatus
 	}
 	if !decodeDashboard(w, r, &input) {
 		return
@@ -619,7 +630,7 @@ func (d *dashboard) setStatus(w http.ResponseWriter, r *http.Request, user domai
 		reply(w, http.StatusBadRequest, nil)
 		return
 	}
-	dashboardResult(w, nil, d.db.SetUserWatchStatus(r.Context(), user.ID, input.ID, input.Status))
+	dashboardResult(w, nil, d.watchService().SetStatus(r.Context(), user, input.ID, input.ConfigVersion, input.Status))
 }
 
 func (d *dashboard) providersForUser(ctx context.Context, user domain.User, cityID, serviceID int) (domain.DoctorsAndFacilities, error) {
@@ -735,7 +746,7 @@ func (d *dashboard) forgetCredentials(w http.ResponseWriter, r *http.Request, us
 		return
 	}
 	if token != "" {
-		choice := d.db.SelectBrowserLogin(user.TelegramUserID, token, revisions, true)
+		choice := d.db.SelectBrowserLogin(user.ID, token, revisions, true)
 		dashboardResult(w, nil, d.db.ChooseBrowserLogin(r.Context(), user, choice))
 		return
 	}
@@ -766,8 +777,8 @@ func (d *dashboard) browserLogin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	attempt := d.db.SelectBrowserLogin(id, token, revisions, false)
 	d.withUser(func(w http.ResponseWriter, r *http.Request, user domain.User) {
+		attempt := d.db.SelectBrowserLogin(user.ID, token, revisions, false)
 		d.openBrowser(w, r, user, attempt)
 	}, func(*http.Request) (int64, bool) { return id, true })(w, r)
 }
@@ -816,9 +827,15 @@ func decodeDashboard(w http.ResponseWriter, r *http.Request, target any) bool {
 
 func dashboardResult(w http.ResponseWriter, value any, err error) {
 	switch {
-	case errors.Is(err, storage.ErrCredentialsChanged):
+	case errors.Is(err, watches.ErrInvalid):
+		reply(w, http.StatusBadRequest, nil)
+	case errors.Is(err, watches.ErrForbidden):
+		reply(w, http.StatusForbidden, nil)
+	case errors.Is(err, watches.ErrVersionRequired):
+		reply(w, http.StatusPreconditionRequired, nil)
+	case errors.Is(err, storage.ErrCredentialsChanged), errors.Is(err, watches.ErrStale):
 		reply(w, http.StatusPreconditionFailed, nil)
-	case errors.Is(err, sql.ErrNoRows):
+	case errors.Is(err, sql.ErrNoRows), errors.Is(err, watches.ErrNotFound):
 		reply(w, http.StatusNotFound, nil)
 	case errors.Is(err, luxmed.ErrUnavailable):
 		reply(w, http.StatusServiceUnavailable, nil)
@@ -839,22 +856,28 @@ func dashboardResult(w http.ResponseWriter, value any, err error) {
 }
 
 type watchInput struct {
-	ID           int64
-	CityID       int
-	ServiceID    int
-	DoctorID     int
-	FacilityIDs  []int
-	DateFrom     string
-	DateTo       string
-	NextDays     int
-	TimeWindows  []domain.TimeWindow
-	CheckMinutes int
-	AutoBook     *bool
+	ID            int64
+	CityID        int
+	ServiceID     int
+	DoctorID      int
+	FacilityIDs   []int
+	DateFrom      string
+	DateTo        string
+	NextDays      int
+	TimeWindows   []domain.TimeWindow
+	CheckMinutes  int
+	ConfigVersion int64
+	ReturnVersion bool
+	AutoBook      *bool // Reject legacy consent embedded in filter forms.
 }
 
 func (d *dashboard) saveWatch(w http.ResponseWriter, r *http.Request, user domain.User) {
 	var input watchInput
 	if !decodeDashboard(w, r, &input) {
+		return
+	}
+	if input.AutoBook != nil {
+		reply(w, http.StatusPreconditionRequired, nil)
 		return
 	}
 	watch, ok := input.schedule(d.cfg.MinimumInterval, time.Now())
@@ -866,13 +889,17 @@ func (d *dashboard) saveWatch(w http.ResponseWriter, r *http.Request, user domai
 	var previous domain.Watch
 	if input.ID != 0 {
 		var err error
-		previous, err = d.db.Watch(ctx, input.ID)
+		previous, err = d.watchService().Get(ctx, user, input.ID)
 		if err != nil {
 			dashboardResult(w, nil, err)
 			return
 		}
-		if previous.UserID != user.ID || previous.Status == domain.WatchStatusDeleted {
-			reply(w, http.StatusNotFound, nil)
+		if input.ConfigVersion <= 0 {
+			dashboardResult(w, nil, watches.ErrVersionRequired)
+			return
+		}
+		if input.ConfigVersion != previous.ConfigVersion {
+			dashboardResult(w, nil, watches.ErrStale)
 			return
 		}
 	}
@@ -887,10 +914,7 @@ func (d *dashboard) saveWatch(w http.ResponseWriter, r *http.Request, user domai
 		return
 	}
 	watch.ID, watch.UserID, watch.Name = input.ID, user.ID, service.Name+" · "+city.Name
-	watch.AutoBook = previous.AutoBook
-	if d.runner != nil && input.AutoBook != nil {
-		watch.AutoBook = *input.AutoBook
-	}
+	watch.ConfigVersion = input.ConfigVersion
 	watch.CityID, watch.CityName = city.ID, city.Name
 	watch.ServiceID, watch.ServiceName = service.ID, service.Name
 	watch.DoctorMode, watch.FacilityMode = domain.DoctorModeAny, domain.FacilityModeAll
@@ -913,9 +937,15 @@ func (d *dashboard) saveWatch(w http.ResponseWriter, r *http.Request, user domai
 		}
 	}
 	if input.ID == 0 {
-		_, err = d.db.CreateWatch(ctx, watch)
+		watch.ID, err = d.watchService().Create(ctx, user, watch)
 	} else {
-		err = d.db.UpdateWatch(ctx, watch)
+		err = d.watchService().UpdateFilters(ctx, user, watch)
+	}
+	if input.ReturnVersion && err == nil {
+		// Return the exact version just committed. Re-reading could report
+		// another client's edit as the version approved in this form.
+		dashboardResult(w, map[string]int64{"ID": watch.ID, "ConfigVersion": watch.ConfigVersion + 1}, nil)
+		return
 	}
 	dashboardResult(w, nil, err)
 }
@@ -965,46 +995,22 @@ func (input watchInput) applyProviders(watch *domain.Watch, data domain.DoctorsA
 
 func (input watchInput) schedule(minimum time.Duration, now time.Time) (domain.Watch, bool) {
 	var watch domain.Watch
-	if input.ID < 0 || input.CityID < 1 || input.ServiceID < 1 || input.DoctorID < 0 ||
-		input.CheckMinutes < 1 || input.CheckMinutes > 1440 || time.Duration(input.CheckMinutes)*time.Minute < minimum ||
-		len(input.FacilityIDs) > 30 || len(input.TimeWindows) > 7 {
+	if input.ID < 0 || input.CheckMinutes < 1 || input.CheckMinutes > 1440 || input.DoctorID < 0 {
 		return watch, false
-	}
-	seen := make(map[int]bool)
-	for _, id := range input.FacilityIDs {
-		if id < 1 || seen[id] {
-			return watch, false
-		}
-		seen[id] = true
 	}
 	watch.CheckIntervalSeconds = input.CheckMinutes * 60
 	if input.DateFrom != "" || input.DateTo != "" {
-		loc := luxmed.Location()
-		today := now.In(loc)
-		today = time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, loc)
-		from, firstErr := time.ParseInLocation(time.DateOnly, input.DateFrom, loc)
-		to, lastErr := time.ParseInLocation(time.DateOnly, input.DateTo, loc)
-		if firstErr != nil || lastErr != nil || to.Before(today) || to.Before(from) || to.After(today.AddDate(0, 0, 90)) {
+		from, e1 := time.ParseInLocation(time.DateOnly, input.DateFrom, luxmed.Location())
+		to, e2 := time.ParseInLocation(time.DateOnly, input.DateTo, luxmed.Location())
+		if e1 != nil || e2 != nil {
 			return watch, false
 		}
 		watch.DateFrom, watch.DateTo = &from, &to
-	} else {
-		if input.NextDays < 1 || input.NextDays > 90 {
-			return watch, false
-		}
-		watch.NextDays = input.NextDays
 	}
-	days := [8]bool{}
-	for _, window := range input.TimeWindows {
-		_, firstErr := time.Parse("15:04", window.From)
-		_, lastErr := time.Parse("15:04", window.To)
-		if window.Weekday < 0 || window.Weekday > 7 || days[window.Weekday] ||
-			window.Weekday == 0 && len(input.TimeWindows) > 1 || firstErr != nil || lastErr != nil ||
-			len(window.From) != 5 || len(window.To) != 5 || window.From > window.To {
-			return watch, false
-		}
-		days[window.Weekday] = true
-	}
-	watch.TimeWindows = input.TimeWindows
-	return watch, true
+	watch.NextDays, watch.TimeWindows = input.NextDays, input.TimeWindows
+	// Validate the submitted IDs before making any portal calls. Only the
+	// resolved provider names and IDs are persisted below.
+	filters := watch
+	filters.CityID, filters.ServiceID, filters.FacilityIDs = input.CityID, input.ServiceID, input.FacilityIDs
+	return watch, watches.ValidFilters(filters, minimum, now)
 }
