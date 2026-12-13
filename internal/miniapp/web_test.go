@@ -281,7 +281,7 @@ func TestWebViewerStopsOnRevocation(t *testing.T) {
 	a := &app{client: core.Client(), config: Config{DashboardAPI: core.URL}}
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
-	go a.guardViewer(ctx, stop, "session", "proof", &worker{}, time.Millisecond)
+	go a.guardViewer(ctx, stop, "session", viewerProof{binding: "proof"}, &worker{}, time.Millisecond)
 	select {
 	case <-ctx.Done():
 	case <-time.After(3 * time.Second):

@@ -237,7 +237,7 @@ func TestSharedViewerAnnouncesCDPAndUsesPrivateWorkerScope(t *testing.T) {
 	}
 	a.workers[12].launch = newTicket(time.Minute)
 	res := httptest.NewRecorder()
-	a.exchange(res, httptest.NewRequest(http.MethodPost, "/api/session", nil), 12, a.workers[12].launch.token, func() int { return http.StatusNoContent })
+	a.exchange(res, 12, a.workers[12].launch.token, viewerProof{telegramID: 12})
 	var body struct{ ViewerToken, Transport string }
 	if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil || body.Transport != "cdp" {
 		t.Fatalf("expected CDP session response: %s", res.Body)
