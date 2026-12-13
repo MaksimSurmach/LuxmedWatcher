@@ -17,8 +17,9 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
-	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 )
 
 var (
@@ -1229,3 +1230,6 @@ func parseClockMinutes(value string) (int, bool) {
 
 	return parsed.Hour()*60 + parsed.Minute(), true
 }
+
+// UsePortal sets the password-mode client factory before accepting tasks.
+func (r *Runner) UsePortal(factory portal.Factory) { r.newClient = factory }
