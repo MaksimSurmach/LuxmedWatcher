@@ -4,18 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 )
 
 var errAutoBooked = errors.New("watch completed by automatic booking")
-
-type appointmentBooker interface {
-	BookAppointment(context.Context, domain.Appointment) (string, error)
-}
 
 func (r *Runner) BookSlot(ctx context.Context, user domain.User, slotID int64) (domain.Booking, bool, error) {
 	var state *accountCheck
@@ -103,7 +101,7 @@ func (r *Runner) BookSlot(ctx context.Context, user domain.User, slotID int64) (
 }
 
 func (r *Runner) bookSlot(ctx context.Context, user domain.User, watch domain.Watch, slot domain.AppointmentHistory, fresh domain.Appointment, client luxmed.Client, state *accountCheck, automatic bool) (domain.Booking, bool, error) {
-	booker, ok := client.(appointmentBooker)
+	booker, ok := client.(portal.Booker)
 	if !ok || len(fresh.BookingDetails) == 0 {
 		return domain.Booking{}, false, luxmed.ErrBookingInPortal
 	}
@@ -130,30 +128,34 @@ func (r *Runner) bookSlot(ctx context.Context, user domain.User, watch domain.Wa
 	r.noteAccessFailure(state, bookErr)
 	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	switch {
-	case errors.Is(bookErr, luxmed.ErrBookingUnknown) || bookErr == nil:
-		if err := r.db.FinishBooking(record, booking, watch, id, time.Now().UTC()); err != nil {
-			return domain.Booking{}, false, errors.Join(luxmed.ErrBookingUnknown, err)
-		}
-		if r.dispatcher != nil {
-			r.dispatcher.Wake()
-		}
-		if id == "" {
-			booking.Status = "unknown"
-		} else {
-			booking.Status, booking.Reminders = "confirmed", automatic
-		}
-		return booking, false, nil
-	default:
+	// Only explicit evidence that no booking was made can release the claim.
+	// A generic timeout or conflicting ID and error must never cause a retry.
+	if id == "" && !errors.Is(bookErr, portal.ErrBookingUnknown) &&
+		(errors.Is(bookErr, portal.ErrBookingNotSent) || errors.Is(bookErr, portal.ErrSlotTaken) || errors.Is(bookErr, portal.ErrBookingInPortal)) {
 		rejection := store.BookingRetryable
 		switch {
-		case errors.Is(bookErr, luxmed.ErrSlotTaken):
+		case errors.Is(bookErr, portal.ErrSlotTaken):
 			rejection = store.BookingSlotTaken
-		case errors.Is(bookErr, luxmed.ErrPortalOnlySlot):
+		case errors.Is(bookErr, portal.ErrPortalOnlySlot):
 			rejection = store.BookingRequiresPortal
 		}
 		return domain.Booking{}, false, errors.Join(bookErr, r.db.RejectBooking(record, booking, rejection))
 	}
+	if bookErr != nil || strings.TrimSpace(id) == "" {
+		id = ""
+	}
+	if err := r.db.FinishBooking(record, booking, watch, id, time.Now().UTC()); err != nil {
+		return domain.Booking{}, false, errors.Join(portal.ErrBookingUnknown, err)
+	}
+	if r.dispatcher != nil {
+		r.dispatcher.Wake()
+	}
+	if id == "" {
+		booking.Status = "unknown"
+	} else {
+		booking.Status, booking.Reminders = "confirmed", automatic
+	}
+	return booking, false, nil
 }
 
 func (r *Runner) autoBook(ctx context.Context, user domain.User, watch domain.Watch, slots []domain.Appointment, client luxmed.Client, state *accountCheck) error {

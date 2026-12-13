@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 	"maps"
 	randv2 "math/rand/v2"
 	"net/url"
@@ -20,6 +19,7 @@ import (
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 )
 
 const (
@@ -30,9 +30,6 @@ const (
 	dateFormat           = "2006-01-02"
 	wallTime             = "2006-01-02T15:04:05"
 )
-
-// ErrPartialResults means that any returned slots were verified but some requested days were not.
-var ErrPartialResults = errors.New("luxmed search has incomplete coverage")
 
 var warsaw = model.Location()
 

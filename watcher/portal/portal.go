@@ -3,9 +3,10 @@ package portal
 
 import (
 	"context"
+	"time"
+
 	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
 	domain "github.com/maksimsurmach/luxmed-watcher/watcher/model"
-	"time"
 )
 
 type Credentials = access.Credentials
@@ -32,6 +33,11 @@ type Client interface {
 	GetDoctorsAndFacilities(ctx context.Context, cityID int, serviceID int) (domain.DoctorsAndFacilities, error)
 }
 
+// Booker is an optional capability. Return a nonempty provider ID and nil
+// on confirmation. For a definitive refusal return ErrSlotTaken or
+// ErrBookingInPortal. Wrap ErrBookingNotSent only for proven pre-send failures.
+// Any other failure, an empty success ID, or conflicting evidence will hold
+// the attempt as unknown and prevent automatic resubmission.
 type Booker interface {
 	BookAppointment(context.Context, domain.Appointment) (string, error)
 }
