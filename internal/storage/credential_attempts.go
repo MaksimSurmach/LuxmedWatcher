@@ -17,8 +17,8 @@ import (
 var ErrCredentialAttemptBusy = errors.New("credential verification is already in progress")
 
 type credentialAttemptKey struct {
-	telegramID int64
-	id         string
+	userID int64
+	id     string
 }
 
 type credentialOwner struct {
@@ -49,7 +49,7 @@ type credentialCandidate struct {
 // ChromeChoice captures the attempt visible to the requesting interface before
 // acknowledging the action or waiting for the database.
 type ChromeChoice struct {
-	telegramID int64
+	userID     int64
 	state      *credentialOwner
 	generation uint64
 	attempt    *CredentialAttempt
@@ -58,11 +58,11 @@ type ChromeChoice struct {
 	switchMode bool
 }
 
-func (db *DB) credentialOwner(telegramID int64) *credentialOwner {
-	if state, ok := db.credentialOwners.Load(telegramID); ok {
+func (db *DB) credentialOwner(userID int64) *credentialOwner {
+	if state, ok := db.credentialOwners.Load(userID); ok {
 		return state.(*credentialOwner)
 	}
-	state, _ := db.credentialOwners.LoadOrStore(telegramID, &credentialOwner{})
+	state, _ := db.credentialOwners.LoadOrStore(userID, &credentialOwner{})
 	return state.(*credentialOwner)
 }
 
@@ -70,12 +70,12 @@ func (db *DB) StartCredentialAttempt(ctx context.Context, user domain.User, id s
 	if id == "" {
 		id = rand.Text()
 	}
-	telegramID := user.TelegramUserID
-	state := db.credentialOwner(telegramID)
+	userID := user.ID
+	state := db.credentialOwner(userID)
 	state.mu.Lock()
 	defer state.mu.Unlock()
 
-	lookup := credentialAttemptKey{telegramID: telegramID, id: id}
+	lookup := credentialAttemptKey{userID: userID, id: id}
 	origin := user.CredentialRevisions()
 	if _, exists := db.credentialAttempts.Load(lookup); exists {
 		return nil, ErrCredentialsChanged
@@ -97,7 +97,7 @@ func (attempt *CredentialAttempt) Context() context.Context { return attempt.ctx
 func (db *DB) PrepareCredentialAttempt(
 	ctx context.Context, key *security.Cryptor, owner domain.User, creds security.Credentials, attempt *CredentialAttempt,
 ) error {
-	if attempt.state != db.credentialOwner(owner.TelegramUserID) {
+	if attempt.state != db.credentialOwner(owner.ID) {
 		return ErrCredentialsChanged
 	}
 	previous, err := db.LuxMedAccount(ctx, owner.ID)
@@ -149,8 +149,8 @@ func (attempt *CredentialAttempt) Finish() {
 	}
 }
 
-func (db *DB) CancelActiveCredentialAttempt(telegramID int64) {
-	state := db.credentialOwner(telegramID)
+func (db *DB) CancelActiveCredentialAttempt(userID int64) {
+	state := db.credentialOwner(userID)
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	if state.pending != nil {
@@ -161,16 +161,16 @@ func (db *DB) CancelActiveCredentialAttempt(telegramID int64) {
 	}
 }
 
-func (db *DB) SelectBrowserLogin(telegramID int64, id string, revisions domain.CredentialRevisions, switchMode bool) *ChromeChoice {
+func (db *DB) SelectBrowserLogin(userID int64, id string, revisions domain.CredentialRevisions, switchMode bool) *ChromeChoice {
 	if id == "" {
-		return db.selectBrowserLoginWithoutID(telegramID, revisions, switchMode)
+		return db.selectBrowserLoginWithoutID(userID, revisions, switchMode)
 	}
-	state := db.credentialOwner(telegramID)
+	state := db.credentialOwner(userID)
 	state.mu.Lock()
 	defer state.mu.Unlock()
 
-	choice := &ChromeChoice{telegramID: telegramID, state: state, generation: state.generation, revisions: revisions, switchMode: switchMode}
-	lookup := credentialAttemptKey{telegramID: telegramID, id: id}
+	choice := &ChromeChoice{userID: userID, state: state, generation: state.generation, revisions: revisions, switchMode: switchMode}
+	lookup := credentialAttemptKey{userID: userID, id: id}
 	canceled := &CredentialAttempt{}
 	value, exists := db.credentialAttempts.LoadOrStore(lookup, canceled)
 	if !exists {
@@ -193,12 +193,12 @@ func (db *DB) SelectBrowserLogin(telegramID int64, id string, revisions domain.C
 	return choice
 }
 
-func (db *DB) selectBrowserLoginWithoutID(telegramID int64, revisions domain.CredentialRevisions, switchMode bool) *ChromeChoice {
-	state := db.credentialOwner(telegramID)
+func (db *DB) selectBrowserLoginWithoutID(userID int64, revisions domain.CredentialRevisions, switchMode bool) *ChromeChoice {
+	state := db.credentialOwner(userID)
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	choice := &ChromeChoice{
-		telegramID: telegramID, state: state, generation: state.generation,
+		userID: userID, state: state, generation: state.generation,
 		revisions: revisions, switchMode: switchMode,
 	}
 	if pending := state.pending; pending != nil {

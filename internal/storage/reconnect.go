@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 )
 
 const reconnectRequiredQuery = `SELECT EXISTS (SELECT 1 FROM luxmed_reconnect WHERE user_id=$1)`
@@ -146,7 +146,7 @@ func (db *DB) SetLuxMedAccessForMode(ctx context.Context, owner domain.User, sta
 }
 
 func (db *DB) beginLuxMedReconnect(ctx context.Context, tx *sql.Tx, userID int64) error {
-	first, end := luxmed.SearchDateBounds(time.Now())
+	first, end := model.SearchDateBounds(time.Now())
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO luxmed_reconnect (user_id, episode_id)
 		SELECT $1, $3
@@ -183,7 +183,7 @@ type LuxMedVerification struct {
 }
 
 func (db *DB) LuxMedReconnectVerification(ctx context.Context, userID int64) (LuxMedVerification, error) {
-	return luxMedReconnectVerification(ctx, db.sql, userID)
+	return luxMedReconnectVerification(ctx, db.sql.DB, userID)
 }
 
 func luxMedReconnectVerification(ctx context.Context, reader interface {
@@ -219,7 +219,7 @@ func (db *DB) ClaimLuxMedReconnectDeliveryForMode(ctx context.Context, owner dom
 
 func (db *DB) claimLuxMedReconnectDelivery(ctx context.Context, userID int64, now time.Time, owner *domain.User) (ReconnectDeliveryClaim, error) {
 	claim := ReconnectDeliveryClaim{ID: rand.Text()}
-	first, end := luxmed.SearchDateBounds(now)
+	first, end := model.SearchDateBounds(now)
 	args := []any{userID, now.UTC(), claim.ID, domain.WatchStatusActive, first.UTC(), end.UTC()}
 	guard := ""
 	if owner != nil {
@@ -249,7 +249,7 @@ func (db *DB) claimLuxMedReconnectDelivery(ctx context.Context, userID int64, no
 
 func (db *DB) LuxMedReconnectDeliveryDue(ctx context.Context, userID int64, now time.Time) (bool, error) {
 	var due bool
-	first, end := luxmed.SearchDateBounds(now)
+	first, end := model.SearchDateBounds(now)
 	err := db.sql.QueryRowContext(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM luxmed_reconnect r
@@ -391,7 +391,7 @@ func (db *DB) resolveLuxMedReconnectTx(ctx context.Context, tx *sql.Tx, userID i
 		}
 	}
 	// Sign-in errors can outlive a search that was paused before an episode opened.
-	first, end := luxmed.SearchDateBounds(time.Now())
+	first, end := model.SearchDateBounds(time.Now())
 	current := `status=$2 AND ` + db.currentSearchWindow("$6", "$7")
 	_, err = tx.ExecContext(ctx, `
 		UPDATE watches

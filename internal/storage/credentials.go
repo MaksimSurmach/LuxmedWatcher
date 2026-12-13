@@ -116,7 +116,7 @@ func (db *DB) ConfirmBrowserLogin(ctx context.Context, owner domain.User) error 
 // ChooseBrowserLogin opens Chrome or cancels a specified, overlapping save.
 // An already committed save may be undone only if its exact ciphertext matches.
 func (db *DB) ChooseBrowserLogin(ctx context.Context, user domain.User, choice *ChromeChoice) error {
-	if choice == nil || choice.telegramID != user.TelegramUserID || choice.stale {
+	if choice == nil || choice.userID != user.ID || choice.stale {
 		return ErrCredentialsChanged
 	}
 	// Order the transaction against newer local password submissions. The

@@ -88,7 +88,11 @@ func (b *Bot) selectChrome(telegramID int64, action string) *storage.ChromeChoic
 	if revisions == nil || (mode != "chrome" && mode != "switch") || b.cfg.Browsers[telegramID] == nil {
 		return nil
 	}
-	return b.db.SelectBrowserLogin(telegramID, "", *revisions, mode == "switch")
+	owner, err := b.db.UserByTelegramID(context.Background(), telegramID)
+	if err != nil {
+		return nil
+	}
+	return b.db.SelectBrowserLogin(owner.ID, "", *revisions, mode == "switch")
 }
 
 type loginNotice struct {

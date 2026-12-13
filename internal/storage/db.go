@@ -12,51 +12,8 @@ import (
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 )
-
-func (db *DB) UpsertTelegramUser(ctx context.Context, user domain.User) (domain.User, error) {
-	now := time.Now().UTC()
-	if user.Locale == "" {
-		user.Locale = "ru"
-	}
-	if user.Status == "" {
-		user.Status = domain.UserStatusPendingInvite
-	}
-	if user.Role == "" {
-		user.Role = domain.UserRoleUser
-	}
-	_, err := db.sql.ExecContext(ctx, `
-		INSERT INTO users (telegram_user_id, telegram_chat_id, telegram_username, display_name, locale, status, role, created_at, updated_at, last_seen_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		ON CONFLICT(telegram_user_id) DO UPDATE SET
-			telegram_chat_id=excluded.telegram_chat_id,
-			telegram_username=excluded.telegram_username,
-			display_name=excluded.display_name,
-			updated_at=excluded.updated_at,
-			last_seen_at=excluded.last_seen_at
-	`, user.TelegramUserID, user.TelegramChatID, user.Username, user.DisplayName, user.Locale, user.Status, user.Role, now, now, now)
-	if err != nil {
-		return domain.User{}, err
-	}
-	return db.UserByTelegramID(ctx, user.TelegramUserID)
-}
-
-func (db *DB) UserByTelegramID(ctx context.Context, telegramID int64) (domain.User, error) {
-	row := db.sql.QueryRowContext(ctx, `
-		SELECT id, telegram_user_id, telegram_chat_id, telegram_username, display_name, locale, preferred_city_id, preferred_city_name, status, role, created_at, updated_at, last_seen_at, credential_revision, credential_save_revision, ratings_enabled, ratings_znanylekarz
-		FROM users WHERE telegram_user_id=$1
-	`, telegramID)
-	return scanUser(row)
-}
-
-func (db *DB) UserByID(ctx context.Context, id int64) (domain.User, error) {
-	row := db.sql.QueryRowContext(ctx, `
-		SELECT id, telegram_user_id, telegram_chat_id, telegram_username, display_name, locale, preferred_city_id, preferred_city_name, status, role, created_at, updated_at, last_seen_at, credential_revision, credential_save_revision, ratings_enabled, ratings_znanylekarz
-		FROM users WHERE id=$1
-	`, id)
-	return scanUser(row)
-}
 
 func (db *DB) SetUserActive(ctx context.Context, userID int64, role domain.UserRole) error {
 	_, err := db.sql.ExecContext(ctx, `UPDATE users SET status=$1, role=$2, updated_at=$3 WHERE id=$4`, domain.UserStatusActive, role, time.Now().UTC(), userID)
@@ -228,7 +185,7 @@ func (db *DB) finalizeLuxMedAccountSave(ctx context.Context, tx *sql.Tx, userID 
 	if verified {
 		return db.resolveLuxMedReconnectTx(ctx, tx, userID, true)
 	}
-	first, end := luxmed.SearchDateBounds(time.Now())
+	first, end := model.SearchDateBounds(time.Now())
 	_, err := tx.ExecContext(ctx, `
 		UPDATE watches SET last_checked_at=NULL WHERE user_id=$1 AND status=$2
 			AND `+db.currentSearchWindow("$3", "$4")+`
@@ -419,15 +376,15 @@ func watchesByUser(ctx context.Context, db watchQueryer, userID int64) ([]domain
 	return scanWatches(rows)
 }
 
-func (db *DB) ActiveBrowserWatchTelegramIDs(ctx context.Context) ([]int64, error) {
-	return db.activeWatchTelegramIDs(ctx, false, nil)
+func (db *DB) ActiveBrowserWatchProfileKeys(ctx context.Context) ([]int64, error) {
+	return db.activeWatchProfileKeys(ctx, false, nil)
 }
 
-func (db *DB) ReconnectWatchTelegramIDs(ctx context.Context, browserIDs []int64) ([]int64, error) {
-	return db.activeWatchTelegramIDs(ctx, true, browserIDs)
+func (db *DB) ReconnectWatchProfileKeys(ctx context.Context, browserIDs []int64) ([]int64, error) {
+	return db.activeWatchProfileKeys(ctx, true, browserIDs)
 }
 
-func (db *DB) activeWatchTelegramIDs(ctx context.Context, reconnectOnly bool, browserIDs []int64) ([]int64, error) {
+func (db *DB) activeWatchProfileKeys(ctx context.Context, reconnectOnly bool, browserIDs []int64) ([]int64, error) {
 	args := []any{domain.UserStatusActive, domain.WatchStatusActive, reconnectOnly, domain.AccountStatusActive, domain.WatchStatusPaused}
 	credentials := `EXISTS (SELECT 1 FROM luxmed_accounts a WHERE a.user_id=u.id AND a.status=$4)`
 	if len(browserIDs) != 0 {
@@ -436,11 +393,11 @@ func (db *DB) activeWatchTelegramIDs(ctx context.Context, reconnectOnly bool, br
 			args = append(args, id)
 			params = append(params, "$"+strconv.Itoa(len(args)))
 		}
-		credentials += ` OR u.telegram_user_id IN (` + strings.Join(params, ",") + `)`
+		credentials += ` OR b.profile_key IN (` + strings.Join(params, ",") + `)`
 	}
 	rows, err := db.sql.QueryContext(ctx, `
-		SELECT u.telegram_user_id
-		FROM users u
+		SELECT b.profile_key
+		FROM users u JOIN browser_bindings b ON b.user_id=u.id
 		WHERE u.status=$1 AND u.role <> ''
 			AND (($3 AND EXISTS (SELECT 1 FROM watches w WHERE w.user_id=u.id AND w.status IN ($2, $5)) AND (
 				EXISTS (SELECT 1 FROM luxmed_reconnect r WHERE r.user_id=u.id)
@@ -449,7 +406,7 @@ func (db *DB) activeWatchTelegramIDs(ctx context.Context, reconnectOnly bool, br
 						OR EXISTS (SELECT 1 FROM watches w WHERE w.user_id=u.id AND w.status IN ($2, $5) AND `+watchSignInError+`)))
 			))
 				OR (NOT $3 AND EXISTS (SELECT 1 FROM watches w WHERE w.user_id=u.id AND w.status=$2) AND NOT EXISTS (SELECT 1 FROM luxmed_accounts a WHERE a.user_id=u.id AND a.use_saved_login)))
-		ORDER BY u.telegram_user_id
+		ORDER BY b.profile_key
 	`, args...)
 	if err != nil {
 		return nil, err
@@ -468,7 +425,7 @@ func (db *DB) activeWatchTelegramIDs(ctx context.Context, reconnectOnly bool, br
 
 func (db *DB) DueWatches(ctx context.Context, limit int) ([]domain.Watch, error) {
 	now := time.Now()
-	first, end := luxmed.SearchDateBounds(now)
+	first, end := model.SearchDateBounds(now)
 	due := db.dateTimeSQL("last_checked_at") + ` <= ` + db.dateTimeSQL("$2") + ` - check_interval_seconds / 86400.0`
 	if db.postgres {
 		due = `last_checked_at + check_interval_seconds * interval '1 second' <= $2`
@@ -1330,7 +1287,7 @@ type scanner interface {
 func scanUser(row scanner) (domain.User, error) {
 	var u domain.User
 	var preferredCityID sql.NullInt64
-	err := row.Scan(&u.ID, &u.TelegramUserID, &u.TelegramChatID, &u.Username, &u.DisplayName, &u.Locale, &preferredCityID, &u.PreferredCityName, &u.Status, &u.Role, &u.CreatedAt, &u.UpdatedAt, &u.LastSeenAt, &u.CredentialRevision, &u.CredentialSaveRevision, &u.Ratings.Enabled, &u.Ratings.ZnanyLekarz)
+	err := row.Scan(&u.ID, &u.TelegramUserID, &u.TelegramChatID, &u.Username, &u.DisplayName, &u.Locale, &preferredCityID, &u.PreferredCityName, &u.Status, &u.Role, &u.CreatedAt, &u.UpdatedAt, &u.LastSeenAt, &u.CredentialRevision, &u.CredentialSaveRevision, &u.Ratings.Enabled, &u.Ratings.ZnanyLekarz, &u.ProfileKey)
 	if preferredCityID.Valid {
 		id := int(preferredCityID.Int64)
 		u.PreferredCityID = &id

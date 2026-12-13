@@ -420,7 +420,7 @@ func TestRejectedPasswordSubmissionKeepsAcceptedChromeChoice(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			choice := db.SelectBrowserLogin(user.TelegramUserID, "", user.CredentialRevisions(), false)
+			choice := db.SelectBrowserLogin(user.ID, "", user.CredentialRevisions(), false)
 			submitted := user
 			expected := storage.ErrCredentialsChanged
 			if busy {
@@ -444,11 +444,11 @@ func TestRejectedPasswordSubmissionKeepsAcceptedChromeChoice(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			stale := db.SelectBrowserLogin(user.TelegramUserID, "rejected", user.CredentialRevisions(), false)
+			stale := db.SelectBrowserLogin(user.ID, "rejected", user.CredentialRevisions(), false)
 			if err := db.ChooseBrowserLogin(ctx, current, stale); !errors.Is(err, storage.ErrCredentialsChanged) {
 				t.Fatalf("old choice reused the previous save revision: %v", err)
 			}
-			retry := db.SelectBrowserLogin(user.TelegramUserID, "", current.CredentialRevisions(), false)
+			retry := db.SelectBrowserLogin(user.ID, "", current.CredentialRevisions(), false)
 			if err := db.ChooseBrowserLogin(ctx, current, retry); err != nil {
 				t.Fatalf("a rejected submission blocked reopening the current Chrome mode: %v", err)
 			}

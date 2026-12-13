@@ -27,7 +27,7 @@ func (r *Runner) WithLuxMedClient(
 	if time.Now().Before(state.retryAfter) {
 		return luxmed.ErrUnavailable
 	}
-	browser := r.browsers[user.TelegramUserID]
+	browser := r.browsers[user.ProfileKey]
 	account, err := r.db.LoginAccount(ctx, user.ID, r.browsers != nil)
 	switch {
 	case errors.Is(err, sql.ErrNoRows) && browser != nil:

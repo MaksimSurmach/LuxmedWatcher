@@ -3,9 +3,6 @@ package storage
 const schema = `
 CREATE TABLE IF NOT EXISTS users (
 	id %[4]s,
-	telegram_user_id %[5]s NOT NULL UNIQUE,
-	telegram_chat_id %[5]s NOT NULL,
-	telegram_username TEXT NOT NULL DEFAULT '',
 	display_name TEXT NOT NULL DEFAULT '',
 	locale TEXT NOT NULL,
 	credential_revision BIGINT NOT NULL DEFAULT 0,
@@ -56,6 +53,7 @@ CREATE TABLE IF NOT EXISTS luxmed_accounts (
 CREATE TABLE IF NOT EXISTS luxmed_access (
 	user_id %[5]s PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
 	status TEXT NOT NULL,
+	confirmed_unix BIGINT,
 	requires_terms BOOLEAN NOT NULL DEFAULT FALSE
 );
 
@@ -142,6 +140,7 @@ CREATE TABLE IF NOT EXISTS appointment_history (
 
 CREATE TABLE IF NOT EXISTS bookings (
 	id %[4]s,
+	watch_version BIGINT NOT NULL,
 	attempt_key TEXT NOT NULL UNIQUE,
 	user_id %[5]s NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	watch_id %[5]s NOT NULL REFERENCES watches(id),

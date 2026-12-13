@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 	"maps"
 	randv2 "math/rand/v2"
 	"net/url"
@@ -17,7 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	_ "time/tzdata"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 )
@@ -34,15 +34,7 @@ const (
 // ErrPartialResults means that any returned slots were verified but some requested days were not.
 var ErrPartialResults = errors.New("luxmed search has incomplete coverage")
 
-var warsaw = loadLocation()
-
-func loadLocation() *time.Location {
-	location, err := time.LoadLocation("Europe/Warsaw")
-	if err != nil {
-		panic(err)
-	}
-	return location
-}
+var warsaw = model.Location()
 
 // Location is the time zone used by the LuxMed Polish patient portal.
 func Location() *time.Location { return warsaw }
@@ -54,8 +46,7 @@ func SearchWindowOpen(watch domain.Watch, now time.Time) bool {
 
 // SearchDateBounds returns the first searchable day and the exclusive upper bound.
 func SearchDateBounds(now time.Time) (time.Time, time.Time) {
-	today := startOfDay(now)
-	return today, today.AddDate(0, 0, 91)
+	return model.SearchDateBounds(now)
 }
 
 // CheckTermsAccess validates the protected terms response without searching the saved schedule.
