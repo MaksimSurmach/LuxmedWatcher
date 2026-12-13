@@ -102,13 +102,15 @@ type reconnectHTTP struct {
 	tgbotapi.HTTPClient
 	ctx                    context.Context
 	failedBeforeConnection bool
+	connectionAttempted    bool
 	status                 int
 	retryAfter             time.Duration
 }
 
 func (c *reconnectHTTP) Do(req *http.Request) (*http.Response, error) {
-	var connected atomic.Bool
+	var started, connected atomic.Bool
 	ctx := httptrace.WithClientTrace(c.ctx, &httptrace.ClientTrace{
+		GetConn: func(string) { started.Store(true) },
 		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
 	})
 	res, err := c.HTTPClient.Do(req.WithContext(ctx))
@@ -122,6 +124,7 @@ func (c *reconnectHTTP) Do(req *http.Request) (*http.Response, error) {
 			}
 		}
 	}
+	c.connectionAttempted = started.Load()
 	c.failedBeforeConnection = err != nil && !connected.Load()
 	return res, err
 }
@@ -198,7 +201,7 @@ func (b *Bot) showAccount(ctx context.Context, user domain.User) {
 }
 
 func (b *Bot) showMiniApp(ctx context.Context, user domain.User) {
-	link, err := b.cfg.MiniApp.Link(ctx, user.TelegramUserID)
+	link, err := b.cfg.MiniApp.Link(ctx, user.ProfileKey)
 	if err != nil {
 		b.logger.Warn("Mini App unavailable", "err", err)
 		b.send(user, b.catalog.T(user.Locale, "errors.luxmed_unavailable"), nil)

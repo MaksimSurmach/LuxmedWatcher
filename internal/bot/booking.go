@@ -105,11 +105,16 @@ func (b *Bot) reminderButton(locale string, visit domain.Booking) miniAppButton 
 }
 
 func (b *Bot) NotifyBooking(ctx context.Context, user domain.User, visit domain.Booking, kind string) error {
+	_, err := b.notifyBooking(ctx, user, visit, kind)
+	return err
+}
+
+func (b *Bot) notifyBooking(ctx context.Context, user domain.User, visit domain.Booking, kind string) (int, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return 0, err
 	}
 	if user.ID != visit.UserID || !user.IsActive() || user.TelegramUserID <= 0 || user.TelegramChatID != user.TelegramUserID {
-		return errors.New("booking recipient has no private chat")
+		return 0, errors.New("booking recipient has no private chat")
 	}
 	key := "booking." + kind
 	if kind == "confirmed_watch_kept" {
@@ -150,8 +155,5 @@ func (b *Bot) NotifyBooking(ctx context.Context, user domain.User, visit domain.
 	if visit.Automatic && kind == "confirmed" {
 		card.BookingHint = b.catalog.T(user.Locale, "booking.watch_stopped")
 	}
-	if _, err := b.sendWidget(ctx, card, caption, msg); err != nil {
-		return errors.New("telegram booking message delivery failed")
-	}
-	return nil
+	return b.sendWidget(ctx, card, caption, msg)
 }
