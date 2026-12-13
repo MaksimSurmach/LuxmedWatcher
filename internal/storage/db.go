@@ -319,6 +319,13 @@ func (db *DB) CreateWatch(ctx context.Context, watch domain.Watch) (int64, error
 	return id, err
 }
 
+func watchWriteError(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return errors.Join(model.ErrWatchChanged, err)
+	}
+	return err
+}
+
 func (db *DB) UpdateWatch(ctx context.Context, watch domain.Watch) error {
 	tx, err := db.sql.BeginTx(ctx, nil)
 	if err != nil {
@@ -336,7 +343,7 @@ func (db *DB) UpdateWatch(ctx context.Context, watch domain.Watch) error {
 		WHERE id=$18 AND user_id=$19 AND status <> $20 AND config_version=$21
 	`, append(watchParameters(watch), time.Now().UTC(), watch.ID, watch.UserID, domain.WatchStatusDeleted, watch.ConfigVersion)...)
 	if err = requireOneRow(res, err); err != nil {
-		return err
+		return watchWriteError(err)
 	}
 	if err = invalidateWatchAvailability(ctx, tx, watch.ID); err != nil {
 		return err
@@ -493,13 +500,13 @@ func (db *DB) ChangeWatchStatus(ctx context.Context, owner domain.User, id, vers
 		return sql.ErrNoRows
 	}
 	return db.withCredentialRevision(ctx, owner, func(tx *sql.Tx) error {
-		return setUserWatchStatus(ctx, tx, owner.ID, id, version, status)
+		return watchWriteError(setUserWatchStatus(ctx, tx, owner.ID, id, version, status))
 	})
 }
 
 func setUserWatchStatus(ctx context.Context, tx *sql.Tx, userID, id, version int64, status domain.WatchStatus) error {
 	res, err := tx.ExecContext(ctx, `
-		UPDATE watches SET status=$1, updated_at=$2, config_version=config_version+1 WHERE id=$3 AND user_id=$4 AND status <> $5 AND status <> $1 AND ($6=0 OR config_version=$6)
+		UPDATE watches SET status=$1, updated_at=$2, config_version=config_version+1 WHERE id=$3 AND user_id=$4 AND status <> $5 AND status <> $1 AND (config_version=$6 OR $6=0)
 	`, status, time.Now().UTC(), id, userID, domain.WatchStatusDeleted, version)
 	if err != nil {
 		return err
@@ -510,7 +517,7 @@ func setUserWatchStatus(ctx context.Context, tx *sql.Tx, userID, id, version int
 	}
 	if n == 0 {
 		var exists int
-		return tx.QueryRowContext(ctx, "SELECT 1 FROM watches WHERE id=$1 AND user_id=$2 AND status=$3 AND status <> $4 AND ($5=0 OR config_version=$5)",
+		return tx.QueryRowContext(ctx, "SELECT 1 FROM watches WHERE id=$1 AND user_id=$2 AND status=$3 AND status <> $4 AND (config_version=$5 OR $5=0)",
 			id, userID, status, domain.WatchStatusDeleted, version).Scan(&exists)
 	}
 	return invalidateWatchAvailability(ctx, tx, id)
