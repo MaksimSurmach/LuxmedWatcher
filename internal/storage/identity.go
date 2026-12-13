@@ -27,6 +27,7 @@ CREATE TABLE destinations (
  id %[4]s, user_id %[5]s NOT NULL REFERENCES users(id) ON DELETE CASCADE,
  channel TEXT NOT NULL, instance TEXT NOT NULL, address TEXT NOT NULL,
  verified_at %[6]s NOT NULL, enabled BOOLEAN NOT NULL DEFAULT TRUE, revision BIGINT NOT NULL DEFAULT 1,
+ managed_webhook BOOLEAN NOT NULL DEFAULT FALSE CHECK(NOT managed_webhook OR (channel='webhook' AND instance='default')),
  UNIQUE(user_id,id), UNIQUE(channel,instance,address)
 );
 CREATE TABLE subscriptions (
@@ -64,7 +65,7 @@ func (db *DB) UserByTelegramID(ctx context.Context, id int64) (model.User, error
 // ProvisionIdentity is a trusted bootstrap operation. A matching address, name or
 // profile never authorizes linking a new subject to an existing account.
 func (db *DB) ProvisionIdentity(ctx context.Context, issuer, subject string, profile int64, locale string) (model.User, error) {
-	if issuer == "telegram" || profile < 0 {
+	if issuer == "telegram" || profile < 0 || profile > 9007199254740991 {
 		return model.User{}, errors.New("reserved identity or invalid profile")
 	}
 	return db.provision(ctx, issuer, subject, model.User{ProfileKey: profile, Locale: locale, Status: model.UserStatusActive, Role: model.UserRoleUser})
@@ -97,8 +98,17 @@ func (db *DB) provision(ctx context.Context, issuer, subject string, u model.Use
 		return model.User{}, err
 	}
 	defer tx.Rollback()
-	var id int64
-	err = tx.QueryRowContext(ctx, "SELECT user_id FROM user_identities WHERE issuer=$1 AND subject=$2 AND revoked_at IS NULL", issuer, subject).Scan(&id)
+	// A new subject has no row to lock yet. Serialize first login across
+	// concurrent callers. SQLite already holds an immediate writer lock.
+	if db.postgres {
+		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))", issuer, subject); err != nil {
+			return model.User{}, err
+		}
+	}
+	var id, profile int64
+	err = tx.QueryRowContext(ctx, `SELECT i.user_id,COALESCE(b.profile_key,0)
+ FROM user_identities i LEFT JOIN browser_bindings b ON b.user_id=i.user_id
+ WHERE i.issuer=$1 AND i.subject=$2 AND i.revoked_at IS NULL`, issuer, subject).Scan(&id, &profile)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		err = tx.QueryRowContext(ctx, `INSERT INTO users(display_name,locale,status,role,created_at,updated_at,last_seen_at)
@@ -116,6 +126,8 @@ func (db *DB) provision(ctx context.Context, issuer, subject string, u model.Use
 		}
 	case err != nil:
 		return model.User{}, err
+	case profile != u.ProfileKey:
+		return model.User{}, errors.New("refusing to reassign an identity's browser profile")
 	default:
 		if _, err = tx.ExecContext(ctx, "UPDATE users SET last_seen_at=$1,display_name=CASE WHEN $2='' THEN display_name ELSE $2 END WHERE id=$3", now, u.DisplayName, id); err != nil {
 			return model.User{}, err
@@ -134,4 +146,63 @@ func (db *DB) provision(ctx context.Context, issuer, subject string, u model.Use
 		return model.User{}, err
 	}
 	return db.UserByID(ctx, id)
+}
+
+// SetWebhook provisions a verified operator-managed destination. An address
+// change revokes old snapshots, including scheduled messages.
+func (db *DB) SetWebhook(ctx context.Context, userID int64, address string) error {
+	return db.updateWebhooks(ctx, map[int64]string{userID: address}, false)
+}
+
+// ReconcileWebhooks applies a complete operator configuration atomically.
+// Empty or omitted addresses disable managed destinations. Existing subscriptions
+// and destinations provisioned by other adapters are never adopted or modified.
+func (db *DB) ReconcileWebhooks(ctx context.Context, byUser map[int64]string) error {
+	return db.updateWebhooks(ctx, byUser, true)
+}
+
+func (db *DB) updateWebhooks(ctx context.Context, byUser map[int64]string, complete bool) error {
+	tx, err := db.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if db.postgres {
+		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtext('watcher:managed-webhooks'))"); err != nil {
+			return err
+		}
+	}
+	if complete {
+		query := "UPDATE destinations SET enabled=FALSE, revision=revision+1 WHERE managed_webhook AND enabled"
+		args := make([]any, 0, len(byUser))
+		params := make([]string, 0, len(byUser))
+		for id := range byUser {
+			args = append(args, id)
+			params = append(params, "$"+strconv.Itoa(len(args)))
+		}
+		if len(args) != 0 {
+			query += " AND user_id NOT IN (" + strings.Join(params, ",") + ")"
+		}
+		if _, err = tx.ExecContext(ctx, query, args...); err != nil {
+			return err
+		}
+	}
+	now := time.Now().UTC()
+	for userID, address := range byUser {
+		if _, err = tx.ExecContext(ctx, `UPDATE destinations SET enabled=FALSE, revision=revision+1
+ WHERE user_id=$1 AND managed_webhook AND address<>$2 AND enabled`, userID, address); err != nil {
+			return err
+		}
+		if address == "" {
+			continue
+		}
+		res, err := tx.ExecContext(ctx, `INSERT INTO destinations(user_id,channel,instance,address,verified_at,managed_webhook)
+ VALUES($1,'webhook','default',$2,$3,TRUE)
+ ON CONFLICT(channel,instance,address) DO UPDATE SET enabled=TRUE,verified_at=excluded.verified_at
+ WHERE destinations.user_id=excluded.user_id AND destinations.managed_webhook`, userID, address, now)
+		if err = requireOneRow(res, err); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
