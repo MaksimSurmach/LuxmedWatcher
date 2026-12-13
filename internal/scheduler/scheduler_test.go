@@ -2470,4 +2470,17 @@ func TestNamesakeBeyondNotificationPreview(t *testing.T) {
 	if _, err := runner.ManualCheck(ctx, watch); err != nil || calls != 1 {
 		t.Fatal(err, calls)
 	}
+
+	// A fresh process has the persisted profile but no in-memory ID observations.
+	// An unchanged search must rebuild them even when no notification is due.
+	svc = ratings.New(ctx, db)
+	runner.ObserveDoctors = svc.ObserveAppointments
+	if _, err := runner.ManualCheck(ctx, watch); err != nil || calls != 1 {
+		t.Fatalf("repeat check: notifications=%d err=%v", calls, err)
+	}
+	page := []domain.AppointmentHistory{{Appointment: slots[0]}}
+	svc.Enrich(ctx, domain.RatingSettings{Enabled: true, ZnanyLekarz: true}, page)
+	if page[0].Rating != nil {
+		t.Error("unchanged search missed the namesake after restart")
+	}
 }

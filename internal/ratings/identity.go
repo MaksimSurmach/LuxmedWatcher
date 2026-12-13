@@ -90,6 +90,9 @@ func (s *Service) ObserveDirectory(cityID int, doctors []domain.Doctor) {
 // ObserveAppointments includes doctors outside the notification preview.
 // No profile requests or database writes are made here.
 func (s *Service) ObserveAppointments(items []domain.Appointment) {
+	if s == nil {
+		return
+	}
 	s.ids.observe(len(items), func(i int) domain.Appointment { return items[i] })
 }
 

@@ -386,7 +386,14 @@ func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, 
 			return len(seen), errors.Join(searchErr, err)
 		}
 	}
+	observeDoctors := func(prefs domain.RatingSettings) {
+		if prefs.UsesZnanyLekarz() && r.ObserveDoctors != nil {
+			r.ObserveDoctors(appointments)
+		}
+	}
 	if len(pending) == 0 {
+		// Rebuild the local namesake index even when all slots were already sent.
+		observeDoctors(user.Ratings)
 		return len(seen), searchErr
 	}
 
@@ -400,9 +407,7 @@ func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, 
 	if !recipient.IsActive() || recipient.CredentialRevision != user.CredentialRevision {
 		return len(seen), errors.Join(searchErr, ErrInactive)
 	}
-	if recipient.Ratings.UsesZnanyLekarz() && r.ObserveDoctors != nil {
-		r.ObserveDoctors(appointments)
-	}
+	observeDoctors(recipient.Ratings)
 	preview := pending[:min(10, len(pending))]
 	messageID, notifyErr := r.notifier.NotifyAppointments(ctx, recipient, watch, preview, len(pending))
 	status, errText := domain.NotificationStatusSent, ""
