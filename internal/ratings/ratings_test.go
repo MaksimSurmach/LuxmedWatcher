@@ -39,6 +39,7 @@ func testService(t *testing.T, status int, body string) (*Service, *atomic.Int32
 	t.Cleanup(func() { db.Close() })
 	enableTestRatings(t, db)
 	s := New(t.Context(), db)
+	t.Cleanup(s.Close)
 	calls := new(atomic.Int32)
 	s.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
 		calls.Add(1)
@@ -86,7 +87,8 @@ func TestSharedProfileAndIdentity(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	restarted := New(ctx, s.db)
+	restarted := New(ctx, db)
+	t.Cleanup(restarted.Close)
 	restarted.client = s.client
 	items := make([]domain.AppointmentHistory, 6)
 	for i := range items {
@@ -410,4 +412,47 @@ func TestCacheOutageSuppressesProviderLookup(t *testing.T) {
 	if got := s.ForWatch(t.Context(), enabled, watch); got != nil {
 		t.Fatalf("unexpected rating: %v", got)
 	}
+}
+
+func TestCloseDrainsSharedLookupAfterDisplayCancellation(t *testing.T) {
+	s, _, _ := testService(t, 200, sample)
+	started, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	s.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+		close(started)
+		<-r.Context().Done()
+		close(cancelled)
+		<-release
+		return nil, r.Context().Err()
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	display := make(chan struct{})
+	go func() { defer close(display); s.ForWatch(ctx, enabled, watch) }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("lookup did not start")
+	}
+	cancel()
+	<-display
+	closed := make(chan struct{})
+	go func() { s.Close(); close(closed) }()
+	select {
+	case <-cancelled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("lookup was not cancelled")
+	}
+	select {
+	case <-closed:
+		t.Fatal("Close returned before the transport exited")
+	default:
+	}
+	unblock()
+	<-closed
+	if s.startLookup(func() { t.Error("new worker after shutdown") }) {
+		t.Fatal("accepted lookup after shutdown")
+	}
+	s.Close()
 }

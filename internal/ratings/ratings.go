@@ -30,6 +30,9 @@ type Store interface {
 type Service struct {
 	ids        identities
 	lifetime   context.Context
+	stop       context.CancelFunc
+	gate       sync.Mutex
+	workers    sync.WaitGroup
 	db         Store
 	client     *http.Client
 	limit      *rate.Limiter
@@ -39,11 +42,33 @@ type Service struct {
 }
 
 func New(ctx context.Context, db Store) *Service {
+	lifetime, stop := context.WithCancel(ctx)
 	return &Service{
-		lifetime: ctx, db: db,
+		lifetime: lifetime, stop: stop, db: db,
 		client: &http.Client{Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		limit:  rate.NewLimiter(rate.Every(500*time.Millisecond), 1),
 	}
+}
+
+// Close prevents new lookups, cancels pending requests and waits for shared
+// work that outlived its original display deadline. Call before closing the store.
+func (s *Service) Close() {
+	s.gate.Lock()
+	s.stop()
+	s.gate.Unlock()
+	s.workers.Wait()
+}
+
+// Only start work while admission is open. Close must never race a new Add
+// to an empty group, even when the caller's context outlives the service.
+func (s *Service) startLookup(run func()) bool {
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	if s.lifetime.Err() != nil {
+		return false
+	}
+	s.workers.Go(run)
+	return true
 }
 
 // Enrich only the caller's display copy. The whole page has one time budget.
@@ -78,10 +103,12 @@ func (s *Service) EnrichPreview(ctx context.Context, user domain.User, items []d
 			continue
 		}
 		if _, ok := groups[slug]; !ok {
-			go func() {
+			if !s.startLookup(func() {
 				value, _, _ := s.requests.Do(slug, func() (any, error) { return s.lookup(userID, slug), nil })
 				results <- result{slug, value.(profile)}
-			}()
+			}) {
+				return
+			}
 		}
 		groups[slug] = append(groups[slug], i)
 	}
