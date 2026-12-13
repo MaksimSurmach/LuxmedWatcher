@@ -15,10 +15,11 @@ import (
 // Bindings are an operator-created allowlist. Matching an email, address or
 // numeric subject never binds a provider identity to an existing user.
 type Binding struct {
-	Issuer  string `json:"issuer"`
-	Subject string `json:"subject"`
-	Profile int64  `json:"profile"`
-	Webhook string `json:"webhook,omitempty"`
+	Issuer     string `json:"issuer"`
+	Subject    string `json:"subject"`
+	Profile    int64  `json:"profile"`
+	TelegramID int64  `json:"telegram_id,omitempty"`
+	Webhook    string `json:"webhook,omitempty"`
 }
 
 func parseBindings(raw string) ([]Binding, error) {
@@ -36,6 +37,9 @@ func parseBindings(raw string) ([]Binding, error) {
 	targets := map[string]bool{}
 	for i, b := range rows {
 		pair := [2]string{b.Issuer, b.Subject}
+		if b.TelegramID < 0 || b.TelegramID != 0 && b.Profile != b.TelegramID {
+			return nil, fmt.Errorf("telegram_id requires its matching positive profile at entry %d", i)
+		}
 		if strings.TrimSpace(b.Issuer) == "" || strings.TrimSpace(b.Subject) == "" || b.Issuer == "telegram" || subjects[pair] || b.Profile < 0 || b.Profile > 9007199254740991 || b.Profile != 0 && profiles[b.Profile] || b.Webhook != "" && targets[b.Webhook] {
 			return nil, fmt.Errorf("invalid or duplicate WATCHER_IDENTITIES entry %d", i)
 		}
@@ -47,7 +51,16 @@ func parseBindings(raw string) ([]Binding, error) {
 func (a *App) provision(ctx context.Context, db *storage.DB) error {
 	targets := make(map[int64]string)
 	for i, b := range a.cfg.Bindings {
-		u, err := db.ProvisionIdentity(ctx, b.Issuer, b.Subject, b.Profile, a.cfg.DefaultLocale)
+		var u model.User
+		var err error
+		if b.TelegramID > 0 {
+			u, err = db.BindWebLogin(ctx, b.TelegramID, b.Issuer, b.Subject)
+		} else {
+			u, err = db.ProvisionIdentity(ctx, b.Issuer, b.Subject, b.Profile, a.cfg.DefaultLocale)
+			if err == nil && u.TelegramUserID != 0 {
+				return fmt.Errorf("explicit telegram_id required at entry %d", i)
+			}
+		}
 		if err != nil {
 			return fmt.Errorf("provision identity %d: %w", i, err)
 		}
@@ -71,7 +84,7 @@ func (a *App) resolveWeb(db *storage.DB) func(context.Context, string, string) (
 				continue
 			}
 			u, err := db.ResolveIdentity(ctx, issuer, subject)
-			if err == nil && u.IsActive() && u.ProfileKey == b.Profile {
+			if err == nil && u.IsActive() && u.ProfileKey == b.Profile && u.TelegramUserID == b.TelegramID {
 				return u, nil
 			}
 			break

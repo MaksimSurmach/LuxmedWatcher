@@ -14,7 +14,7 @@ import (
 const identitySchema = `
 CREATE TABLE user_identities (
  issuer TEXT NOT NULL, subject TEXT NOT NULL, user_id %[5]s NOT NULL REFERENCES users(id) ON DELETE CASCADE,
- username TEXT NOT NULL DEFAULT '', verified_at %[6]s NOT NULL, revoked_at %[6]s,
+ secondary_login BOOLEAN NOT NULL DEFAULT FALSE, username TEXT NOT NULL DEFAULT '', verified_at %[6]s NOT NULL, revoked_at %[6]s,
  PRIMARY KEY (issuer,subject)
 );
 CREATE INDEX identity_owner ON user_identities(user_id);

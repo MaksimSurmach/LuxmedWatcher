@@ -116,7 +116,7 @@ func LoadConfig() (Config, error) {
 			if b.Profile == 0 {
 				continue
 			}
-			if _, ok := cfg.BrowserRoutes[b.Profile]; !ok || cfg.AdminTelegramIDs[b.Profile] {
+			if _, ok := cfg.BrowserRoutes[b.Profile]; !ok || cfg.AdminTelegramIDs[b.Profile] && b.TelegramID == 0 {
 				return Config{}, fmt.Errorf("profile requires a distinct browser route")
 			}
 			adminAssigned = true
@@ -126,7 +126,7 @@ func LoadConfig() (Config, error) {
 			adminAssigned = adminAssigned || assigned
 		}
 		if cfg.MiniAppURL == "" || !adminAssigned || !luxmed.ValidTicketKey(cfg.MiniAppTicketKey) {
-			return Config{}, fmt.Errorf("browser routes require the Mini App, a browser assigned to an admin and a 32-byte hex LUXMED_INTERNAL_KEY")
+			return Config{}, fmt.Errorf("browser routes require the Mini App, an assigned browser profile and a 32-byte hex LUXMED_INTERNAL_KEY")
 		}
 	}
 	if cfg.ControlKey != "" {

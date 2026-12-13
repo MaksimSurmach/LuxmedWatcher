@@ -11,6 +11,9 @@ import (
 // authenticated sessions. The host retains responsibility for closing the store.
 type EngineBackend interface {
 	Operations
+	Links
+	Destinations
+	Catalog
 	watches.Store
 	ResolveIdentity(context.Context, string, string) (model.User, error)
 	ForgetCredentials(context.Context, model.User) error
