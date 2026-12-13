@@ -51,7 +51,7 @@ jobs:
         run: go build ./cmd/luxmed-watcher
 
   browser-worker:
-    name: Browser worker and container scripts
+    name: Container supervisor
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -63,16 +63,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: tools/browser-session/package-lock.json
-
-      - name: Install browser-session dependencies
-        working-directory: tools/browser-session
-        run: npm ci --ignore-scripts
-
-      - name: Test browser-session
-        working-directory: tools/browser-session
-        run: npm test
 
       - name: Check container scripts
         run: |
@@ -161,8 +151,5 @@ jobs:
           set -eu
           docker run --rm --entrypoint id luxmed-watcher:ci -u | grep -qx 10001
           docker run --rm --entrypoint sh luxmed-watcher:ci -c 'test -d "$PLAYWRIGHT_BROWSERS_PATH" && ! test -w "$PLAYWRIGHT_BROWSERS_PATH"'
-          # The bundled headless shell launches with the installed OS libraries
-          # (sandbox off here: the CI runner does not apply the Chromium seccomp profile).
-          docker run --rm -w /opt/luxmed-browser --entrypoint node luxmed-watcher:ci --input-type=module -e \
-            "import { chromium } from 'playwright'; const b = await chromium.launch({ chromiumSandbox: false }); console.log('chromium', b.version()); await b.close();"
+          sh deploy/container/test-image.sh luxmed-watcher:ci
           docker run --rm --entrypoint id luxmed-watcher:ci-slim -u | grep -qx 10001

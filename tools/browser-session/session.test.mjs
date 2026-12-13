@@ -137,7 +137,7 @@ test('the same Chrome profile can retain a portal session and report expiration'
   t.after(() => server.close());
   const origin = `http://127.0.0.1:${server.address().port}`;
 
-  let browser = await openProfile(directory, { headless: true });
+  let browser = await openProfile(directory, { headless: true, channel: process.env.TEST_BROWSER_CHANNEL });
   try {
     const page = browser.pages()[0];
     const events = new EventEmitter();
@@ -172,7 +172,7 @@ test('the same Chrome profile can retain a portal session and report expiration'
     await browser.close();
   }
 
-  browser = await openProfile(directory, { headless: true });
+  browser = await openProfile(directory, { headless: true, channel: process.env.TEST_BROWSER_CHANNEL });
   try {
     const page = browser.pages()[0];
     assert.equal(await checkPortal(page, origin), 'ready');
