@@ -82,14 +82,15 @@ func credentialButton(action string) (mode string, revisions *domain.CredentialR
 	return mode, &domain.CredentialRevisions{CredentialRevision: revision, CredentialSaveRevision: save}
 }
 
-// Capture the choice before reading the database or acknowledging the callback.
-func (b *Bot) selectChrome(telegramID int64, action string) *storage.ChromeChoice {
+// Resolve the private Telegram subject to the same owner used by other
+// channels before acknowledging a click or canceling a credential attempt.
+func (b *Bot) selectChrome(ctx context.Context, telegramID int64, action string) *storage.ChromeChoice {
 	mode, revisions := credentialButton(action)
-	if revisions == nil || (mode != "chrome" && mode != "switch") || b.cfg.Browsers[telegramID] == nil {
+	if revisions == nil || (mode != "chrome" && mode != "switch") || b.cfg.Browsers == nil {
 		return nil
 	}
-	owner, err := b.db.UserByTelegramID(context.Background(), telegramID)
-	if err != nil {
+	owner, err := b.db.UserByTelegramID(ctx, telegramID)
+	if err != nil || !owner.IsActive() || b.cfg.Browsers[owner.ProfileKey] == nil {
 		return nil
 	}
 	return b.db.SelectBrowserLogin(owner.ID, "", *revisions, mode == "switch")
@@ -323,7 +324,7 @@ func (b *Bot) submitLogin(parent context.Context, user domain.User, creds luxmed
 			}
 			b.finishLogin(user.TelegramUserID, pending, retry, false)
 		}()
-		err := b.saveLogin(user, creds, attempt)
+		err := b.runner.VerifyCredentialAttempt(user, creds, attempt)
 		verification.err = err
 		if parent.Err() != nil || errors.Is(ctx.Err(), context.Canceled) ||
 			!b.ownsLogin(user.TelegramUserID, pending, false) {
@@ -433,21 +434,4 @@ func (b *Bot) replaceCredentialFlowLocked(telegramID int64, next *flow) bool {
 		b.credentialFlows[telegramID] = next
 	}
 	return previous != nil
-}
-
-func (b *Bot) saveLogin(user domain.User, creds luxmed.Credentials, attempt *storage.CredentialAttempt) error {
-	if b.runner != nil {
-		return b.runner.VerifyCredentialAttempt(user, creds, attempt)
-	}
-	// A bot without a runner is used by the standalone bot tests.
-	defer attempt.Finish()
-	ctx := attempt.Context()
-	if err := b.db.PrepareCredentialAttempt(ctx, b.cryptor, user, creds, attempt); err != nil {
-		return err
-	}
-	if err := b.newClient(false).Authenticate(ctx, creds); err != nil {
-		return err
-	}
-	_, err := b.db.SaveCredentialAttempt(ctx, attempt)
-	return err
 }

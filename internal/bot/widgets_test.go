@@ -238,6 +238,8 @@ func TestAppointmentNotificationLanguages(t *testing.T) {
 					t.Errorf("unexpected Telegram method %s", r.URL.Path)
 				}
 			})
+			// Render the portal-only notification, without in-chat booking.
+			b.SetRunner(nil)
 			user := createUser(t, b, 101, domain.UserStatusActive)
 			user.Locale = tc.locale
 			watch := domain.Watch{ID: 30, UserID: user.ID, ServiceName: "Konsultacja dermatologiczna"}
@@ -410,11 +412,12 @@ func TestAppMenuRetriesTemporaryTelegramFailures(t *testing.T) {
 
 func TestCouponOpensSlotInMiniAppAndBooksOnPortal(t *testing.T) {
 	b := testBot(t)
+	b.SetRunner(nil) // Exercise the portal-only coupon.
 	item := domain.AppointmentHistory{ID: 77, Appointment: domain.Appointment{DateTime: time.Unix(0, 0), BookingURL: luxmed.ReservationPageURL}}
 	render := func() string {
 		t.Helper()
 		card := b.newWidgetCard("en", nil)
-		card.Slots = []widgetSlot{b.newWidgetSlot(domain.User{Locale: "en", TelegramUserID: 77}, item)}
+		card.Slots = []widgetSlot{b.newWidgetSlot(domain.User{Locale: "en", TelegramUserID: 11, ProfileKey: 77}, item)}
 		var out strings.Builder
 		if err := chatWidget.Execute(&out, card); err != nil {
 			t.Fatal(err)

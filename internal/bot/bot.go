@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -25,7 +24,6 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/procedures"
 	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
-	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
 )
 
@@ -46,14 +44,12 @@ type Bot struct {
 	api             *tgbotapi.BotAPI
 	db              *storage.DB
 	catalog         *i18n.Catalog
-	cryptor         *security.Cryptor
 	cfg             Config
 	runner          *scheduler.Runner
 	manualChecks    chan struct{}
 	workers         sync.WaitGroup
 	appMenuLocks    sync.Map // User ID to *sync.Mutex.
 	logger          *slog.Logger
-	newClient       func(bool) luxmed.Client
 	flowMu          sync.Mutex
 	flowState       map[int64]*flow
 	credentialFlows map[int64]*flow
@@ -102,10 +98,9 @@ type flow struct {
 	Watch                domain.Watch
 }
 
-func New(api *tgbotapi.BotAPI, db *storage.DB, catalog *i18n.Catalog, cryptor *security.Cryptor, cfg Config, logger *slog.Logger) *Bot {
-	return &Bot{api: api, db: db, catalog: catalog, cryptor: cryptor, cfg: cfg, logger: logger, flowState: make(map[int64]*flow), credentialFlows: make(map[int64]*flow),
-		deleteWarnings: make(map[int64][]*credentialDeleteWarning), manualChecks: make(chan struct{}, 3),
-		newClient: func(raw bool) luxmed.Client { return luxmed.NewHTTPClient(raw) }}
+func New(api *tgbotapi.BotAPI, db *storage.DB, catalog *i18n.Catalog, cfg Config, logger *slog.Logger) *Bot {
+	return &Bot{api: api, db: db, catalog: catalog, cfg: cfg, logger: logger, flowState: make(map[int64]*flow), credentialFlows: make(map[int64]*flow),
+		deleteWarnings: make(map[int64][]*credentialDeleteWarning), manualChecks: make(chan struct{}, 3)}
 }
 
 func (b *Bot) SetRunner(runner *scheduler.Runner) {
@@ -113,6 +108,9 @@ func (b *Bot) SetRunner(runner *scheduler.Runner) {
 }
 
 func (b *Bot) Run(ctx context.Context) error {
+	if b.runner == nil {
+		return errors.New("Telegram requires the engine runner before polling")
+	}
 	defer b.workers.Wait()
 	for ctx.Err() == nil {
 		self, err := b.api.GetMe()
@@ -212,7 +210,7 @@ func (b *Bot) NotifyAppointments(ctx context.Context, user domain.User, watch do
 	if count > min(shown, notificationCoupons) {
 		options = append(options, b.actionButton(user, "button.all_options", fmt.Sprintf("options:%d:0", watch.ID)))
 	}
-	if b.cfg.MiniApp != nil && b.cfg.Browsers[user.TelegramUserID] != nil {
+	if b.cfg.MiniApp != nil && b.cfg.Browsers[user.ProfileKey] != nil {
 		results := newMiniAppButton(b.catalog.T(user.Locale, "button.slot_results"), b.dashboardURL(user, "history"))
 		results.WidgetAction = "app:history"
 		options = append(options, results)
@@ -522,7 +520,7 @@ func (b *Bot) handleCallback(ctx context.Context, cb *tgbotapi.CallbackQuery) {
 		b.deletePrompts.Delete(cb.From.ID)
 	}
 	cancelingLogin := data == "cancel" && b.cancelLogin(ctx, cb.From.ID, b.getFlow(cb.From.ID))
-	attempt := b.selectChrome(cb.From.ID, data)
+	attempt := b.selectChrome(ctx, cb.From.ID, data)
 	current := b.getFlow(cb.From.ID)
 	staleSource := current != nil && cb.Message.MessageID > 0 && cb.Message.MessageID < current.lastWatchMessageID && !allowsFlowCallback(nil, data)
 	if staleSource || !allowsFlowCallback(current, data) {
@@ -620,7 +618,7 @@ func (b *Bot) handleAction(ctx context.Context, telegramID int64, data string, a
 			b.send(user, b.catalog.T(user.Locale, "flow.account.login"), cancelKeyboard(b.catalog, user.Locale))
 		}
 	case credentialMode == "open" || credentialMode == "chrome" || credentialMode == "switch":
-		if b.cfg.Browsers[user.TelegramUserID] == nil {
+		if b.cfg.Browsers[user.ProfileKey] == nil {
 			return
 		}
 		err := b.db.ChooseBrowserLogin(ctx, user, attempt)
@@ -634,7 +632,7 @@ func (b *Bot) handleAction(ctx context.Context, telegramID int64, data string, a
 		}
 		b.showAccount(ctx, user)
 	case credentialMode == "forget":
-		if b.cfg.Browsers[user.TelegramUserID] == nil {
+		if b.cfg.Browsers[user.ProfileKey] == nil {
 			return
 		}
 		if revisions == nil || *revisions != user.CredentialRevisions() {
@@ -1696,45 +1694,12 @@ func withLuxMedCatalog[T any](
 	query func(luxmed.Client) (T, error),
 ) (T, error) {
 	var result T
-	if b.runner != nil {
-		err := b.runner.WithLuxMedClient(ctx, user, func(client luxmed.Client) error {
-			var err error
-			result, err = query(client)
-			return err
-		})
-		return result, err
-	}
-	client, err := b.authenticatedLuxMedClient(ctx, user)
-	if err != nil {
-		return result, err
-	}
-	return query(client)
-}
-
-func (b *Bot) authenticatedLuxMedClient(ctx context.Context, user domain.User) (luxmed.Client, error) {
-	browser := b.cfg.Browsers[user.TelegramUserID]
-	if b.cfg.Browsers != nil && browser == nil {
-		return nil, luxmed.ErrAuthentication
-	}
-	account, err := b.db.LoginAccount(ctx, user.ID, browser != nil)
-	if errors.Is(err, sql.ErrNoRows) && browser != nil {
-		if err := browser.Check(ctx); err != nil {
-			return nil, err
-		}
-		return b.cfg.Browsers[user.TelegramUserID].Client(), nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	creds, err := b.cryptor.OpenCredentials(account.UserID, account.EncryptedPassword)
-	if err != nil {
-		return nil, err
-	}
-	client := b.newClient(false)
-	if err := client.Authenticate(ctx, creds); err != nil {
-		return nil, err
-	}
-	return client, nil
+	err := b.runner.WithLuxMedClient(ctx, user, func(client luxmed.Client) error {
+		var err error
+		result, err = query(client)
+		return err
+	})
+	return result, err
 }
 
 func (b *Bot) handleWatchAction(ctx context.Context, user domain.User, data string) (toast string) {

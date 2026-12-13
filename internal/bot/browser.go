@@ -51,7 +51,7 @@ func (b *Bot) NotifyLuxMedReconnect(ctx context.Context, user domain.User) error
 		return errors.New("reconnect recipient has no private chat")
 	}
 	button := b.actionButton(user, "button.connect_luxmed", "account")
-	if b.cfg.MiniApp != nil && b.cfg.Browsers[user.TelegramUserID] != nil {
+	if b.cfg.MiniApp != nil && b.cfg.Browsers[user.ProfileKey] != nil {
 		button = newMiniAppButton(button.Text, b.dashboardURL(user, "settings"))
 	}
 	msg := tgbotapi.NewMessage(user.TelegramChatID, "<b>"+html.EscapeString(b.catalog.T(user.Locale, "notification.reconnect_title"))+
@@ -127,18 +127,7 @@ func (c *reconnectHTTP) Do(req *http.Request) (*http.Response, error) {
 }
 
 func (b *Bot) checkWatchAccount(ctx context.Context, user domain.User) error {
-	if b.runner != nil {
-		return b.runner.CheckWatchAccount(ctx, user)
-	}
-	_, err := b.db.LoginAccount(ctx, user.ID, b.cfg.Browsers != nil)
-	if !errors.Is(err, sql.ErrNoRows) || b.cfg.Browsers == nil {
-		return err
-	}
-	browser := b.cfg.Browsers[user.TelegramUserID]
-	if browser == nil {
-		return luxmed.ErrAuthentication
-	}
-	return browser.Check(ctx)
+	return b.runner.CheckWatchAccount(ctx, user)
 }
 
 func accountCheckMessage(err error) string {
@@ -180,7 +169,7 @@ func (b *Bot) showAccount(ctx context.Context, user domain.User) {
 		b.send(user, b.catalog.T(user.Locale, "flow.account.login"), cancelKeyboard(b.catalog, user.Locale))
 		return
 	}
-	browser := b.cfg.Browsers[user.TelegramUserID]
+	browser := b.cfg.Browsers[user.ProfileKey]
 	if !user.IsActive() || browser == nil {
 		return
 	}

@@ -53,7 +53,7 @@ func (b *Bot) handleWidgetQuery(ctx context.Context, query *widgetQuery) {
 		return
 	}
 	defer b.deliverDeleteWarnings(query.From.ID, b.readyDeleteWarning(query.From.ID))
-	attempt := b.selectChrome(query.From.ID, query.Data)
+	attempt := b.selectChrome(ctx, query.From.ID, query.Data)
 	ctx, data := actionContext(ctx, query.Data, query.MessageID)
 	params := tgbotapi.Params{"widget_query_id": query.ID}
 	action, _ := bookingCallback(data)
@@ -163,7 +163,7 @@ func (b *Bot) newWidgetSlot(user domain.User, item domain.AppointmentHistory) wi
 		Place:   truncateMessage(place, 64),
 		URL:     portalURL(item.BookingURL),
 	}
-	if b.cfg.MiniApp != nil && b.cfg.MiniAppLink != "" && b.cfg.Browsers[user.TelegramUserID] != nil && item.ID > 0 {
+	if b.cfg.MiniApp != nil && b.cfg.MiniAppLink != "" && b.cfg.Browsers[user.ProfileKey] != nil && item.ID > 0 {
 		slot.AppURL = b.cfg.MiniAppLink + "?startapp=slot-" + strconv.FormatInt(item.ID, 10) + "-" + local.Format(time.DateOnly)
 		slot.Book = b.catalog.T(locale, "button.book")
 	}

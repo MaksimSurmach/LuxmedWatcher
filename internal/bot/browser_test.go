@@ -80,7 +80,7 @@ func TestTelegramUnblockResumesReconnectWarning(t *testing.T) {
 	t.Cleanup(upstream.Close)
 	browser, err := luxmed.NewBrowser(upstream.URL, "http://localhost:18769")
 	must(err)
-	runner := scheduler.NewRunner(b.db, b.cryptor, b, 0, time.Hour, false)
+	runner := scheduler.NewRunner(b.db, testCryptor(t), b, 0, time.Hour, false)
 	runner.UseBrowsers(map[int64]*luxmed.Browser{user.TelegramUserID: browser})
 	b.SetRunner(runner)
 	updates, err := b.getUpdates(tgbotapi.NewUpdate(0))
@@ -106,7 +106,7 @@ func TestTelegramUnblockResumesReconnectWarning(t *testing.T) {
 	must(err)
 	t.Cleanup(func() { reopened.Close() })
 	b.db = reopened
-	runner = scheduler.NewRunner(reopened, b.cryptor, b, 0, time.Hour, false)
+	runner = scheduler.NewRunner(reopened, testCryptor(t), b, 0, time.Hour, false)
 	other := createUser(t, b, 43, domain.UserStatusActive)
 	otherID, err := reopened.CreateWatch(ctx, domain.Watch{UserID: other.ID, CityID: 1, ServiceID: 1, NextDays: 1})
 	must(err)
