@@ -1,4 +1,4 @@
-package domain
+package model
 
 import (
 	"strings"
@@ -71,6 +71,7 @@ type DoctorRating struct {
 }
 
 type User struct {
+	ProfileKey             int64 `json:"-"`
 	Ratings                RatingSettings
 	CredentialRevision     int64 `json:"-"`
 	CredentialSaveRevision int64 `json:"-"`
@@ -140,6 +141,7 @@ type TimeWindow struct {
 }
 
 type Watch struct {
+	ConfigVersion        int64
 	AutoBook             bool
 	ID                   int64
 	UserID               int64
