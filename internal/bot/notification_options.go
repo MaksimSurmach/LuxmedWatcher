@@ -11,7 +11,7 @@ import (
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 )
 
 const (
@@ -81,7 +81,7 @@ func (b *Bot) handleNotificationOptions(ctx context.Context, user domain.User, d
 		action.HideID = 0
 	}
 	before := action.Direction == optionsBefore || action.Direction == optionsAtOrBefore
-	cursor := storage.NotificationOptionsCursor{
+	cursor := model.NotificationOptionsCursor{
 		DateTime:  time.Unix(action.Seconds, int64(action.Nanos)),
 		ID:        action.CursorID,
 		Before:    before,

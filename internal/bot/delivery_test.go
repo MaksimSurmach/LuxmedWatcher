@@ -14,7 +14,7 @@ func TestTelegramDeliveryRejectsInvalidRecipientsBeforeNetwork(t *testing.T) {
 		t.Error("unexpected Telegram request")
 		w.WriteHeader(http.StatusBadRequest)
 	})
-	web, err := bot.db.ProvisionIdentity(ctx, "site", "web-only", 0, "en")
+	web, err := bot.testDB().ProvisionIdentity(ctx, "site", "web-only", 0, "en")
 	if err != nil {
 		t.Fatal(err)
 	}

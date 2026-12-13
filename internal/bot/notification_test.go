@@ -148,7 +148,7 @@ func TestMultiSlotNotificationShowsCouponsAndHistoryListsAddresses(t *testing.T)
 	for i := range items {
 		items[i].Fingerprint = fmt.Sprint("f", i)
 		items[i].Appointment.Fingerprint = items[i].Fingerprint
-		if _, _, err := b.db.UpsertAppointmentHistory(ctx, watchID, items[i].Appointment); err != nil {
+		if _, _, err := b.testDB().UpsertAppointmentHistory(ctx, watchID, items[i].Appointment); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -226,7 +226,7 @@ func TestAllOptionsCallbackShowsAvailableSlotsFromItsNotification(t *testing.T) 
 	}
 	insert := func(watchID int64, name string, at time.Time) domain.AppointmentHistory {
 		t.Helper()
-		h, _, err := b.db.UpsertAppointmentHistory(ctx, watchID, domain.Appointment{
+		h, _, err := b.testDB().UpsertAppointmentHistory(ctx, watchID, domain.Appointment{
 			Fingerprint: name, DateTime: at, CityName: "Warsaw", FacilityName: "Clinic",
 			DoctorName: "Dr A", Address: name,
 		})
@@ -248,7 +248,7 @@ func TestAllOptionsCallbackShowsAvailableSlotsFromItsNotification(t *testing.T) 
 	for i := range 5 {
 		previous = append(previous, insert(watch.ID, fmt.Sprintf("Previously shown %d", i), now.Add(time.Duration(i+1)*time.Minute)))
 	}
-	if err := b.db.MarkNotifications(ctx, previous, 6, domain.NotificationStatusSent, ""); err != nil {
+	if err := b.testDB().MarkNotifications(ctx, previous, 6, domain.NotificationStatusSent, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -271,14 +271,14 @@ func TestAllOptionsCallbackShowsAvailableSlotsFromItsNotification(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := b.db.MarkNotifications(ctx, append(batch, otherWatch), notificationID, domain.NotificationStatusSent, ""); err != nil {
+	if err := b.testDB().MarkNotifications(ctx, append(batch, otherWatch), notificationID, domain.NotificationStatusSent, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.db.MarkMissingAppointments(ctx, watch.ID, time.Now().Add(time.Second), time.Time{}); err != nil {
+	if err := b.testDB().MarkMissingAppointments(ctx, watch.ID, time.Now().Add(time.Second), time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, item := range append(append(previous, items...), past) {
-		if _, _, err := b.db.UpsertAppointmentHistory(ctx, watch.ID, item.Appointment); err != nil {
+		if _, _, err := b.testDB().UpsertAppointmentHistory(ctx, watch.ID, item.Appointment); err != nil {
 			t.Fatal(err)
 		}
 	}

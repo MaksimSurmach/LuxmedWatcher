@@ -24,7 +24,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/procedures"
 	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
-	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
 )
 
 type Config struct {
@@ -42,7 +42,7 @@ type Config struct {
 
 type Bot struct {
 	api             *tgbotapi.BotAPI
-	db              *storage.DB
+	db              Store
 	catalog         *i18n.Catalog
 	cfg             Config
 	runner          *scheduler.Runner
@@ -98,7 +98,7 @@ type flow struct {
 	Watch                domain.Watch
 }
 
-func New(api *tgbotapi.BotAPI, db *storage.DB, catalog *i18n.Catalog, cfg Config, logger *slog.Logger) *Bot {
+func New(api *tgbotapi.BotAPI, db Store, catalog *i18n.Catalog, cfg Config, logger *slog.Logger) *Bot {
 	return &Bot{api: api, db: db, catalog: catalog, cfg: cfg, logger: logger, flowState: make(map[int64]*flow), credentialFlows: make(map[int64]*flow),
 		deleteWarnings: make(map[int64][]*credentialDeleteWarning), manualChecks: make(chan struct{}, 3)}
 }
@@ -558,7 +558,7 @@ func actionContext(ctx context.Context, data string, messageID int) (context.Con
 	return ctx, data
 }
 
-func (b *Bot) handleAction(ctx context.Context, telegramID int64, data string, attempt *storage.ChromeChoice) (toast string) {
+func (b *Bot) handleAction(ctx context.Context, telegramID int64, data string, attempt *access.ChromeChoice) (toast string) {
 	user, err := b.db.UserByTelegramID(ctx, telegramID)
 	if err != nil {
 		return
@@ -622,7 +622,7 @@ func (b *Bot) handleAction(ctx context.Context, telegramID int64, data string, a
 			return
 		}
 		err := b.db.ChooseBrowserLogin(ctx, user, attempt)
-		if errors.Is(err, storage.ErrCredentialsChanged) {
+		if errors.Is(err, access.ErrCredentialsChanged) {
 			b.showConnect(ctx, user)
 			return
 		}
@@ -640,7 +640,7 @@ func (b *Bot) handleAction(ctx context.Context, telegramID int64, data string, a
 			return
 		}
 		err := b.db.ForgetCredentials(ctx, user)
-		if errors.Is(err, storage.ErrCredentialsChanged) {
+		if errors.Is(err, access.ErrCredentialsChanged) {
 			b.showConnect(ctx, user)
 			return
 		}

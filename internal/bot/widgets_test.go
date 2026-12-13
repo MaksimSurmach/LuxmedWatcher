@@ -331,7 +331,7 @@ func TestAppMenuUsesSavedLanguageForLabelAndLaunchURL(t *testing.T) {
 		{locale: "pl", label: "Otwórz aplikację"},
 		{locale: "uk", label: "Відкрити застосунок"},
 	} {
-		if err := b.db.SetUserPreferences(t.Context(), user.ID, tc.locale, domain.City{}); err != nil {
+		if err := b.testDB().SetUserPreferences(t.Context(), user.ID, tc.locale, domain.City{}); err != nil {
 			t.Fatal(err)
 		}
 		b.SyncAppMenu(t.Context(), user.ID)
@@ -399,7 +399,7 @@ func TestAppMenuRetriesTemporaryTelegramFailures(t *testing.T) {
 				t.Fatal(err)
 			}
 			user := createUser(t, b, 101, domain.UserStatusActive)
-			if err := b.db.SetUserPreferences(t.Context(), user.ID, "uk", domain.City{}); err != nil {
+			if err := b.testDB().SetUserPreferences(t.Context(), user.ID, "uk", domain.City{}); err != nil {
 				t.Fatal(err)
 			}
 			b.SyncAppMenu(t.Context(), user.ID)

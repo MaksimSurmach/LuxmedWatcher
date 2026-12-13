@@ -722,12 +722,7 @@ func (db *DB) WatchHistory(ctx context.Context, userID, watchID int64, limit, of
 	`, userID, watchID, domain.HistoryStatusHidden, limit, offset)
 }
 
-type NotificationOptionsCursor struct {
-	DateTime  time.Time
-	ID        int64
-	Before    bool
-	Inclusive bool
-}
+type NotificationOptionsCursor = model.NotificationOptionsCursor
 
 func (db *DB) AvailableNotificationOptions(
 	ctx context.Context, userID, watchID, messageID int64, now time.Time, limit int, cursor NotificationOptionsCursor,

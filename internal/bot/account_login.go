@@ -10,7 +10,7 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
-	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
 )
 
 func loginExitCommand(command string) bool {
@@ -84,7 +84,7 @@ func credentialButton(action string) (mode string, revisions *domain.CredentialR
 
 // Resolve the private Telegram subject to the same owner used by other
 // channels before acknowledging a click or canceling a credential attempt.
-func (b *Bot) selectChrome(ctx context.Context, telegramID int64, action string) *storage.ChromeChoice {
+func (b *Bot) selectChrome(ctx context.Context, telegramID int64, action string) *access.ChromeChoice {
 	mode, revisions := credentialButton(action)
 	if revisions == nil || (mode != "chrome" && mode != "switch") || b.cfg.Browsers == nil {
 		return nil
@@ -302,7 +302,7 @@ func (b *Bot) submitLogin(parent context.Context, user domain.User, creds luxmed
 	if err != nil {
 		cancel()
 		key := "errors.generic"
-		if errors.Is(err, storage.ErrCredentialAttemptBusy) {
+		if errors.Is(err, access.ErrCredentialAttemptBusy) {
 			key = "watch.browser_busy"
 		}
 		b.send(user, b.catalog.T(user.Locale, key), cancelKeyboard(b.catalog, user.Locale))

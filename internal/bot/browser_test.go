@@ -57,18 +57,18 @@ func TestTelegramUnblockResumesReconnectWarning(t *testing.T) {
 	must(err)
 	watch, err := b.db.Watch(ctx, id)
 	must(err)
-	must(b.db.BeginLuxMedReconnect(ctx, user.ID))
+	must(b.testDB().BeginLuxMedReconnect(ctx, user.ID))
 	now := time.Now().Add(-30 * time.Hour)
 	for i := range reconnectForbiddenLimit {
 		attemptAt := now.Add(time.Duration(i) * 6 * time.Hour)
-		claim, err := b.db.ClaimLuxMedReconnectDelivery(ctx, user.ID, attemptAt)
+		claim, err := b.testDB().ClaimLuxMedReconnectDelivery(ctx, user.ID, attemptAt)
 		must(err)
 		if claim.Attempt != i+1 {
 			t.Fatalf("attempt = %d, want %d", claim.Attempt, i+1)
 		}
-		must(b.db.RecordLuxMedReconnectRejection(ctx, user.ID, claim, attemptAt.Add(6*time.Hour), reconnectForbiddenLimit))
+		must(b.testDB().RecordLuxMedReconnectRejection(ctx, user.ID, claim, attemptAt.Add(6*time.Hour), reconnectForbiddenLimit))
 	}
-	claim, err := b.db.ClaimLuxMedReconnectDelivery(ctx, user.ID, time.Now())
+	claim, err := b.testDB().ClaimLuxMedReconnectDelivery(ctx, user.ID, time.Now())
 	must(err)
 	if claim.Attempt != 0 {
 		t.Fatal("403 limit did not suspend delivery")
@@ -80,7 +80,7 @@ func TestTelegramUnblockResumesReconnectWarning(t *testing.T) {
 	t.Cleanup(upstream.Close)
 	browser, err := luxmed.NewBrowser(upstream.URL, "http://localhost:18769")
 	must(err)
-	runner := scheduler.NewRunner(b.db, testCryptor(t), b, 0, time.Hour, false)
+	runner := scheduler.NewRunner(b.testDB(), testCryptor(t), b, 0, time.Hour, false)
 	runner.UseBrowsers(map[int64]*luxmed.Browser{user.TelegramUserID: browser})
 	b.SetRunner(runner)
 	updates, err := b.getUpdates(tgbotapi.NewUpdate(0))
