@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
@@ -18,7 +19,30 @@ func TestStorageContract(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		storetest.Run(t, db, u, delivery.Route{Channel: "telegram", Instance: "default"})
+		other, err := db.ProvisionIdentity(ctx, "site", "another", 0, "en")
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, err := security.NewCryptor(make([]byte, 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := storetest.Fixture{
+			User: u, OtherUser: other, Route: delivery.Route{Channel: "telegram", Instance: "default"},
+			Successor: &DB{postgres: db.postgres, sql: &guardedDB{DB: db.sql.DB, postgres: db.postgres}},
+			RotateCredentials: func(ctx context.Context, u model.User) (model.User, error) {
+				if _, err := db.SaveCredentials(ctx, key, u, security.Credentials{Login: "fixture", Password: "synthetic"}); err != nil {
+					return model.User{}, err
+				}
+				return db.UserByID(ctx, u.ID)
+			},
+		}
+		if !db.postgres {
+			f.SetLegacyTime = func(ctx context.Context, id int64, value string) error {
+				return requireOneRow(db.sql.ExecContext(ctx, "UPDATE appointment_history SET date_time=$1 WHERE id=$2", value, id))
+			}
+		}
+		storetest.Run(t, db, f)
 	})
 }
 

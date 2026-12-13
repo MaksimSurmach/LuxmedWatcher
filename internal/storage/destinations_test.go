@@ -139,3 +139,106 @@ func TestReconnectJournalRespectsSubscription(t *testing.T) {
 		}
 	})
 }
+
+// An open mutation holds the permission boundary. Neither a leased slot nor
+// the private Telegram journal may cross it using a pre-commit snapshot.
+func TestDeliveryWaitsForRevocation(t *testing.T) {
+	for _, kind := range []string{"unsubscribe", "revoke", "reconnect"} {
+		t.Run(kind, func(t *testing.T) {
+			testStores(t, func(t *testing.T, ctx context.Context, db *DB) {
+				owner, _, _ := outboxFixture(t, ctx, db, false)
+				now := time.Now().UTC().Add(time.Second)
+				claim := nextDelivery(t, ctx, db, "other", now, true)
+				destinationID := claim.DestinationID
+				event := delivery.SlotsFound
+				begin := func(ctx context.Context) (bool, error) {
+					_, _, send, err := db.BeginDelivery(ctx, claim, now)
+					return send, err
+				}
+				if kind == "reconnect" {
+					if err := db.BeginLuxMedReconnectForMode(ctx, owner); err != nil {
+						t.Fatal(err)
+					}
+					destinations, err := db.Destinations(ctx, owner.ID)
+					if err != nil || len(destinations) == 0 || destinations[0].Channel != "telegram" {
+						t.Fatal("missing Telegram destination", err)
+					}
+					destinationID = destinations[0].ID
+					event = delivery.ReconnectRequired
+					begin = func(ctx context.Context) (bool, error) {
+						reservation, err := db.ClaimLuxMedReconnectDeliveryForMode(ctx, owner, now)
+						return reservation.Attempt > 0, err
+					}
+				}
+
+				tx, err := db.sql.BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				if kind == "revoke" {
+					_, err = tx.ExecContext(ctx, "UPDATE destinations SET enabled=FALSE, revision=revision+1 WHERE id=$1", destinationID)
+				} else {
+					err = db.setSubscription(ctx, tx, owner.ID, destinationID, event, false)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				pending, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+				defer cancel()
+				if ok, err := begin(pending); ok || err == nil || !errors.Is(pending.Err(), context.DeadlineExceeded) {
+					t.Fatalf("did not wait for permission transaction: send=%v err=%v", ok, err)
+				}
+				if err = tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+				if ok, err := begin(ctx); ok || err != nil {
+					t.Fatalf("stale claim after revoke: send=%v err=%v", ok, err)
+				}
+			})
+		})
+	}
+}
+
+func TestRegistrationCannotBypassLoginRevocation(t *testing.T) {
+	testStores(t, func(t *testing.T, ctx context.Context, db *DB) {
+		owner, err := db.ProvisionIdentity(ctx, "site", "primary", 0, "en")
+		if err != nil {
+			t.Fatal(err)
+		}
+		chat := delivery.Route{Channel: "chat", Instance: "eu"}
+		push := delivery.Route{Channel: "push", Instance: "eu"}
+		// A verified address can predate the login it identifies.
+		if _, err = db.RegisterDestination(ctx, owner.ID, chat, "subject"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.RegisterLinkedDestination(ctx, owner.ID, push, "device", "chat", "subject"); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("missing login: %v", err)
+		}
+		if err = db.StartLink(ctx, owner.ID, "site", "primary", "chat", "subject", "digest"); err != nil {
+			t.Fatal(err)
+		}
+		if err = db.AcceptLink(ctx, "chat", "subject", "digest"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.RegisterLinkedDestination(ctx, owner.ID, push, "device", "chat", "subject"); err != nil {
+			t.Fatal(err)
+		}
+		if err = db.RevokeLink(ctx, owner.ID, "site", "primary", "chat", "subject"); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := db.Destinations(ctx, owner.ID); err != nil || len(got) != 0 {
+			t.Fatalf("destinations remaining: %d, %v", len(got), err)
+		}
+		if _, err = db.RegisterDestination(ctx, owner.ID, push, "device"); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("stripped login association: %v", err)
+		}
+		if _, err = db.RegisterLinkedDestination(ctx, owner.ID, push, "device", "site", "primary"); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("changed login association: %v", err)
+		}
+		if _, err = db.RegisterLinkedDestination(ctx, owner.ID, push, "new", "chat", "subject"); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("revoked login: %v", err)
+		}
+	})
+}

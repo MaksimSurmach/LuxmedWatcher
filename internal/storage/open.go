@@ -96,9 +96,9 @@ func (db *DB) Close() error {
 
 var ErrIncompatibleSchema = errors.New("incompatible Watcher schema: retain this database and configure a fresh database for the v0 schema")
 
-// Version 1 is the first clean Core schema. An unversioned application
-// database must be explicitly replaced by the operator. Never drop user data.
-const schemaVersion = 1
+// The v0 baseline requires identity-bound destinations. Earlier schemas
+// must be explicitly replaced by the operator. Never drop user data.
+const schemaVersion = 2
 
 const schemaVersionDDL = `
 CREATE TABLE watcher_schema (

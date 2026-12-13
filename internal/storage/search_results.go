@@ -3,10 +3,10 @@ package storage
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 )
 
@@ -30,8 +30,8 @@ func (db *DB) SaveSearchHistory(
 		if err := tx.QueryRowContext(ctx, query, update.WatchID, owner.ID, domain.WatchStatusActive).Scan(&revision, &held); err != nil {
 			return err
 		}
-		if (update.ConfigVersion != 0 || update.Enqueue) && revision != update.ConfigVersion {
-			return errors.New("watch changed during search")
+		if revision != update.ConfigVersion {
+			return model.ErrWatchChanged
 		}
 		booked, err := bookingFingerprints(ctx, tx, owner.ID, update.StartedAt)
 		if err != nil {

@@ -45,22 +45,30 @@ func (db *DB) BeginDelivery(ctx context.Context, c delivery.Claim, now time.Time
 		return to, msg, false, err
 	}
 	defer tx.Rollback()
-	to, msg, err = db.deliveryContent(ctx, tx, c, now)
-	status := "sending"
-	if errors.Is(err, sql.ErrNoRows) {
-		status = "skipped"
-	} else if err != nil {
+	// Reserve the transition before checking permissions. The transition is
+	// invisible until commit, and any error rolls it back to claimed.
+	err = requireOneRow(tx.ExecContext(ctx, `UPDATE deliveries SET status='sending',attempts=attempts+1,lease_until=$1
+ WHERE event_id=$2 AND destination_id=$3 AND claim_token=$4 AND status='claimed' AND lease_until>$5`,
+		now.Add(time.Minute).UTC(), c.EventID, c.DestinationID, c.Token, now.UTC()))
+	if err != nil {
 		return to, msg, false, err
 	}
-	err = requireOneRow(tx.ExecContext(ctx, `UPDATE deliveries SET status=$1,attempts=attempts+1,lease_until=$2
- WHERE event_id=$3 AND destination_id=$4 AND claim_token=$5 AND status='claimed' AND lease_until>$6`,
-		status, now.Add(time.Minute).UTC(), c.EventID, c.DestinationID, c.Token, now.UTC()))
+	if err = db.lockDestination(ctx, tx, c.DestinationID); err != nil {
+		return to, msg, false, err
+	}
+	to, msg, err = db.deliveryContent(ctx, tx, c, now)
+	if errors.Is(err, sql.ErrNoRows) {
+		if _, err = tx.ExecContext(ctx, `UPDATE deliveries SET status='skipped' WHERE event_id=$1 AND destination_id=$2`, c.EventID, c.DestinationID); err != nil {
+			return to, msg, false, err
+		}
+		return delivery.Destination{}, delivery.Message{}, false, tx.Commit()
+	}
 	if err != nil {
 		return to, msg, false, err
 	}
 	// Different channels may see different subsets of a batch. Snapshot the
 	// exact list before network I/O so receipts cannot mark unseen slots sent.
-	if len(msg.Slots) > 0 && status == "sending" {
+	if len(msg.Slots) > 0 {
 		if _, err = tx.ExecContext(ctx, `DELETE FROM delivery_slots WHERE event_id=$1 AND destination_id=$2`, c.EventID, c.DestinationID); err != nil {
 			return to, msg, false, err
 		}
@@ -73,7 +81,7 @@ func (db *DB) BeginDelivery(ctx context.Context, c delivery.Claim, now time.Time
 	if err = tx.Commit(); err != nil {
 		return to, msg, false, err
 	}
-	return to, msg, status == "sending", nil
+	return to, msg, true, nil
 }
 
 func (db *DB) deliveryContent(ctx context.Context, tx *sql.Tx, c delivery.Claim, now time.Time) (delivery.Destination, delivery.Message, error) {

@@ -228,8 +228,32 @@ func (db *DB) claimLuxMedReconnectDelivery(ctx context.Context, userID int64, no
  AND d.verified_at IS NOT NULL AND d.enabled AND i.revoked_at IS NULL AND COALESCE(s.enabled,TRUE))`
 		args = append(args, owner.CredentialRevision, domain.UserStatusActive, strconv.FormatInt(owner.TelegramChatID, 10))
 	}
-	guard += db.sql.claimFence(&args)
-	err := db.sql.DB.QueryRowContext(ctx, `
+	// SQLite serializes the single write statement. PostgreSQL needs the
+	// same destination lock as BeginDelivery, followed by a fresh snapshot.
+	queryRow := db.sql.DB.QueryRowContext
+	var tx *sql.Tx
+	if owner != nil && db.postgres {
+		var err error
+		tx, err = db.sql.BeginTx(ctx, nil)
+		if err != nil {
+			return claim, err
+		}
+		defer tx.Rollback()
+		var id int64
+		err = tx.QueryRowContext(ctx, `SELECT d.id FROM users u JOIN destinations d ON d.user_id=u.id
+  WHERE u.id=$1 AND d.channel='telegram' AND d.instance='default' AND d.address=$2
+  FOR SHARE OF u,d`, userID, strconv.FormatInt(owner.TelegramChatID, 10)).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ReconnectDeliveryClaim{}, nil
+		}
+		if err != nil {
+			return claim, err
+		}
+		queryRow = tx.QueryRowContext
+	} else {
+		guard += db.sql.claimFence(&args)
+	}
+	err := queryRow(ctx, `
 		INSERT INTO luxmed_reconnect_delivery (user_id, attempts, claim_id)
 		SELECT user_id, 1, $3 FROM luxmed_reconnect WHERE user_id=$1 AND NOT notified
 		    AND `+db.hasCurrentReconnectSearch("$4", "$5", "$6")+guard+`
@@ -240,6 +264,9 @@ func (db *DB) claimLuxMedReconnectDelivery(ctx context.Context, userID int64, no
 	`, args...).Scan(&claim.Attempt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReconnectDeliveryClaim{}, nil
+	}
+	if err == nil && tx != nil {
+		err = tx.Commit()
 	}
 	return claim, err
 }
