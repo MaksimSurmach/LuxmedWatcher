@@ -30,8 +30,11 @@ func TestAutoBooksFirstSlotThatCanBeConfirmed(t *testing.T) {
 	}
 	var observed int
 	runner.ObserveDoctors = func(items []domain.Appointment) { observed = len(items) }
-	watch.NextDays, watch.AutoBook = 14, true
+	watch.NextDays = 14
 	if err := db.UpdateWatch(ctx, watch); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetWatchAutoBook(ctx, watch.UserID, watch.ID, watch.ConfigVersion+1, true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -151,8 +154,11 @@ func TestAutoBookingBoundsAttemptsAndSkipsRejectedSlots(t *testing.T) {
 		return 101, nil
 	}))
 	ctx := t.Context()
-	watch.NextDays, watch.AutoBook = 14, true
+	watch.NextDays = 14
 	if err := db.UpdateWatch(ctx, watch); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetWatchAutoBook(ctx, watch.UserID, watch.ID, watch.ConfigVersion+1, true); err != nil {
 		t.Fatal(err)
 	}
 	var slots []domain.Appointment

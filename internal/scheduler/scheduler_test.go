@@ -324,7 +324,7 @@ func TestBrowserChecksUseIndependentWorkers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		watch := domain.Watch{ID: watchID, UserID: user.ID, CityID: 1, ServiceID: int(telegramID), NextDays: 1}
+		watch := domain.Watch{ID: watchID, UserID: user.ID, CityID: 1, ServiceID: int(telegramID), NextDays: 1, ConfigVersion: 1}
 		if watchID == 0 {
 			watch.ID, err = db.CreateWatch(ctx, watch)
 		} else {
@@ -539,6 +539,7 @@ func TestBrowserReconnectRetriesDeliveryAndResumesSavedSearches(t *testing.T) {
 		t.Fatalf("skipped search acquired a check timestamp: %+v, %v", saved, err)
 	}
 	assertReconnect(true)
+	other.ConfigVersion++ // The temporary expiry edit committed.
 	if err := db.UpdateWatch(ctx, other); err != nil {
 		t.Fatal(err)
 	}
@@ -1730,6 +1731,9 @@ func TestProtectedVerificationSurvivesEditingOnlyPausedSearch(t *testing.T) {
 	user, err := db.UserByID(ctx, watch.UserID)
 	must(err)
 
+	// Removing credentials paused the watch and changed its version.
+	watch, err = db.Watch(ctx, watch.ID)
+	must(err)
 	// Editing before the first manual check must also preserve legacy evidence.
 	watch.CityID, watch.ServiceID = 1, 12
 	must(db.UpdateWatch(ctx, watch))
@@ -1742,7 +1746,8 @@ func TestProtectedVerificationSurvivesEditingOnlyPausedSearch(t *testing.T) {
 		}
 	}
 	checkPending()
-
+	watch, err = db.Watch(ctx, watch.ID)
+	must(err)
 	watch.ServiceID = 34
 	must(db.UpdateWatch(ctx, watch))
 	saved, err := db.Watch(ctx, watch.ID)
@@ -2303,6 +2308,8 @@ func TestEditedRejectedFilterResumesDespiteUnavailableFallback(t *testing.T) {
 			if rejected.Load() != 1 || fallback.Load() != 1 {
 				t.Fatalf("expected initial rejection and unavailable fallback: rejected=%d fallback=%d", rejected.Load(), fallback.Load())
 			}
+			watch, err = db.Watch(ctx, watch.ID)
+			must(err)
 			watch.ServiceID = 34
 			must(db.UpdateWatch(ctx, watch))
 			runner.mu.Lock()
