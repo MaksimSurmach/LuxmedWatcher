@@ -26,6 +26,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/core"
 	"github.com/maksimsurmach/luxmed-watcher/internal/engine"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 	"github.com/maksimsurmach/luxmed-watcher/internal/webauth"
@@ -51,6 +52,7 @@ func (p *webFlowPortal) SearchAppointments(ctx context.Context, w model.Watch) (
 		return portal.SearchResult{}, fmt.Errorf("wrong search")
 	}
 	return portal.SearchResult{Checked: true, Appointments: []model.Appointment{{
+		DoctorID: 7, DoctorName: "Anna Żuk", CityID: 1, CityName: "Warszawa", ServiceID: 2, ServiceName: "Konsultacja kardiologa",
 		Fingerprint: "fixture_slot", DateTime: time.Now().Add(48 * time.Hour),
 		BookingDetails: []byte(`{"private":"fixture_private"}`), RawPayload: "fixture_raw",
 	}}}, nil
@@ -88,11 +90,12 @@ func TestWebOwnerBooksThenLinksAndRevokesTelegram(t *testing.T) {
 	}
 	city := model.City{ID: 1, Name: "Warszawa"}
 	must(db.UpsertCities(ctx, []model.City{city}))
-	must(db.UpsertProcedures(ctx, city, []model.Procedure{{ID: 2, Name: "Consultation"}}))
+	must(db.UpsertProcedures(ctx, city, []model.Procedure{{ID: 2, Name: "Konsultacja kardiologa"}}))
 	crypt, err := security.NewCryptor(make([]byte, 32))
 	must(err)
+	must(db.SaveDoctorProfile(ctx, "ZnanyLekarz", "anna-zuk", `{"Name":"anna żuk","City":"warszawa","Specialty":"kardiolog","Score":4.8,"Reviews":57}`, time.Now().Add(time.Hour)))
 	provider := &webFlowPortal{}
-	opts := engine.Options{Config: engine.Config{MinimumInterval: time.Minute, Factory: func(bool) portal.Client { return provider }}}
+	opts := engine.Options{Ratings: ratings.New(ctx, db, nil), Config: engine.Config{MinimumInterval: time.Minute, Factory: func(bool) portal.Client { return provider }}}
 	host, err := engine.Open(ctx, db, crypt, opts)
 	must(err)
 	defer host.Close()
@@ -103,7 +106,7 @@ func TestWebOwnerBooksThenLinksAndRevokesTelegram(t *testing.T) {
 		db: db, personal: db, key: pub, sessions: newSessions(), runner: host.Runner,
 		saveLogin: host.Runner.SaveCredentialsForAttempt, checkAccount: host.Runner.CheckBrowserSession,
 		browsers: viewer.Profiles{profile: &luxmed.Browser{}},
-		cfg: DashboardConfig{Origin: origin, BotID: botID, WebAuth: auth, MinimumInterval: time.Minute, DefaultInterval: 5 * time.Minute,
+		cfg: DashboardConfig{Ratings: host.Ratings, Origin: origin, BotID: botID, WebAuth: auth, MinimumInterval: time.Minute, DefaultInterval: 5 * time.Minute,
 			Engine: e, IsPrimary: db.IsPrimaryIdentity, ResolveIdentity: db.ResolveIdentity,
 			ProfileKey: func(u model.User) int64 { return u.ProfileKey }},
 	}
@@ -191,6 +194,21 @@ func TestWebOwnerBooksThenLinksAndRevokesTelegram(t *testing.T) {
 	if len(history.Slots) != 1 || history.Slots[0].WatchID != watch.ID {
 		t.Fatal("missing slot")
 	}
+	if history.Slots[0].Rating != nil {
+		t.Fatal("rating shown before opt-in")
+	}
+	post(true, "settings", map[string]any{"Locale": "en", "CityID": 1, "Ratings": map[string]bool{"Enabled": true, "ZnanyLekarz": true}}, http.StatusNoContent, nil)
+	web("history", nil, &history)
+	if len(history.Slots) != 1 || history.Slots[0].Rating == nil || history.Slots[0].Rating.Score != 4.8 {
+		t.Fatal("web session missing cached doctor rating")
+	}
+	session, err := e.Session(ctx, issuer, "owner")
+	must(err)
+	detail, err := session.SlotDetails(ctx, history.Slots[0].ID)
+	must(err)
+	if detail.Rating == nil || *detail.Rating != *history.Slots[0].Rating {
+		t.Fatal("web and embedded session disagree on rating")
+	}
 	var visit model.Booking
 	web("book", map[string]int64{"ID": history.Slots[0].ID}, &visit)
 	if visit.Status != "confirmed" || visit.WatchID != watch.ID || visit.ID <= 0 {
@@ -243,6 +261,17 @@ func TestWebOwnerBooksThenLinksAndRevokesTelegram(t *testing.T) {
 		}
 	}
 	assertAccount(false)
+	var linked struct{ Ratings model.RatingSettings }
+	post(false, "load", nil, http.StatusOK, &linked)
+	if !linked.Ratings.UsesZnanyLekarz() {
+		t.Fatal("linked client lost rating consent")
+	}
+	post(false, "settings", map[string]any{"Locale": "en", "CityID": 1, "Ratings": map[string]bool{"ZnanyLekarz": false}}, http.StatusNoContent, nil)
+	prefs, err := session.GetPreferences(ctx)
+	must(err)
+	if !prefs.Ratings.Enabled || prefs.Ratings.ZnanyLekarz {
+		t.Fatal("linked switch did not propagate")
+	}
 	post(false, "channels", nil, http.StatusUnauthorized, nil)
 	c := readChannels()
 	if c.TelegramID != "42" || len(c.Destinations) != 1 || c.Destinations[0].Channel != "telegram" {

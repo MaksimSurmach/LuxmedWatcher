@@ -17,6 +17,9 @@ transaction and back to the view.
   identity or notification behavior.
 - Review subagent diffs and tests yourself. Check the browser and gateway against
   the same profile key. Verify both web-only and Telegram paths on auth changes.
+- For doctor ratings follow [the shared contract](docs/CORE.md#doctor-ratings).
+  Verify opt-out during a lookup, a namesake, an unrated slot and a linked
+  client. Keep provider HTTP and parsing in `adapters/znanylekarz`.
 - Report remaining integration work and any skipped checks. Never mark a task
   done just because a background agent launched or a script returned zero.
 - For a component PR, push only the assigned branch. Merge into the agreed

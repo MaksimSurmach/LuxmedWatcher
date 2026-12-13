@@ -23,6 +23,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/adapters/postgres"
 	"github.com/maksimsurmach/luxmed-watcher/adapters/sqlite"
 	"github.com/maksimsurmach/luxmed-watcher/adapters/webhook"
+	"github.com/maksimsurmach/luxmed-watcher/adapters/znanylekarz"
 	"github.com/maksimsurmach/luxmed-watcher/internal/bot"
 	"github.com/maksimsurmach/luxmed-watcher/internal/core"
 	"github.com/maksimsurmach/luxmed-watcher/internal/engine"
@@ -141,7 +142,7 @@ func (a *App) Run(ctx context.Context) error {
 	for _, name := range []string{"telegram", "dashboard", "oidc", "control", "webhook"} {
 		status.Set(name, "disabled")
 	}
-	profiles := ratings.New(ctx, db)
+	profiles := ratings.New(ctx, db, &znanylekarz.Client{})
 	opts := engine.Options{
 		Config: engine.Config{Factory: provider.New,
 			MinimumInterval: a.cfg.MinimumInterval, NotificationCooldown: a.cfg.NotificationCooldown,
@@ -149,9 +150,10 @@ func (a *App) Run(ctx context.Context) error {
 			Senders: map[delivery.Route]delivery.Sender{},
 		},
 		Browsers: portal.Profiles(browsers), RawPayloads: a.cfg.EnableRawLuxMedPayload,
-		ObserveDoctors: profiles.ObserveAppointments,
+		Ratings: profiles,
 	}
 	if err = webhook.RegisterFromEnv(opts.Senders); err != nil {
+		profiles.Close()
 		return err
 	}
 	if len(opts.Senders) > 0 {
@@ -179,6 +181,7 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	host, err := engine.Open(ctx, db, cryptor, opts)
 	if err != nil {
+		profiles.Close()
 		return err
 	}
 	defer func() {
@@ -186,7 +189,6 @@ func (a *App) Run(ctx context.Context) error {
 			a.logger.Error("release engine ownership", "err", err)
 		}
 	}()
-	defer profiles.Close()
 	ctx = host.Context()
 	var viewerIssuer core.ViewerIssuer
 	if miniApp != nil {

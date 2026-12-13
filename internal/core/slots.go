@@ -17,6 +17,7 @@ var ErrSlotNotFound = errors.New("slot unavailable")
 // Slot contains only fields intended for display or follow-up commands.
 // A provider payload, booking token or tracking identifier is never returned.
 type Slot struct {
+	Rating                                   *model.DoctorRating `json:",omitempty"`
 	ID, WatchID                              int64
 	DateTime                                 time.Time
 	CityID, ServiceID, DoctorID, FacilityID  int
@@ -25,7 +26,7 @@ type Slot struct {
 
 func displaySlot(h model.AppointmentHistory) Slot {
 	return Slot{
-		ID: h.ID, WatchID: h.WatchID, DateTime: h.DateTime,
+		Rating: h.Rating, ID: h.ID, WatchID: h.WatchID, DateTime: h.DateTime,
 		CityID: h.CityID, City: h.CityName, ServiceID: h.ServiceID, Service: h.ServiceName,
 		DoctorID: h.DoctorID, Doctor: h.DoctorName, FacilityID: h.FacilityID, Facility: h.FacilityName, Address: h.Address,
 	}
@@ -71,6 +72,7 @@ func (s *Session) AvailableSlots(ctx context.Context, limit, offset int) (SlotPa
 	if err != nil {
 		return SlotPage{}, err
 	}
+	s.h.Ratings.Enrich(ctx, user, items)
 	for _, item := range items {
 		page.Slots = append(page.Slots, displaySlot(item))
 	}
@@ -90,7 +92,9 @@ func (s *Session) SlotDetails(ctx context.Context, id int64) (Slot, error) {
 	if err != nil {
 		return Slot{}, err
 	}
-	return displaySlot(item), nil
+	items := []model.AppointmentHistory{item}
+	s.h.Ratings.Enrich(ctx, user, items)
+	return displaySlot(items[0]), nil
 }
 
 // SlotQuery accepts an optional Warsaw calendar date (YYYY-MM-DD) and a
@@ -157,6 +161,7 @@ func (s *Session) listSlots(ctx context.Context, eventID int64, q SlotQuery) (Sl
 		last := rows[len(rows)-1]
 		page.NextCursor = last.DateTime.UTC().Format(time.RFC3339Nano) + "_" + strconv.FormatInt(last.ID, 10)
 	}
+	s.h.Ratings.Enrich(ctx, user, rows)
 	for _, row := range rows {
 		page.Slots = append(page.Slots, displaySlot(row))
 	}

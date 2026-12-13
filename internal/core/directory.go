@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/procedures"
+	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
@@ -17,9 +18,10 @@ import (
 // Catalog combines the shared directory with the current patient's portal.
 // Only public city, service and facility metadata may populate shared tables.
 type Catalog struct {
-	Store  store.ProcedureCatalog
-	User   model.User
-	Portal interface {
+	Ratings *ratings.Service
+	Store   store.ProcedureCatalog
+	User    model.User
+	Portal  interface {
 		WithLuxMedClient(context.Context, model.User, func(portal.Client) error) error
 	}
 }
@@ -116,6 +118,14 @@ func (c Catalog) Providers(ctx context.Context, cityID, serviceID int) (model.Do
 		providers, err = client.GetDoctorsAndFacilities(ctx, cityID, serviceID)
 		return err
 	})
+	if err == nil && c.Ratings != nil && c.User.Ratings.UsesZnanyLekarz() {
+		// Rating metadata must not make a successful directory request fail.
+		if service, e := c.Service(ctx, cityID, serviceID); e == nil {
+			c.Ratings.RememberProviders(c.User.ID, cityID, service, providers.Doctors)
+		} else {
+			c.Ratings.ObserveDirectory(cityID, providers.Doctors)
+		}
+	}
 	return providers, err
 }
 

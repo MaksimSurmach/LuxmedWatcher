@@ -45,7 +45,7 @@ type credentialStore interface {
 type preferenceStore interface {
 	SetUserLocale(context.Context, int64, string) error
 	SetUserPreferredCity(context.Context, int64, model.City) error
-	UpdateRatings(context.Context, int64, model.RatingChanges) (model.RatingSettings, error)
+	store.RatingPreferences
 	FavoriteFacilities(ctx context.Context, userID int64, cityID, procedureID, limit int) ([]model.Facility, error)
 	FavoriteFacilitiesPage(ctx context.Context, userID int64, cityID, procedureID, limit, offset int) ([]model.Facility, error)
 	SaveFavoriteFacility(ctx context.Context, userID int64, cityID, procedureID int, facility model.Facility) error

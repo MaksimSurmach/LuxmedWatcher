@@ -50,6 +50,14 @@ type Result struct {
 	RetryAfter time.Duration
 }
 
+// RatingPreview is an optional sender capability for slot notifications.
+// Return the number of visible doctors' slots to enrich, or zero to skip.
+// Ordinary senders receive the original message without a provider lookup.
+type RatingPreview interface {
+	Sender
+	RatingPreviewLimit(totalSlots int) int
+}
+
 type Sender interface {
 	Deliver(context.Context, Destination, Message) Result
 }

@@ -37,3 +37,9 @@ type Membership interface {
 	CreateInvite(context.Context, string, int64, int, *time.Time) error
 	RedeemInviteForUser(context.Context, string, int64) (bool, error)
 }
+
+// RatingPreferences atomically patches only switches with non-nil values.
+// It is optional for backends that only support combined preference saves.
+type RatingPreferences interface {
+	UpdateRatings(context.Context, int64, model.RatingChanges) (model.RatingSettings, error)
+}

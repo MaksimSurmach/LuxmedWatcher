@@ -9,10 +9,12 @@ import (
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/engine"
+	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
+	profiles "github.com/maksimsurmach/luxmed-watcher/watcher/ratings"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
 )
@@ -25,6 +27,9 @@ type Backend = store.EngineBackend
 var ErrAlreadyRun = engine.ErrAlreadyRun
 
 type Config struct {
+	// ZnanyLekarz enables the optional provider for consenting users. The backend
+	// must implement ratings.Cache. A nil provider disables all profile work.
+	ZnanyLekarz                                             profiles.ZnanyLekarz
 	Workers                                                 map[int64]portal.Browser
 	Viewer                                                  ViewerIssuer
 	RecoverEpoch                                            int64
@@ -55,10 +60,21 @@ func Open(parent context.Context, db Backend, cfg Config) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	h, err := engine.Open(parent, db, key, engine.Options{Browsers: browsers, Config: engine.Config{RecoverEpoch: cfg.RecoverEpoch,
+	var service *ratings.Service
+	if cfg.ZnanyLekarz != nil {
+		cache, ok := db.(ratings.Store)
+		if !ok {
+			return nil, errors.New("ZnanyLekarz requires a ratings.Cache backend")
+		}
+		service = ratings.New(parent, cache, cfg.ZnanyLekarz)
+	}
+	h, err := engine.Open(parent, db, key, engine.Options{Browsers: browsers, Ratings: service, Config: engine.Config{RecoverEpoch: cfg.RecoverEpoch,
 		MinimumInterval: cfg.MinimumInterval, NotificationCooldown: cfg.NotificationCooldown,
 		HistoryRetention: cfg.HistoryRetention, Logger: cfg.Logger, Factory: cfg.Factory, Senders: cfg.Senders}})
 	if err != nil {
+		if service != nil {
+			service.Close()
+		}
 		return nil, err
 	}
 	return Attach(h, browsers, cfg.Viewer), nil
@@ -186,6 +202,24 @@ func (s *Session) Slots(ctx context.Context, limit, offset int) ([]model.Appoint
 	}
 	items, err := s.h.DB.RecentHistory(ctx, u.ID, limit, offset)
 	redactHistory(items)
+	if err == nil && s.h.Ratings != nil && u.Ratings.UsesZnanyLekarz() {
+		// Recent history can contain expired or hidden rows. Enrich only the
+		// subset whose availability the store can still confirm.
+		ids := make([]int64, 0, len(items))
+		for _, row := range items {
+			ids = append(ids, row.ID)
+		}
+		if visible, e := s.h.DB.HistoryByIDs(ctx, u.ID, time.Now(), ids); e == nil {
+			s.h.Ratings.Enrich(ctx, u, visible)
+			byID := make(map[int64]*model.DoctorRating, len(visible))
+			for _, row := range visible {
+				byID[row.ID] = row.Rating
+			}
+			for i := range items {
+				items[i].Rating = byID[items[i].ID]
+			}
+		}
+	}
 	return items, err
 }
 
@@ -300,7 +334,7 @@ func (s *Session) Preferences(ctx context.Context, locale string, cityID int, ch
 		return err
 	}
 	defer done()
-	return SavePreferences(ctx, s.h.DB, u, locale, cityID, changes)
+	return SavePreferences(ctx, s.h.DB, s.h.Ratings, u, locale, cityID, changes)
 }
 
 type PreferenceStore interface {
@@ -308,7 +342,7 @@ type PreferenceStore interface {
 	SavePreferences(context.Context, int64, string, model.City, model.RatingChanges) error
 }
 
-func SavePreferences(ctx context.Context, db PreferenceStore, u model.User, locale string, cityID int, changes model.RatingChanges) error {
+func SavePreferences(ctx context.Context, db PreferenceStore, service *ratings.Service, u model.User, locale string, cityID int, changes model.RatingChanges) error {
 	if !u.IsActive() {
 		return watches.ErrForbidden
 	}
@@ -325,7 +359,11 @@ func SavePreferences(ctx context.Context, db PreferenceStore, u model.User, loca
 			return err
 		}
 	}
-	return db.SavePreferences(ctx, u.ID, locale, city, changes)
+	if err := db.SavePreferences(ctx, u.ID, locale, city, changes); err != nil {
+		return err
+	}
+	service.SettingsChanged(u.ID, changes)
+	return nil
 }
 
 func catalog[T any](ctx context.Context, s *Session, lookup func(context.Context, portal.Client) (T, error)) (T, error) {
@@ -359,7 +397,10 @@ func (s *Session) Services(ctx context.Context) ([]model.Service, error) {
 }
 
 func (s *Session) Providers(ctx context.Context, cityID, serviceID int) (model.DoctorsAndFacilities, error) {
-	return catalog(ctx, s, func(ctx context.Context, c portal.Client) (model.DoctorsAndFacilities, error) {
-		return c.GetDoctorsAndFacilities(ctx, cityID, serviceID)
-	})
+	ctx, u, done, err := s.begin(ctx)
+	if err != nil {
+		return model.DoctorsAndFacilities{}, err
+	}
+	defer done()
+	return Catalog{Store: s.h.DB, User: u, Portal: s.h.Runner, Ratings: s.h.Ratings}.Providers(ctx, cityID, serviceID)
 }

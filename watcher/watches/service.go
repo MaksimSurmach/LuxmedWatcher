@@ -79,6 +79,7 @@ func (s Service) Create(ctx context.Context, user model.User, w model.Watch) (in
 		return 0, ErrInvalid
 	}
 	w.UserID = user.ID
+	w.DoctorMode, w.FacilityMode = selectionModes(w)
 	return s.Store.CreateWatch(ctx, w)
 }
 
@@ -94,6 +95,7 @@ func (s Service) UpdateFilters(ctx context.Context, user model.User, w model.Wat
 		return ErrInvalid
 	}
 	w.UserID = user.ID
+	w.DoctorMode, w.FacilityMode = selectionModes(w)
 	return s.Store.UpdateWatch(ctx, w)
 }
 
@@ -134,14 +136,9 @@ func (s Service) SetAutoBook(ctx context.Context, user model.User, id, version i
 	return s.Store.SetWatchAutoBook(ctx, user.ID, id, version, enabled)
 }
 
-// ValidFilters is shared by chat drafts, the dashboard and direct Go callers.
-func ValidFilters(w model.Watch, minimum time.Duration, now time.Time) bool {
-	if w.CityID <= 0 || w.ServiceID <= 0 || w.DoctorID != nil && *w.DoctorID <= 0 ||
-		w.CheckIntervalSeconds < 60 || w.CheckIntervalSeconds > 86400 || time.Duration(w.CheckIntervalSeconds)*time.Second < minimum ||
-		len(w.FacilityIDs) > 30 || len(w.TimeWindows) > 7 {
-		return false
-	}
-	// A contradictory selector must never broaden a provider query.
+// Canonicalize omitted modes so every downstream reader sees the same
+// selection as the portal request, including the cache-only watch list.
+func selectionModes(w model.Watch) (model.DoctorMode, model.FacilityMode) {
 	doctorMode := model.DoctorModeAny
 	if w.DoctorID != nil {
 		doctorMode = model.DoctorModeExact
@@ -150,6 +147,18 @@ func ValidFilters(w model.Watch, minimum time.Duration, now time.Time) bool {
 	if len(w.FacilityIDs) > 0 {
 		facilityMode = model.FacilityModeSelected
 	}
+	return doctorMode, facilityMode
+}
+
+// ValidFilters is shared by chat drafts, the dashboard and direct Go callers.
+func ValidFilters(w model.Watch, minimum time.Duration, now time.Time) bool {
+	if w.CityID <= 0 || w.ServiceID <= 0 || w.DoctorID != nil && *w.DoctorID <= 0 ||
+		w.CheckIntervalSeconds < 60 || w.CheckIntervalSeconds > 86400 || time.Duration(w.CheckIntervalSeconds)*time.Second < minimum ||
+		len(w.FacilityIDs) > 30 || len(w.TimeWindows) > 7 {
+		return false
+	}
+	// A contradictory selector must never broaden a provider query.
+	doctorMode, facilityMode := selectionModes(w)
 	if w.DoctorMode != "" && w.DoctorMode != doctorMode || w.FacilityMode != "" && w.FacilityMode != facilityMode {
 		return false
 	}

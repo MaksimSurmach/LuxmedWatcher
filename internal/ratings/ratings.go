@@ -7,46 +7,52 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
+	profiles "github.com/maksimsurmach/luxmed-watcher/watcher/ratings"
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/time/rate"
 )
 
 const DisplayTimeout = 2 * time.Second
 
+const source = profiles.Source
+const profileBase = profiles.ProfileBase
+
+type profile profiles.Profile
+
 // Store checks current consent and caches public provider profiles. A cache
 // miss returns sql.ErrNoRows. Other errors suppress outbound lookups.
 type Store interface {
 	UserByID(context.Context, int64) (domain.User, error)
-	DoctorProfile(ctx context.Context, source, slug string, now time.Time) (string, error)
-	SaveDoctorProfile(ctx context.Context, source, slug, profile string, expires time.Time) error
+	profiles.Cache
 }
 
 type Service struct {
-	ids        identities
-	lifetime   context.Context
-	stop       context.CancelFunc
-	gate       sync.Mutex
-	workers    sync.WaitGroup
-	db         Store
-	client     *http.Client
-	limit      *rate.Limiter
-	requests   singleflight.Group
-	pending    sync.Map // *pendingRequest -> struct{}
-	retryAfter atomic.Int64
+	directoryMu sync.Mutex
+	directories map[int64][]providerDirectory
+	ids         identities
+	lifetime    context.Context
+	stop        context.CancelFunc
+	gate        sync.Mutex
+	workers     sync.WaitGroup
+	db          Store
+	provider    profiles.ZnanyLekarz
+	limit       *rate.Limiter
+	requests    singleflight.Group
+	pending     sync.Map // *pendingRequest -> struct{}
+	retryAfter  atomic.Int64
 }
 
-func New(ctx context.Context, db Store) *Service {
+func New(ctx context.Context, db Store, provider profiles.ZnanyLekarz) *Service {
 	lifetime, stop := context.WithCancel(ctx)
 	return &Service{
 		lifetime: lifetime, stop: stop, db: db,
-		client: &http.Client{Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		limit:  rate.NewLimiter(rate.Every(500*time.Millisecond), 1),
+		provider: provider,
+		limit:    rate.NewLimiter(rate.Every(500*time.Millisecond), 1),
 	}
 }
 
@@ -88,8 +94,21 @@ func (s *Service) EnrichPreview(ctx context.Context, user domain.User, items []d
 	}
 	ctx, cancel := context.WithTimeout(ctx, DisplayTimeout)
 	defer cancel()
+	// One viewer can be waiting on another owner's shared lookup. Invalidate
+	// only this display on opt-out. The initiator controls the HTTP request.
+	var revoked atomic.Bool
+	view := &pendingRequest{user.ID, func() { revoked.Store(true) }}
+	s.pending.Store(view, struct{}{})
+	defer func() {
+		s.pending.Delete(view)
+		if revoked.Load() {
+			for i := range items {
+				items[i].Rating = nil
+			}
+		}
+	}()
 	s.ids.observe(len(items), func(i int) domain.Appointment { return items[i].Appointment })
-	items = items[:min(limit, len(items))]
+	items = items[:max(0, min(limit, len(items)))]
 	type result struct {
 		slug string
 		p    profile
@@ -98,8 +117,8 @@ func (s *Service) EnrichPreview(ctx context.Context, user domain.User, items []d
 	userID := user.ID
 	groups := make(map[string][]int)
 	for i, item := range items {
-		slug := profileSlug(item.DoctorName)
-		if slug == "" || normalize(item.CityName) == "" || serviceSpecialty(item.ServiceName) == "" || s.ids.ambiguous(item.Appointment) {
+		slug := profiles.Slug(item.DoctorName)
+		if slug == "" || profiles.Normalize(item.CityName) == "" || serviceSpecialty(item.ServiceName) == "" || s.ids.ambiguous(item.Appointment) {
 			continue
 		}
 		if _, ok := groups[slug]; !ok {
@@ -112,11 +131,21 @@ func (s *Service) EnrichPreview(ctx context.Context, user domain.User, items []d
 		}
 		groups[slug] = append(groups[slug], i)
 	}
+	checked := false
 	for range len(groups) {
 		select {
 		case <-ctx.Done():
 			return
 		case r := <-results:
+			// Check local consent once before revealing any cached result.
+			// Keep completed ratings when a slower profile runs out of time.
+			if !checked && r.p.Reviews > 0 {
+				current, err := s.db.UserByID(ctx, user.ID)
+				if err != nil || !current.IsActive() || !current.Ratings.UsesZnanyLekarz() {
+					return
+				}
+				checked = true
+			}
 			for _, i := range groups[r.slug] {
 				items[i].Rating = s.rating(r.p, r.slug, items[i].Appointment)
 			}
@@ -163,6 +192,9 @@ func (s *Service) SettingsChanged(userID int64, changes domain.RatingChanges) {
 	if !disabled(changes.Enabled) && !disabled(changes.ZnanyLekarz) {
 		return
 	}
+	s.directoryMu.Lock()
+	delete(s.directories, userID)
+	s.directoryMu.Unlock()
 	s.pending.Range(func(key, _ any) bool {
 		req := key.(*pendingRequest)
 		if req.userID == userID {
@@ -179,7 +211,7 @@ func (s *Service) lookup(userID int64, slug string) profile {
 	if p, ok := s.cached(ctx, slug); ok {
 		return p
 	}
-	if time.Now().Unix() < s.retryAfter.Load() {
+	if s.provider == nil || time.Now().Unix() < s.retryAfter.Load() {
 		return profile{}
 	}
 	// Register before reading consent: opt-outs either cancel this request
@@ -195,10 +227,14 @@ func (s *Service) lookup(userID int64, slug string) profile {
 	if s.limit.Wait(ctx) != nil || ctx.Err() != nil || time.Now().Unix() < s.retryAfter.Load() {
 		return profile{}
 	}
-	p, err := fetchProfile(ctx, s.client, slug)
+	dataProfile, err := s.provider.Lookup(ctx, slug)
+	p := profile(dataProfile)
+	if err != nil {
+		p = profile{}
+	}
 	ttl := 7 * 24 * time.Hour
 	switch {
-	case errors.Is(err, errLimited):
+	case errors.Is(err, profiles.ErrLimited):
 		s.retryAfter.Store(time.Now().Add(time.Hour).Unix())
 		ttl = time.Hour
 	case err != nil:
@@ -248,19 +284,19 @@ func (s *Service) CachedWatches(ctx context.Context, prefs domain.RatingSettings
 		items[i] = watchItem(w)
 	}
 	s.ids.observe(len(items), func(i int) domain.Appointment { return items[i].Appointment })
-	profiles := make(map[string]profile)
+	cachedProfiles := make(map[string]profile)
 	for i, item := range items {
 		if ctx.Err() != nil {
 			break
 		}
-		slug := profileSlug(item.DoctorName)
+		slug := profiles.Slug(item.DoctorName)
 		if slug == "" {
 			continue
 		}
-		p, ok := profiles[slug]
+		p, ok := cachedProfiles[slug]
 		if !ok {
 			p, _ = s.cached(ctx, slug)
-			profiles[slug] = p
+			cachedProfiles[slug] = p
 		}
 		result[i] = s.rating(p, slug, item.Appointment)
 	}

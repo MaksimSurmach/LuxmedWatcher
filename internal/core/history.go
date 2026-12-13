@@ -109,6 +109,7 @@ func (h History) Bookable(ctx context.Context, items []model.AppointmentHistory)
 
 func redactHistory(items []model.AppointmentHistory) {
 	for i := range items {
+		items[i].Rating = nil
 		items[i].BookingDetails = nil
 		items[i].RawPayload = ""
 		items[i].BookingURL = ""

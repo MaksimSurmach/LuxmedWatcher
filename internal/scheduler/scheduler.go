@@ -364,10 +364,9 @@ func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, 
 	// same-city namesake may occur outside a sender's short preview.
 	if r.ObserveDoctors != nil {
 		current, err := r.db.UserByID(ctx, user.ID)
-		if err != nil {
-			return len(seen), errors.Join(searchErr, err)
-		}
-		if current.IsActive() && current.CredentialRevision == user.CredentialRevision && current.Ratings.UsesZnanyLekarz() {
+		// Optional enrichment cannot veto a search. SaveSearchHistory checks
+		// account and watch revisions independently before committing.
+		if err == nil && current.IsActive() && current.CredentialRevision == user.CredentialRevision && current.Ratings.UsesZnanyLekarz() {
 			r.ObserveDoctors(appointments)
 		}
 	}

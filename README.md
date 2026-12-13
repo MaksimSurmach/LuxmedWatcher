@@ -47,11 +47,13 @@ The default minimum between checks of the same connected account is two minutes.
 
 ### Optional doctor ratings
 
-In the Mini App settings or `/settings`, enable **Doctor ratings** and select **ZnanyLekarz**. Ratings are off by default. A match adds a score out of five, review count and profile link to selected doctors and available times, including notifications for searches with any doctor. Ratings have no effect on booking or slot order.
+In the web dashboard, Mini App settings or `/settings`, enable **Doctor ratings** and select **ZnanyLekarz**. Ratings are off by default. A match adds a score out of five, review count and profile link to selected doctors and available times, including notifications for searches with any doctor. Ratings have no effect on booking or slot order.
 
 The watcher requests a public profile by a name-based URL. It never sends account data, city, procedure or appointment details to ZnanyLekarz. It requires a matching full name, city and specialty, even for an exact doctor selection. Services without a recognized specialty are skipped without a profile request. Different LUX MED IDs observed for the same full name in one city suppress the rating. This collision check lives in memory for seven days after the last observation or until restart. A name and city cannot uniquely identify every doctor. Profiles with alternate URLs, missing details or a different primary city may be skipped. The integration depends on public JSON-LD markup and can stop matching if the site changes.
 
 SQLite and PostgreSQL share the same cache design. Each source and profile slug has one row across users. A rating expires after seven days, a missing or unrated profile after 24 hours, and a temporary error after 15 minutes. HTTP 403 or 429 pauses the source for one hour in the running process. Concurrent lookups share one request, with at most two new requests per second. A page or notification waits up to two seconds in total. Notifications skip enrichment unless there is time for a full two-second lookup plus ten seconds each for the Telegram widget and text fallback. Cold lookups recheck consent before waiting for a request slot. Turning off either switch cancels outstanding requests for that user. It cannot retract data already sent. The /watches list only reads cached ratings, with a 200 ms budget for the list. Slower lookups can populate the cache for the next view.
+
+Embedded clients can [enable the same ratings service](docs/CORE.md#doctor-ratings) for slot views, doctor selection and notification previews.
 
 Run `TEST_ZNANYLEKARZ=1 go test -count=1 -v ./internal/ratings -run TestPublicProfiles` to check two public examples. Normal tests use local responses.
 

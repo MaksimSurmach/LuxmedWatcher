@@ -13,6 +13,7 @@ client without Telegram, a web server or a particular database driver.
 | `watcher/model`, `watcher/watches`, `watcher/access` | Domain values, filter and consent policy, arbitration between overlapping sign-ins | The same rule must hold for every transport |
 | `watcher/store`, `watcher/portal`, `watcher/delivery` | Storage capabilities, provider protocol, delivery queue and sender outcomes | Replacement implementations can import the contracts |
 | `internal/core` | Shared commands, catalog, identity checks and display views | The host and embedded clients use one implementation |
+| `watcher/ratings`, `internal/ratings`, `adapters/znanylekarz` | Public profile contract, consent and local matching, isolated HTTP client | Only a verified name slug crosses the network boundary |
 | `internal/engine`, `internal/scheduler` | Owner lifetime, background work, account coordination, portal calls and booking attempts | All clients share the same concurrency limits |
 | `adapters/luxmed`, `internal/luxmed`, `tools/browser-session` | Built-in HTTP client, portal quirks, worker protocol, Chromium profiles | Upstream changes stay behind the provider contract |
 | `adapters/sqlite`, `adapters/postgres`, `internal/storage` | Driver entry points, shared SQL, schema, fencing, transactions | Keep SQL and dialect differences together |
@@ -70,6 +71,11 @@ the same transaction and scope chat receipts by recipient and message ID.
 6. Keep passwords, cookies, tokens, launch tickets, raw responses and patient data
    out of logs, fixtures, PRs and ordinary views. Keep the browser sandbox enabled.
    Never point a test at a user's profile, production database or real booking.
+
+7. Keep ratings optional and display-only. Reuse the engine service for
+   verified directories, consent, cache and cancellation across all adapters.
+   Do not send city, procedure, patient identity or credentials to a profile
+   source. Each source requires explicit consent. Preserve unrated fallbacks.
 
 ## Verification and delegation
 

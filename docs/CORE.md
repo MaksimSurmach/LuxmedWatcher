@@ -95,6 +95,37 @@ return engine.Run()
   [webhook adapter](../adapters/webhook/README.md) for a signed integration.
   WhatsApp and Viber require a channel implementation or a webhook bridge.
 
+## Doctor ratings
+
+The bundled host registers the [ZnanyLekarz adapter](../adapters/znanylekarz/client.go).
+A custom host can set `watcher.Config.ZnanyLekarz` to `&znanylekarz.Client{}`
+or leave it nil to disable profile access. Both reference backends implement
+[ratings.Cache](../watcher/ratings/ratings.go). A custom backend needs that
+port only when the host supplies a provider.
+
+- **Consent.** Let the user opt in. `Session.UpdateRatings` patches only the
+  switches supplied in `model.RatingChanges`. It uses `store.RatingPreferences`.
+  `Session.Preferences` saves those changes together with locale and city.
+  A successful opt-out through either method or a linked client cancels
+  outstanding lookups for the owner. Requests already sent cannot be recalled.
+- **Doctor picker.** Load `Cities`, `SearchProcedures` and `Providers`, then
+  call `Session.DoctorRating(ctx, cityID, serviceID, doctorID)`. The engine
+  retains up to eight verified directories per owner for one hour.
+  The client cannot supply a profile URL or a doctor's name for lookup.
+- **Display.** `Slot.Rating` is optional in `ListSlots`, `AvailableSlots`,
+  `SlotDetails` and `ForDelivery`. A match provides a score, review count,
+  source and link. `CachedWatchRatings` returns the locally known ratings
+  for exact-doctor watches keyed by watch ID. Never filter, sort or book
+  based on ratings. Missing results leave the slot usable.
+- **Delivery.** A sender can implement `delivery.RatingPreview` and return
+  its visible slot count. The engine enriches a display copy for that route.
+  Telegram applies the same preview policy after checking the private chat.
+  The existing signed webhook stays unchanged.
+- **Privacy.** Only a name-based slug goes to the HTTP adapter. The engine
+  compares city, specialty and name locally and suppresses known namesakes.
+  The profile cache and request limiter are shared by views and channels.
+  [Public client tests](../watcher/ratings_test.go) exercise these boundaries.
+
 ## Implement another backend
 
 Implement [store.EngineBackend](../watcher/store/backend.go) by composing the
@@ -111,6 +142,7 @@ atomic outcomes as both reference adapters.
 | Tables | Invariant |
 | --- | --- |
 | users, user_identities, link_challenges, browser_bindings | Issuer and subject identify one owner. A profile is unique. Only proof digests persist |
+| doctor_profiles | Cache public data by source and slug with an expiry. Consent lives on users |
 | destinations, subscriptions | Verified routes and per-event revisions prevent stale reactivation |
 | luxmed_accounts, luxmed_access, luxmed_reconnect and related tables | Credential revisions fence older submissions. Telegram reconnect keeps its rejection journal |
 | watches, appointment_history | Configuration revision is separate from check progress. Only current available slots can be claimed |

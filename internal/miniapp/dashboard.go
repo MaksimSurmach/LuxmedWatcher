@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/core"
@@ -60,8 +59,6 @@ type dashboard struct {
 	key          ed25519.PublicKey
 	sessions     sessions
 	historyViews historyViews
-	directoryMu  sync.Mutex
-	directories  map[int64][]providerDirectory
 	db           ControlStore
 	personal     dashboardActions
 	browsers     viewer.Profiles
@@ -354,7 +351,7 @@ func historySlot(item domain.AppointmentHistory) dashboardHistory {
 }
 
 func (d *dashboard) directory(user domain.User) core.Catalog {
-	return core.Catalog{Store: d.db, User: user, Portal: d.runner}
+	return core.Catalog{Store: d.db, User: user, Portal: d.runner, Ratings: d.cfg.Ratings}
 }
 
 func (d *dashboard) cities(w http.ResponseWriter, r *http.Request, user domain.User) {
@@ -398,15 +395,12 @@ func (d *dashboard) providers(w http.ResponseWriter, r *http.Request, user domai
 	if !decodeDashboard(w, r, &input) {
 		return
 	}
-	service, err := d.directory(user).Service(r.Context(), input.CityID, input.ServiceID)
+	_, err := d.directory(user).Service(r.Context(), input.CityID, input.ServiceID)
 	if err != nil {
 		dashboardResult(w, nil, err)
 		return
 	}
 	items, err := d.directory(user).Providers(r.Context(), input.CityID, input.ServiceID)
-	if err == nil && user.Ratings.UsesZnanyLekarz() {
-		d.rememberProviders(user.ID, input.CityID, service, items.Doctors)
-	}
 	dashboardResult(w, items, err)
 }
 
@@ -419,9 +413,8 @@ func (d *dashboard) settings(w http.ResponseWriter, r *http.Request, user domain
 	if !decodeDashboard(w, r, &input) {
 		return
 	}
-	err := core.SavePreferences(r.Context(), d.db, user, input.Locale, input.CityID, input.Ratings)
+	err := core.SavePreferences(r.Context(), d.db, d.cfg.Ratings, user, input.Locale, input.CityID, input.Ratings)
 	if err == nil {
-		d.cfg.Ratings.SettingsChanged(user.ID, input.Ratings)
 		if d.cfg.SyncAppMenu != nil && user.TelegramUserID != 0 {
 			d.cfg.SyncAppMenu(r.Context(), user.ID)
 		}

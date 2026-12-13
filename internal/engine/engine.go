@@ -9,10 +9,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
-	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
@@ -30,14 +30,15 @@ type Config struct {
 
 type Options struct {
 	Config
-	Browsers       map[int64]portal.Browser
-	Notifier       scheduler.Notifier
-	ObserveDoctors func([]model.Appointment)
-	RawPayloads    bool
+	Browsers    map[int64]portal.Browser
+	Notifier    scheduler.Notifier
+	Ratings     *ratings.Service
+	RawPayloads bool
 }
 
 type Host struct {
 	Runner       *scheduler.Runner
+	Ratings      *ratings.Service
 	Watches      watches.Service
 	DB           store.EngineBackend
 	scheduler    *scheduler.Scheduler
@@ -80,9 +81,11 @@ func Open(ctx context.Context, db store.EngineBackend, key *security.Cryptor, cf
 	if cfg.Factory != nil {
 		runner.UsePortal(cfg.Factory)
 	}
-	runner.UseDelivery(cfg.Senders)
-	runner.ObserveDoctors = cfg.ObserveDoctors
-	h := &Host{Runner: runner, DB: db, owner: owner, ctx: run, cancel: cancel, done: make(chan struct{}),
+	runner.UseDelivery(cfg.Ratings.WrapSenders(cfg.Senders))
+	if cfg.Ratings != nil {
+		runner.ObserveDoctors = cfg.Ratings.ObserveAppointments
+	}
+	h := &Host{Runner: runner, Ratings: cfg.Ratings, DB: db, owner: owner, ctx: run, cancel: cancel, done: make(chan struct{}),
 		Watches:   watches.Service{Store: db, CheckAccount: runner.CheckWatchAccount, MinimumInterval: cfg.MinimumInterval},
 		scheduler: scheduler.New(db, runner, 15*time.Second, cfg.HistoryRetention, cfg.Logger)}
 	go func() {
@@ -147,6 +150,9 @@ func (h *Host) Close() error {
 		h.cancel()
 		h.gate.Unlock()
 		h.active.Wait()
+		if h.Ratings != nil {
+			h.Ratings.Close()
+		}
 		<-h.done
 		ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()

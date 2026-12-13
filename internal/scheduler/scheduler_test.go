@@ -2450,7 +2450,7 @@ func TestSessionProbeRechecksActiveSearchesBeforeOpeningOrSending(t *testing.T) 
 func TestNamesakeBeyondNotificationPreview(t *testing.T) {
 	ctx := t.Context()
 	runner, db, watch := testRunner(t, nil)
-	svc := ratings.New(ctx, db)
+	svc := ratings.New(ctx, db, nil)
 	runner.ObserveDoctors = svc.ObserveAppointments
 	if _, err := db.UpdateRatings(ctx, watch.UserID, domain.RatingChanges{Enabled: new(true)}); err != nil {
 		t.Fatal(err)
@@ -2488,7 +2488,7 @@ func TestNamesakeBeyondNotificationPreview(t *testing.T) {
 
 	// A fresh process has the persisted profile but no in-memory ID observations.
 	// An unchanged search must rebuild them even when no notification is due.
-	svc = ratings.New(ctx, db)
+	svc = ratings.New(ctx, db, nil)
 	runner.ObserveDoctors = svc.ObserveAppointments
 	if _, err := runner.ManualCheck(ctx, watch); err != nil {
 		t.Fatal(err)

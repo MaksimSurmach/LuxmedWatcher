@@ -218,11 +218,7 @@ func (b *Bot) NotifyAppointments(ctx context.Context, user domain.User, watch do
 	count := max(total, len(histories))
 	// Keep a full 10-second Telegram budget for each of sendWidget and
 	// sendMessage. Never start a lookup with only a partial window left.
-	deadline, bounded := ctx.Deadline()
-	if user.Ratings.UsesZnanyLekarz() && (!bounded || time.Until(deadline) >= 2*10*time.Second+ratings.DisplayTimeout) {
-		histories = slices.Clone(histories)
-		b.cfg.Ratings.EnrichPreview(ctx, user, histories, notificationLimit(count, maxNotificationSlots))
-	}
+	histories = b.cfg.Ratings.Preview(ctx, user, histories, notificationLimit(count, maxNotificationSlots))
 	text, shown := b.appointmentNotification(user.Locale, watch, histories, count, maxNotificationSlots)
 	msg := tgbotapi.NewMessage(user.TelegramChatID, text)
 	msg.ParseMode = tgbotapi.ModeHTML
@@ -705,12 +701,11 @@ func (b *Bot) handleAction(ctx context.Context, telegramID int64, data string, a
 		} else {
 			changes.ZnanyLekarz = new(data == "znany:on")
 		}
-		user.Ratings, err = b.db.UpdateRatings(ctx, user.ID, changes)
+		user.Ratings, err = core.UpdateRatings(ctx, b.db, b.cfg.Ratings, user, changes)
 		if err != nil {
 			b.send(user, b.catalog.T(user.Locale, "errors.generic"), nil)
 			return
 		}
-		b.cfg.Ratings.SettingsChanged(user.ID, changes)
 		b.showSettings(user)
 	case data == "settings:language":
 		b.showLanguage(user)
@@ -1447,7 +1442,7 @@ func removeFacilitySelection(ids []int, names []string, id int) ([]int, []string
 }
 
 func (b *Bot) directory(user domain.User) core.Catalog {
-	return core.Catalog{Store: b.db, User: user, Portal: b.runner}
+	return core.Catalog{Store: b.db, User: user, Portal: b.runner, Ratings: b.cfg.Ratings}
 }
 
 func (b *Bot) ensureProcedures(ctx context.Context, user domain.User, state *flow) error {

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
+	profiles "github.com/maksimsurmach/luxmed-watcher/watcher/ratings"
 )
 
 // A public profile has no LUX MED ID. Remember conflicting IDs locally so
@@ -17,9 +18,9 @@ type identity struct {
 }
 
 func identityOf(a domain.Appointment) identity {
-	key := identity{name: doctorName(a.DoctorName), cityID: a.CityID}
+	key := identity{name: profiles.DoctorName(a.DoctorName), cityID: a.CityID}
 	if key.cityID == 0 {
-		key.city = normalize(a.CityName)
+		key.city = profiles.Normalize(a.CityName)
 	}
 	return key
 }
@@ -99,12 +100,12 @@ func (s *Service) ObserveAppointments(items []domain.Appointment) {
 // Choosing an exact LUX MED doctor doesn't prove ownership of a public URL.
 // Require an identifiable specialty even for an exact watch.
 func (p profile) matches(a domain.Appointment) bool {
-	return p.Name != "" && p.Name == doctorName(a.DoctorName) && p.City != "" && p.City == normalize(a.CityName) &&
+	return p.Name != "" && p.Name == profiles.DoctorName(a.DoctorName) && p.City != "" && p.City == profiles.Normalize(a.CityName) &&
 		p.Specialty != "" && p.Specialty == serviceSpecialty(a.ServiceName) && p.Score >= 1 && p.Score <= 5 && p.Reviews > 0
 }
 
 func serviceSpecialty(service string) string {
-	service = normalize(service)
+	service = profiles.Normalize(service)
 	switch service {
 	case "echo serca", "echo serca (usg serca)", "usg serca", "echokardiografia":
 		return "kardiolog"
