@@ -15,7 +15,7 @@ client without Telegram, a web server or a particular database driver.
 | `internal/engine`, `internal/scheduler` | Owner lifetime, background work, account coordination, portal calls and booking attempts | All clients share the same concurrency limits |
 | `internal/luxmed`, `tools/browser-session` | Built-in HTTP client, portal quirks, worker protocol, Chromium profiles | Upstream changes stay behind the provider contract |
 | `adapters/sqlite`, `adapters/postgres`, `internal/storage` | Driver entry points, shared SQL, schema, fencing, transactions | Keep SQL and dialect differences together |
-| `internal/bot`, `internal/miniapp`, `internal/webauth`, `tools/miniapp/web` | Telegram, dashboard, private Control, OIDC, views and transport state | Authenticate and translate at the edge |
+| `internal/bot`, `internal/miniapp`, `internal/webauth`, `internal/viewer`, `tools/miniapp/web` | Telegram, dashboard, private Control, OIDC, views and transport state | Authenticate and translate at the edge |
 | `adapters/webhook`, `internal/bot/delivery.go` | Signing, formatting and network delivery | Each route handles its own receipts and failures |
 | `deploy/container`, root Dockerfile and Compose files | Supervisor, health, browser packaging, mounts | The default image carries both processes |
 

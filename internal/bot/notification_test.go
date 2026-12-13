@@ -14,6 +14,7 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 )
 
 var widgetButton = regexp.MustCompile(`<button[^>]*data-callback="([^"]+)"[^>]*>([^<]+)</button>`)
@@ -133,7 +134,7 @@ func TestMultiSlotNotificationShowsCouponsAndHistoryListsAddresses(t *testing.T)
 	user := createUser(t, b, 101, domain.UserStatusActive)
 	b.cfg.Browsers = map[int64]*luxmed.Browser{101: {}}
 	var err error
-	if b.cfg.MiniApp, err = luxmed.NewMiniApp("http://localhost", "https://app.example", ""); err != nil {
+	if b.cfg.MiniApp, err = viewer.New("http://localhost", "https://app.example", ""); err != nil {
 		t.Fatal(err)
 	}
 	watchID, err := b.db.CreateWatch(ctx, domain.Watch{UserID: user.ID, Name: "W", CityID: 1, ServiceID: 12, CheckIntervalSeconds: 300})

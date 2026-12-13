@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 )
 
 type Config struct {
@@ -82,7 +83,7 @@ func New(cfg Config, web, vendor fs.FS) (public, private http.Handler, err error
 func newApp(cfg Config) (*app, error) {
 	if !validURL(cfg.Origin, "https", "") || !validURL(cfg.ViewerOrigin, "http", "") ||
 		!validURL(cfg.DashboardAPI, "http", "") || cfg.BotID < 0 || cfg.BotID == 0 && !cfg.WebAuth || len(cfg.Workers) == 0 ||
-		((len(cfg.Workers) > 1 || cfg.TicketKey != "") && !luxmed.ValidTicketKey(cfg.TicketKey)) {
+		((len(cfg.Workers) > 1 || cfg.TicketKey != "") && !security.ValidTicketKey(cfg.TicketKey)) {
 		return nil, errors.New("invalid Mini App settings")
 	}
 	a := &app{
@@ -95,7 +96,7 @@ func newApp(cfg Config) (*app, error) {
 		scope := ""
 		if route.Shared {
 			scope = "/accounts/" + strconv.FormatInt(id, 10)
-			if !luxmed.ValidTicketKey(cfg.WorkerKey) {
+			if !security.ValidTicketKey(cfg.WorkerKey) {
 				return nil, errors.New("shared workers require LUXMED_WORKER_KEY")
 			}
 		}

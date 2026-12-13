@@ -19,6 +19,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/procedures"
 	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
@@ -63,7 +64,7 @@ func Dashboard(
 	cfg DashboardConfig,
 	db DashboardStore,
 	browsers map[int64]*luxmed.Browser,
-	app *luxmed.MiniApp,
+	app *viewer.Client,
 	runner *scheduler.Runner,
 ) http.Handler {
 	normalizeWebAuth(&cfg)

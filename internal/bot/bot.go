@@ -24,6 +24,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/procedures"
 	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
 )
 
@@ -35,7 +36,7 @@ type Config struct {
 	DefaultInterval  time.Duration
 	PollTimeout      int
 	Browsers         map[int64]*luxmed.Browser
-	MiniApp          *luxmed.MiniApp
+	MiniApp          *viewer.Client
 	MiniAppLink      string // t.me direct link to the Mini App; enables opening one slot from a widget.
 	MenuClient       tgbotapi.HTTPClient
 }

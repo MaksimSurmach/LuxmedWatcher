@@ -31,6 +31,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 	"github.com/maksimsurmach/luxmed-watcher/internal/webauth"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
@@ -111,9 +112,9 @@ func (a *App) Run(ctx context.Context) error {
 			browsers[id] = browser
 		}
 	}
-	var miniApp *luxmed.MiniApp
+	var miniApp *viewer.Client
 	if a.cfg.MiniAppURL != "" {
-		miniApp, err = luxmed.NewMiniApp(a.cfg.MiniAppAgentURL, a.cfg.MiniAppURL, a.cfg.MiniAppTicketKey)
+		miniApp, err = viewer.New(a.cfg.MiniAppAgentURL, a.cfg.MiniAppURL, a.cfg.MiniAppTicketKey)
 		if err != nil {
 			return err
 		}

@@ -26,6 +26,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 )
 
 func testBot(t *testing.T) *Bot {
@@ -1524,7 +1525,7 @@ func TestChromeReconnectPreservesPendingWatchConfirmation(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.cfg.Browsers = map[int64]*luxmed.Browser{user.TelegramUserID: browser}
-	b.cfg.MiniApp, err = luxmed.NewMiniApp(worker.URL, "https://app.example", "")
+	b.cfg.MiniApp, err = viewer.New(worker.URL, "https://app.example", "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -141,28 +141,15 @@ other (SIGTERM, then SIGKILL after `LUXMED_STOP_GRACE_SECONDS`) and exits with
 the first process's status. The worker saves open profiles within 25 seconds;
 Compose's `stop_grace_period: 35s` leaves room for it.
 
-## Migrating from the separate browser container
+## Switching from a pre-Core deployment
 
-The image now runs as uid 10001 (previously 1000 for the watcher and the
-`node` user for the worker). Stop the stack, then copy and re-own the data.
-Replace `luxmedwatcher` with your Compose project name (`docker volume ls`).
+Stop the old watcher and retain its volume, encryption key and exact image for
+rollback. Start v0 under a new Compose project name with an empty data volume
+and, for PostgreSQL, a new empty schema. Use the same project name for subsequent
+starts of v0. Ensure mounted directories are writable by UID 10001. Reconnect
+accounts, recreate searches and grant any automatic booking consent again.
+The startup check refuses unversioned application data. Copying an old browser
+profile to an unrelated account can expose that account's session.
 
-```sh
-docker compose -f compose.browser.shared.yml -f compose.miniapp.yml down
-docker volume create luxmedwatcher_luxmed-watcher-data
-docker run --rm \
-  -v luxmedwatcher_watcher-data:/old-data:ro \
-  -v luxmedwatcher_browser-profiles:/old-profiles:ro \
-  -v luxmedwatcher_luxmed-watcher-data:/app/data \
-  alpine sh -c 'cp -a /old-data/. /app/data/ &&
-    mkdir -p /app/data/browser-profiles &&
-    cp -a /old-profiles/. /app/data/browser-profiles/ &&
-    chown -R 10001:10001 /app/data &&
-    chmod 700 /app/data/browser-profiles'
-docker compose -f docker-compose.yml -f compose.miniapp.yml up -d --build
-```
-
-If you already used `docker-compose.yml` (volume `luxmed-watcher-data`), only
-re-own it: `docker run --rm -v luxmedwatcher_luxmed-watcher-data:/app/data alpine chown -R 10001:10001 /app/data`.
-Keep the old volumes until the new deployment has signed in successfully, then
-remove `browser-profiles` and `chromium-cache`.
+See the [web setup](WEB_AUTH.md) for standalone OIDC access and
+[Core](CORE.md) for ownership recovery after an unexpected stop.

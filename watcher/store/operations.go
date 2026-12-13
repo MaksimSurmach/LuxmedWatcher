@@ -92,7 +92,7 @@ type Inventory interface {
 
 type Notifications interface {
 	MarkLuxMedReconnectNotified(ctx context.Context, userID int64) error
-	MarkNotifications(ctx context.Context, histories []model.AppointmentHistory, messageID int, status model.NotificationStatus, errText string) error
+
 	PurgeBookingMessages(ctx context.Context, now time.Time) error
 	PurgeOutbox(ctx context.Context, now time.Time) error
 	ResolveSlotEvents(ctx context.Context, watch model.Watch, confirmed bool) error

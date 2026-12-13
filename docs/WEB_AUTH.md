@@ -40,20 +40,17 @@ Gateway (`miniapp-agent`):
 | `LUXMED_BOT_ID` | Optional when web sign-in is enabled. Without it Telegram init data is rejected |
 | `LUXMED_BROWSER_SHARED=1`, `LUXMED_BROWSER_ACCOUNT_IDS` | Numeric browser profile keys, the same values `ProfileKey` returns |
 
-## App wiring (internal/app)
+## Starting the standalone dashboard
 
-```go
-web, err := webauth.FromEnv(miniApp.Origin()) // nil, nil when LUXMED_WEB_OIDC_ISSUER is empty
-if err != nil {
-	return err
-}
-dashboardCfg.WebAuth = web // a typed nil *webauth.Service is treated as disabled
-dashboardCfg.ResolveIdentity = identities.Resolve // func(ctx, issuer, subject string) (domain.User, error)
-dashboardCfg.ProfileKey = identities.ProfileKey   // func(domain.User) int64
-```
+1. Set APP_MASTER_KEY and the OIDC variables above. Pick a new positive profile key, for example 1001. Set LUXMED_BROWSER_ACCOUNT_IDS to 1001 and use the same profile in WATCHER_IDENTITIES. Use the provider's exact issuer and subject. Keep TELEGRAM_BOT_TOKEN empty for web-only access.
+2. Generate independent 32-byte hex keys for LUXMED_INTERNAL_KEY and LUXMED_WORKER_KEY. Configure the public HTTPS origin and reverse proxy to the gateway on 127.0.0.1 port 19090, including WebSocket upgrades. Keep the internal ticket and worker ports private.
+3. Run `docker compose -f docker-compose.yml -f compose.miniapp.yml up -d --build`. Open `/app` on the public origin. Sign into Watcher first. Then connect the LuxMed account through the viewer or the password form.
+4. To share an existing Telegram account, first activate that account in its private chat. Set both `telegram_id` and `profile` in the same allowlist entry to the verified numeric Telegram ID. This is an explicit operator grant. Existing subjects cannot be transferred. A matching name, email or numeric subject grants no access.
+5. The optional `webhook` field holds the recipient reference for the [signed webhook](../adapters/webhook/README.md). Removing an entry and restarting denies future web requests and disables its managed webhook. Stored watches survive. Pause them separately to stop checks.
 
-- `ResolveIdentity` must return `miniapp.ErrUnknownIdentity` (or wrap `sql.ErrNoRows`) for identities without an account (403). Other errors give 503. Inactive users get 403.
-- `ProfileKey` indexes the `browsers` map, the gateway workers and `POST /ticket/{profile}` on the gateway. When nil it falls back to `user.TelegramUserID`, which keeps Telegram-only installs unchanged. It must return the same key for the Telegram and web paths of a user.
-- Web sign-in needs `ResolveIdentity` as well as `WebAuth`; either alone keeps the dashboard Telegram-only.
-- `SyncAppMenu` is skipped for users without a Telegram ID.
-- Known limitation: `storage.SelectBrowserLogin`/`ChooseBrowserLogin` key login attempts by `TelegramUserID`. Web-only users (Telegram ID 0) would share one attempt slot, so these should be keyed by `user.ID`.
+The host rechecks issuer, subject, owner and profile on every request.
+Login attempts use the internal user ID across all transports. Browser-only
+users never share a Telegram ID as a credential key. The server tracks active
+cookie digests in memory. Logout revokes the current cookie and a restart ends
+all web sessions. During a web viewer connection the gateway checks authorization
+every ten seconds and closes the stream when the check fails.

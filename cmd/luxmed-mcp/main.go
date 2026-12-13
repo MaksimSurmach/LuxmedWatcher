@@ -21,7 +21,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -66,7 +66,7 @@ func newCore(rawURL, key string) (*core, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !luxmed.ValidTicketKey(key) {
+	if !security.ValidTicketKey(key) {
 		return nil, errors.New("LUXMED_CONTROL_KEY must be exactly 64 hex characters")
 	}
 	return &core{base, key, &http.Client{

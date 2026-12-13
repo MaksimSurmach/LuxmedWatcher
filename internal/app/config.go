@@ -13,6 +13,7 @@ import (
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 )
 
 type Config struct {
@@ -91,7 +92,7 @@ func LoadConfig() (Config, error) {
 		return Config{}, err
 	}
 	if os.Getenv("LUXMED_BROWSER_SHARED") == "1" {
-		if cfg.BrowserRoutes != nil || !luxmed.ValidTicketKey(cfg.BrowserWorkerKey) {
+		if cfg.BrowserRoutes != nil || !security.ValidTicketKey(cfg.BrowserWorkerKey) {
 			return Config{}, fmt.Errorf("shared workers require LUXMED_WORKER_KEY and account IDs")
 		}
 		cfg.BrowserRoutes, err = luxmed.SharedBrowserRoutes(cfg.BrowserAPIURL, os.Getenv("LUXMED_BROWSER_VIEWER_URL"),
@@ -125,12 +126,12 @@ func LoadConfig() (Config, error) {
 			_, assigned := cfg.BrowserRoutes[id]
 			adminAssigned = adminAssigned || assigned
 		}
-		if cfg.MiniAppURL == "" || !adminAssigned || !luxmed.ValidTicketKey(cfg.MiniAppTicketKey) {
+		if cfg.MiniAppURL == "" || !adminAssigned || !security.ValidTicketKey(cfg.MiniAppTicketKey) {
 			return Config{}, fmt.Errorf("browser routes require the Mini App, an assigned browser profile and a 32-byte hex LUXMED_INTERNAL_KEY")
 		}
 	}
 	if cfg.ControlKey != "" {
-		if !luxmed.ValidTicketKey(cfg.ControlKey) {
+		if !security.ValidTicketKey(cfg.ControlKey) {
 			return Config{}, fmt.Errorf("LUXMED_CONTROL_KEY must be a 32-byte hex key")
 		}
 		if raw := strings.TrimSpace(os.Getenv("LUXMED_CONTROL_TELEGRAM_ID")); raw != "" {

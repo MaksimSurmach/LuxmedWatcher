@@ -7,6 +7,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/scheduler"
+	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 )
 
 // Control serves the private configuration API for one assigned Telegram user.
@@ -14,7 +15,7 @@ func Control(cfg DashboardConfig, db ControlStore, browsers map[int64]*luxmed.Br
 	cfg.Origin = ""
 	d := &dashboard{restricted: true, cfg: cfg, db: db, browsers: browsers, runner: runner}
 	expected := []byte("Bearer " + key)
-	configured := luxmed.ValidTicketKey(key)
+	configured := security.ValidTicketKey(key)
 	mux := http.NewServeMux()
 	handle := func(route string, action dashboardAction) {
 		mux.HandleFunc(route, d.withUser(action, func(r *http.Request) (int64, bool) {

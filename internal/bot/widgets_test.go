@@ -16,6 +16,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 )
 
 func TestAppointmentWidgetDelivery(t *testing.T) {
@@ -90,7 +91,7 @@ func TestAppointmentWidgetDelivery(t *testing.T) {
 			user := createUser(t, b, 101, domain.UserStatusActive)
 			b.cfg.Browsers = map[int64]*luxmed.Browser{101: {}}
 			var err error
-			b.cfg.MiniApp, err = luxmed.NewMiniApp("http://localhost", "https://app.example", "")
+			b.cfg.MiniApp, err = viewer.New("http://localhost", "https://app.example", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -322,7 +323,7 @@ func TestAppMenuUsesSavedLanguageForLabelAndLaunchURL(t *testing.T) {
 		fmt.Fprint(w, `{"ok":true,"result":true}`)
 	})
 	var err error
-	b.cfg.MiniApp, err = luxmed.NewMiniApp("http://localhost", "https://app.example", "")
+	b.cfg.MiniApp, err = viewer.New("http://localhost", "https://app.example", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +395,7 @@ func TestAppMenuRetriesTemporaryTelegramFailures(t *testing.T) {
 				}
 			})
 			var err error
-			b.cfg.MiniApp, err = luxmed.NewMiniApp("http://localhost", "https://app.example", "")
+			b.cfg.MiniApp, err = viewer.New("http://localhost", "https://app.example", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -428,7 +429,7 @@ func TestCouponOpensSlotInMiniAppAndBooksOnPortal(t *testing.T) {
 		t.Errorf("without a Mini App link the coupon must book on the portal: %s", markup)
 	}
 	var err error
-	if b.cfg.MiniApp, err = luxmed.NewMiniApp("http://localhost", "https://app.example", ""); err != nil {
+	if b.cfg.MiniApp, err = viewer.New("http://localhost", "https://app.example", ""); err != nil {
 		t.Fatal(err)
 	}
 	b.cfg.MiniAppLink = "https://t.me/watcher_bot/app"
