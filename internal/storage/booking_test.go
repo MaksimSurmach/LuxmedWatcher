@@ -142,8 +142,8 @@ func TestBookingWithEditedSearchAndMissedReminder(t *testing.T) {
 		must(db.FinishBooking(ctx, booking, original, "confirmed", now.Add(4*time.Minute)))
 		current, err := db.Watch(ctx, watchID)
 		must(err)
-		if current.Status != domain.WatchStatusActive || !current.AutoBook {
-			t.Fatalf("a late confirmation stopped an edited watch: %+v", current)
+		if current.Status != domain.WatchStatusActive || current.AutoBook {
+			t.Fatalf("a late confirmation changed an edited watch or restored its old consent: %+v", current)
 		}
 		notice, err = db.ClaimBookingMessage(ctx, now.Add(4*time.Minute))
 		must(err)

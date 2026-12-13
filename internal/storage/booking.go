@@ -3,11 +3,13 @@ package storage
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 )
 
 const bookingColumns = "id, user_id, watch_id, date_time, service, doctor, place, automatic, status, reminders"
@@ -45,17 +47,19 @@ func (db *DB) ClaimBooking(ctx context.Context, user domain.User, watch domain.W
 			return sql.ErrNoRows
 		}
 		place := cmp.Or(slot.Address, slot.FacilityName)
+		key := rand.Text()
 		var err error
 		booking, err = scanBooking(tx.QueryRowContext(ctx, `
-			INSERT INTO bookings(user_id,watch_id,slot_id,fingerprint,date_time,service,doctor,place,automatic,status)
-			SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,'pending' WHERE
+			INSERT INTO bookings(user_id,watch_id,slot_id,fingerprint,date_time,service,doctor,place,automatic,status,attempt_key,watch_version)
+			SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$11,$12 WHERE
 			(NOT $9 OR NOT EXISTS (SELECT 1 FROM bookings WHERE watch_id=$2 AND status IN ('pending','unknown')
 				AND date_time > $10))
 			ON CONFLICT(user_id,fingerprint) DO NOTHING RETURNING `+bookingColumns,
-			user.ID, watch.ID, slot.ID, slot.Fingerprint, slot.DateTime.UTC(), slot.ServiceName, slot.DoctorName, place, automatic, time.Now().UTC()))
+			user.ID, watch.ID, slot.ID, slot.Fingerprint, slot.DateTime.UTC(), slot.ServiceName, slot.DoctorName, place, automatic, time.Now().UTC(), key, revision))
 		if err != nil {
 			return err
 		}
+		booking.AttemptKey = key
 		// A process exit after claiming the slot must still surface an uncertain result.
 		return queueBookingMessage(ctx, tx, booking.ID, "unknown", time.Now().Add(2*time.Minute))
 	})
@@ -74,25 +78,47 @@ func (db *DB) WithdrawSlot(ctx context.Context, user domain.User, watch domain.W
 	})
 }
 
-type BookingRejection int
+type BookingRejection = store.BookingRejection
 
 const (
-	BookingRetryable BookingRejection = iota
-	BookingSlotTaken
-	BookingRequiresPortal
+	BookingRetryable      = store.BookingRetryable
+	BookingSlotTaken      = store.BookingSlotTaken
+	BookingRequiresPortal = store.BookingRequiresPortal
 )
+
+// The caller may have already sent the request when its engine lease expired.
+// Only finalization of that exact claim may bypass the engine write fence.
+// Lock the user first to match search and booking writes on PostgreSQL.
+func (db *DB) lockAttempt(ctx context.Context, tx *sql.Tx, b domain.Booking) (status, provider string, version int64, err error) {
+	if b.AttemptKey == "" {
+		return "", "", 0, sql.ErrNoRows
+	}
+	if err = db.lockBookingOwner(ctx, tx, b.UserID); err != nil {
+		return
+	}
+	q := `SELECT status,provider_id,watch_version FROM bookings WHERE id=$1 AND attempt_key=$2 AND user_id=$3 AND watch_id=$4 AND automatic=$5`
+	if db.postgres {
+		q += " FOR UPDATE"
+	}
+	err = tx.QueryRowContext(ctx, q, b.ID, b.AttemptKey, b.UserID, b.WatchID, b.Automatic).Scan(&status, &provider, &version)
+	return
+}
 
 func (db *DB) RejectBooking(ctx context.Context, booking domain.Booking, rejection BookingRejection) error {
 	id := booking.ID
-	tx, err := db.sql.BeginTx(ctx, nil)
+	tx, err := db.sql.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	status, _, _, err := db.lockAttempt(ctx, tx, booking)
+	if err != nil {
+		return err
+	}
+	if status != "pending" {
+		return sql.ErrNoRows
+	}
 	if rejection == BookingSlotTaken {
-		if err := db.lockBookingOwner(ctx, tx, booking.UserID); err != nil {
-			return err
-		}
 		if _, err := tx.ExecContext(ctx, `UPDATE appointment_history SET status='expired' WHERE status NOT IN ('hidden','expired')
 			AND watch_id IN (SELECT w.id FROM watches w JOIN bookings b ON w.user_id=b.user_id WHERE b.id=$1)
 			AND (id=(SELECT slot_id FROM bookings WHERE id=$1) OR fingerprint=(SELECT fingerprint FROM bookings WHERE id=$1))`, id); err != nil {
@@ -113,12 +139,25 @@ func (db *DB) RejectBooking(ctx context.Context, booking domain.Booking, rejecti
 }
 
 func (db *DB) FinishBooking(ctx context.Context, booking domain.Booking, watch domain.Watch, providerID string, now time.Time) error {
-	tx, err := db.sql.BeginTx(ctx, nil)
+	tx, err := db.sql.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	status, provider, version, err := db.lockAttempt(ctx, tx, booking)
+	if err != nil {
+		return err
+	}
+	if status == "confirmed" {
+		if provider == providerID {
+			return nil
+		}
+		return sql.ErrNoRows
+	}
 	if providerID == "" {
+		if status == "unknown" {
+			return nil
+		}
 		if err := requireOneRow(tx.ExecContext(ctx, "UPDATE bookings SET status='unknown' WHERE id=$1 AND status='pending'", booking.ID)); err != nil {
 			return err
 		}
@@ -127,13 +166,10 @@ func (db *DB) FinishBooking(ctx context.Context, booking domain.Booking, watch d
 		}
 		return tx.Commit()
 	}
-	if err := db.lockBookingOwner(ctx, tx, booking.UserID); err != nil {
-		return err
-	}
 	kind := "confirmed"
 	if watch.AutoBook {
 		// Watch writers lock the watch before invalidating its slots.
-		stopped, err := db.stopBookedWatch(ctx, tx, booking, watch.ConfigVersion, now)
+		stopped, err := db.stopBookedWatch(ctx, tx, booking, version, now)
 		if err != nil {
 			return err
 		}
@@ -227,7 +263,10 @@ func queueReminders(ctx context.Context, tx *sql.Tx, booking domain.Booking, now
 func queueBookingMessage(ctx context.Context, tx *sql.Tx, id int64, kind string, due time.Time) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO booking_messages(booking_id,kind,due_at) VALUES($1,$2,$3)
 		ON CONFLICT(booking_id,kind) DO NOTHING`, id, kind, due.UTC())
-	return err
+	if err != nil {
+		return err
+	}
+	return queueBookingEvent(ctx, tx, id, kind, due)
 }
 
 func (db *DB) UserBookings(ctx context.Context, userID int64, now time.Time) ([]domain.Booking, error) {
