@@ -32,7 +32,7 @@ CREATE TABLE destinations (
 );
 CREATE TABLE subscriptions (
  destination_id %[5]s NOT NULL REFERENCES destinations(id) ON DELETE CASCADE,
- event_kind TEXT NOT NULL, enabled BOOLEAN NOT NULL, PRIMARY KEY(destination_id,event_kind)
+ event_kind TEXT NOT NULL, enabled BOOLEAN NOT NULL, revision BIGINT NOT NULL DEFAULT 0, PRIMARY KEY(destination_id,event_kind)
 );
 `
 
