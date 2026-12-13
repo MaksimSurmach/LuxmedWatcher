@@ -28,7 +28,7 @@ func (r *Runner) WithLuxMedClient(
 		return luxmed.ErrUnavailable
 	}
 	browser := r.browsers[user.ProfileKey]
-	account, err := r.db.LoginAccount(ctx, user.ID, r.browsers != nil)
+	account, err := r.db.LoginAccount(ctx, user.ID, browser != nil)
 	switch {
 	case errors.Is(err, sql.ErrNoRows) && browser != nil:
 		err = operation(browser.Client())

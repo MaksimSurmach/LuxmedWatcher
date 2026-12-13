@@ -411,9 +411,6 @@ func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, 
 
 func (r *Runner) searchClient(ctx context.Context, user domain.User, state *accountCheck) (luxmed.Client, domain.LuxMedAccount, error) {
 	browser := r.browsers[user.ProfileKey]
-	if r.browsers != nil && browser == nil {
-		return nil, domain.LuxMedAccount{}, ErrInactive
-	}
 	account, err := r.db.LoginAccount(ctx, user.ID, browser != nil)
 	var client luxmed.Client
 	switch {
@@ -567,7 +564,7 @@ func (r *Runner) probeBrowserSession(
 	savedAccountSuffices := purpose == watchResumeProbe
 	var account domain.LuxMedAccount
 	var err error
-	useBrowser := browser != nil || r.browsers != nil
+	useBrowser := browser != nil || r.browsers[user.ProfileKey] != nil
 	if savedAccountSuffices {
 		_, err = r.db.LoginAccount(ctx, user.ID, useBrowser)
 		if !errors.Is(err, sql.ErrNoRows) || !useBrowser {
@@ -594,7 +591,7 @@ func (r *Runner) probeBrowserSession(
 			if state.recoveryPending {
 				return BrowserSessionCheck{}, r.confirmReconnectRecovery(ctx, user, state)
 			}
-			if saved || r.browsers == nil {
+			if saved || !useBrowser {
 				return BrowserSessionCheck{}, r.recheckPasswordSession(ctx, user, state)
 			}
 			return BrowserSessionCheck{}, nil
@@ -763,7 +760,7 @@ func (r *Runner) probeReconnectFilters(ctx context.Context, user domain.User, st
 	if browser != nil {
 		client = browser.Client()
 	} else {
-		account, err = r.db.LoginAccount(ctx, user.ID, r.browsers != nil)
+		account, err = r.db.LoginAccount(ctx, user.ID, r.browsers[user.ProfileKey] != nil)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
