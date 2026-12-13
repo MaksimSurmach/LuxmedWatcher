@@ -18,6 +18,7 @@ import (
 type Backend interface {
 	store.Backend
 	store.Destinations
+	store.SlotReader
 	watches.Store
 	delivery.Queue
 	MarkWatchCheckedForMode(context.Context, model.User, model.Watch, bool, string) error
@@ -149,6 +150,19 @@ func checkPartialSearch(t *testing.T, db Backend, f Fixture, u model.User, updat
 	if len(adjacent) != 1 {
 		t.Fatal("missing adjacent slot")
 	}
+	window := store.SlotWindow{AsOf: update.StartedAt, From: day, Until: day.AddDate(0, 0, 1), Limit: 2}
+	page, err := db.ListAvailableSlots(ctx, u.ID, window)
+	must(t, err)
+	if len(page) != 1 || page[0].ID != slot.ID {
+		t.Fatal("date page crossed a calendar boundary")
+	}
+	window.From, window.Until = time.Time{}, time.Time{}
+	window.After = model.AvailableSlot{ID: slot.ID, DateTime: slot.DateTime}
+	page, err = db.ListAvailableSlots(ctx, u.ID, window)
+	must(t, err)
+	if len(page) != 1 || page[0].ID != adjacent[0].ID {
+		t.Fatal("slot cursor did not resume after previous row")
+	}
 	update.Appointments = nil
 	update.StartedAt = time.Now().UTC().Add(time.Second)
 	update.CompleteDays = []time.Time{day}
@@ -194,6 +208,20 @@ func checkDelivery(t *testing.T, db Backend, f Fixture, now time.Time) {
 		t.Fatal("delivery did not reach the intended recipient")
 	}
 	must(t, db.FinishDelivery(ctx, a.claim, delivery.Result{Outcome: delivery.Accepted}, now))
+	window := store.SlotWindow{AsOf: now, EventID: a.claim.EventID, Limit: 2}
+	own, err := db.ListAvailableSlots(ctx, f.User.ID, window)
+	must(t, err)
+	foreign, err := db.ListAvailableSlots(ctx, f.OtherUser.ID, window)
+	must(t, err)
+	if len(own) != 1 || own[0].ID != msg.Slots[0].ID || len(foreign) != 0 {
+		t.Fatal("event batch not scoped to the recipient")
+	}
+	window.AsOf = now.Add(25 * time.Hour)
+	expired, err := db.ListAvailableSlots(ctx, f.User.ID, window)
+	must(t, err)
+	if len(expired) != 0 {
+		t.Fatal("expired event still visible")
+	}
 }
 
 func checkHandoff(t *testing.T, db Backend, owner store.Owner, successor Backend, u model.User, w model.Watch, slot model.AppointmentHistory) {

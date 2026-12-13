@@ -3,9 +3,12 @@ package watcher
 import (
 	"context"
 	"errors"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
 )
 
@@ -93,4 +96,74 @@ func (s *Session) SlotDetails(ctx context.Context, id int64) (Slot, error) {
 		return Slot{}, ErrSlotNotFound
 	}
 	return displaySlot(items[0]), nil
+}
+
+// SlotQuery accepts an optional Warsaw calendar date (YYYY-MM-DD) and a
+// cursor returned for the same query. Limit must be between 1 and 100.
+type SlotQuery struct {
+	Date, Cursor string
+	Limit        int
+}
+
+// SlotList has an empty NextCursor at the end of the current inventory.
+type SlotList struct {
+	Slots      []Slot
+	NextCursor string
+}
+
+// ListSlots pages through upcoming slots by time and ID. Removing an earlier
+// slot does not shift the next page.
+func (s *Session) ListSlots(ctx context.Context, query SlotQuery) (SlotList, error) {
+	return s.listSlots(ctx, 0, query)
+}
+
+// ForDelivery shows the still-available slots of one original notification
+// event. A foreign or unavailable event yields the same empty list.
+func (s *Session) ForDelivery(ctx context.Context, eventID int64, query SlotQuery) (SlotList, error) {
+	if eventID <= 0 {
+		return SlotList{}, watches.ErrInvalid
+	}
+	return s.listSlots(ctx, eventID, query)
+}
+
+func (s *Session) listSlots(ctx context.Context, eventID int64, q SlotQuery) (SlotList, error) {
+	ctx, user, done, err := s.begin(ctx)
+	if err != nil {
+		return SlotList{}, err
+	}
+	defer done()
+	if !validPage(q.Limit, 0) || len(q.Cursor) > 64 {
+		return SlotList{}, watches.ErrInvalid
+	}
+	window := store.SlotWindow{AsOf: time.Now(), EventID: eventID, Limit: q.Limit + 1}
+	if q.Date != "" {
+		window.From, err = time.ParseInLocation(time.DateOnly, q.Date, model.Location())
+		if err != nil || window.From.Year() == 0 {
+			return SlotList{}, watches.ErrInvalid
+		}
+		window.Until = window.From.AddDate(0, 0, 1)
+	}
+	if q.Cursor != "" {
+		stamp, key, ok := strings.Cut(q.Cursor, "_")
+		instant, stampErr := time.Parse(time.RFC3339Nano, stamp)
+		id, idErr := strconv.ParseInt(key, 10, 64)
+		if !ok || stampErr != nil || instant.Year() == 0 || idErr != nil || id <= 0 {
+			return SlotList{}, watches.ErrInvalid
+		}
+		window.After = model.AvailableSlot{ID: id, DateTime: instant}
+	}
+	rows, err := s.h.DB.ListAvailableSlots(ctx, user.ID, window)
+	if err != nil {
+		return SlotList{}, err
+	}
+	var page SlotList
+	if len(rows) > q.Limit {
+		rows = rows[:q.Limit]
+		last := rows[len(rows)-1]
+		page.NextCursor = last.DateTime.UTC().Format(time.RFC3339Nano) + "_" + strconv.FormatInt(last.ID, 10)
+	}
+	for _, row := range rows {
+		page.Slots = append(page.Slots, displaySlot(row))
+	}
+	return page, nil
 }
