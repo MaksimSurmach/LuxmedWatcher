@@ -4,9 +4,9 @@ import (
 	"context"
 	"time"
 
-	"github.com/maksimsurmach/luxmed-watcher/internal/procedures"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
 )
 
@@ -52,14 +52,9 @@ type preferenceStore interface {
 }
 
 type catalogStore interface {
-	procedures.Catalog
-	UpsertCities(context.Context, []model.City) error
-	City(context.Context, int) (model.City, error)
-	Cities(context.Context, int) ([]model.City, error)
+	store.ProcedureCatalog
 	CitiesPage(ctx context.Context, limit, offset int) ([]model.City, error)
 	SearchCities(context.Context, string, int) ([]model.City, error)
-	UpsertProcedures(context.Context, model.City, []model.Procedure) error
-	Procedure(ctx context.Context, cityID, procedureID int) (model.Procedure, error)
 	ProcedureLetters(context.Context, int) ([]string, error)
 	ProceduresByLetter(ctx context.Context, cityID int, letter string, limit, offset int) ([]model.Procedure, error)
 	UpsertFacilities(context.Context, model.City, int, []model.Facility) error
@@ -72,6 +67,7 @@ type historyStore interface {
 	HistoryByIDs(ctx context.Context, userID int64, asOf time.Time, ids []int64) ([]model.AppointmentHistory, error)
 	HideAppointmentHistory(ctx context.Context, userID, historyID int64) error
 	CountHistoryForWatch(ctx context.Context, watchID int64) (int, error)
-	AvailableNotificationOptions(ctx context.Context, userID, watchID, messageID int64, now time.Time, limit int, cursor model.NotificationOptionsCursor) ([]model.AppointmentHistory, error)
+	HideNotificationOption(ctx context.Context, owner model.User, watchID, messageID, slotID int64, now time.Time) error
+	AvailableNotificationOptions(ctx context.Context, owner model.User, watchID, messageID int64, now time.Time, limit int, cursor model.NotificationOptionsCursor) ([]model.AppointmentHistory, error)
 	SetBookingReminders(ctx context.Context, userID, bookingID int64, enabled bool, now time.Time) (model.Booking, error)
 }

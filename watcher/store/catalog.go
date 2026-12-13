@@ -10,6 +10,7 @@ import (
 // Catalog serves shared provider metadata and user-scoped dashboard queries.
 // User-specific recommendations must never be copied into a shared catalog.
 type Catalog interface {
+	ProcedureCatalog
 	SlotReader
 	UpsertCities(context.Context, []model.City) error
 	UpsertFacilities(context.Context, model.City, int, []model.Facility) error
@@ -33,4 +34,16 @@ type SlotWindow struct {
 // (DateTime, ID) order. Unknown or foreign events return no rows.
 type SlotReader interface {
 	ListAvailableSlots(ctx context.Context, userID int64, window SlotWindow) ([]model.AppointmentHistory, error)
+}
+
+// ProcedureCatalog stores public metadata. SavedWatchServiceName may only
+// resolve names from the specified user's own city and service selection.
+type ProcedureCatalog interface {
+	City(context.Context, int) (model.City, error)
+	Cities(ctx context.Context, limit int) ([]model.City, error)
+	ReplaceCityCatalog(context.Context, []model.City) error
+	UpsertProcedures(context.Context, model.City, []model.Procedure) error
+	Procedure(ctx context.Context, cityID, serviceID int) (model.Procedure, error)
+	SavedWatchServiceName(ctx context.Context, userID int64, cityID, serviceID int) (string, error)
+	SearchProceduresPage(ctx context.Context, cityID int, query string, limit, offset int) ([]model.Procedure, error)
 }

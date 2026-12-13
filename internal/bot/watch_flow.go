@@ -56,9 +56,7 @@ func (b *Bot) handleDoctorChoice(ctx context.Context, user domain.User, state *f
 	}
 	if choice == "exact" {
 		if state.Doctors == nil {
-			directory, err := withLuxMedCatalog(ctx, b, user, func(client luxmed.Client) (domain.DoctorsAndFacilities, error) {
-				return client.GetDoctorsAndFacilities(ctx, state.Watch.CityID, state.Watch.ServiceID)
-			})
+			directory, err := b.directory(user).Providers(ctx, state.Watch.CityID, state.Watch.ServiceID)
 			state.Doctors = directory.Doctors
 			if err != nil {
 				b.sendWatchStep(user, b.catalog.T(user.Locale, "errors.generic"), doctorModeKeyboard(b.catalog, user.Locale))
