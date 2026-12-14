@@ -90,6 +90,7 @@ func (d *dashboard) handler() http.Handler {
 	}))
 	mux.HandleFunc("POST "+dashboardPrefix+"load", d.authorize(d.load))
 	mux.HandleFunc("POST "+dashboardPrefix+"history", d.authorize(d.history))
+	mux.HandleFunc("POST "+dashboardPrefix+"schedule", d.authorize(d.schedule))
 	mux.HandleFunc("POST "+dashboardPrefix+"cities", d.authorize(d.cities))
 	mux.HandleFunc("POST "+dashboardPrefix+"procedures", d.authorize(d.procedures))
 	mux.HandleFunc("POST "+dashboardPrefix+"procedure-picks", d.authorize(d.procedurePicks))

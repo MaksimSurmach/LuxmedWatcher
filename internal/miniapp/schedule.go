@@ -1,0 +1,91 @@
+package miniapp
+
+import (
+	"net/http"
+	"time"
+
+	"github.com/maksimsurmach/luxmed-watcher/internal/core"
+	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
+)
+
+type scheduleResponse struct {
+	AsOf            string
+	SelectedWatchID int64
+	TotalUnique     int
+	WatchCounts     []core.ScheduleCount
+	Matched         core.ScheduleMatched
+	Days            []historyDay
+	Doctors         []core.ScheduleDoctor
+	Facilities      []core.ScheduleFacility
+	Slots           []core.Slot
+	More            bool
+	Next            *dashboardHistoryCursor `json:",omitempty"`
+}
+
+// schedule reads one owned watch for the interactive dashboard only. Counts
+// are recomputed on every request; a continuation pages its original order
+// and is rejected when the owner, filters or watch version changed.
+func (d *dashboard) schedule(w http.ResponseWriter, r *http.Request, user domain.User) {
+	var input struct {
+		core.ScheduleFilter
+		After *dashboardHistoryCursor
+	}
+	if !decodeDashboard(w, r, &input) {
+		return
+	}
+	if !input.Valid() || input.After != nil &&
+		(input.WatchID == 0 || input.After.View == "" || len(input.After.View) > 64 || input.After.Offset <= 0) {
+		reply(w, http.StatusBadRequest, nil)
+		return
+	}
+	ctx, now := r.Context(), time.Now()
+	owned, err := d.personal.WatchesByUser(ctx, user.ID)
+	if err != nil {
+		reply(w, http.StatusServiceUnavailable, nil)
+		return
+	}
+	index, err := d.personal.ScheduleIndex(ctx, user.ID, now)
+	if err != nil {
+		reply(w, http.StatusServiceUnavailable, nil)
+		return
+	}
+	view, err := core.BuildSchedule(index, owned, input.ScheduleFilter)
+	if err != nil {
+		dashboardResult(w, nil, err)
+		return
+	}
+	filter := input.ScheduleFilter
+	filter.WatchID = view.SelectedWatchID
+	scope := filter.Scope(view.ConfigVersion)
+	entries, offset, token := view.Entries, 0, ""
+	if input.After != nil {
+		var ok bool
+		entries, ok = d.historyViews.loadSchedule(input.After.View, user.ID, scope, now)
+		if !ok || input.After.Offset >= len(entries) {
+			reply(w, http.StatusNotFound, nil)
+			return
+		}
+		offset, token = input.After.Offset, input.After.View
+	}
+	rows, offset, err := core.SchedulePage(ctx, d.personal, user.ID, now, entries, offset)
+	if err != nil {
+		reply(w, http.StatusServiceUnavailable, nil)
+		return
+	}
+	result := scheduleResponse{
+		AsOf: now.UTC().Format(time.RFC3339), SelectedWatchID: view.SelectedWatchID, TotalUnique: view.TotalUnique,
+		WatchCounts: view.WatchCounts, Matched: view.Matched, Days: view.Days, Doctors: view.Doctors,
+		Facilities: view.Facilities, Slots: make([]core.Slot, 0, len(rows)), More: offset < len(entries),
+	}
+	if result.More {
+		if token == "" {
+			token = d.historyViews.saveSchedule(user.ID, scope, now, entries)
+		}
+		result.Next = &dashboardHistoryCursor{View: token, Offset: offset}
+	}
+	d.cfg.Ratings.Enrich(ctx, user, rows)
+	for _, row := range rows {
+		result.Slots = append(result.Slots, core.DisplaySlot(row))
+	}
+	reply(w, http.StatusOK, result)
+}

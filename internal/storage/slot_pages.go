@@ -23,8 +23,7 @@ func (db *DB) ListAvailableSlots(ctx context.Context, userID int64, w store.Slot
 		return "$" + strconv.Itoa(len(args))
 	}
 	dt := db.dateTimeSQL("date_time")
-	filter := db.availableHistoryFilter() + `
- AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.user_id=$1 AND b.fingerprint=appointment_history.fingerprint)`
+	filter := db.availableScheduleFilter()
 	if !w.From.IsZero() {
 		filter += " AND " + dt + ">=" + db.dateTimeSQL(bind(w.From.UTC()))
 	}

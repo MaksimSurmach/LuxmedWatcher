@@ -677,40 +677,7 @@ func (db *DB) AvailableHistoryIndex(ctx context.Context, userID int64, asOf time
 
 // HistoryByIDs loads current slot data in the requested order, omitting hidden or removed slots.
 func (db *DB) HistoryByIDs(ctx context.Context, userID int64, asOf time.Time, ids []int64) ([]domain.AppointmentHistory, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	args := []any{userID, asOf.UTC()}
-	params := make([]string, 0, len(ids))
-	for _, id := range ids {
-		args = append(args, id)
-		params = append(params, "$"+strconv.Itoa(len(args)))
-	}
-	rows, err := db.sql.QueryContext(ctx, historySelect()+`
-		WHERE `+db.availableHistoryFilter()+` AND id IN (`+strings.Join(params, ",")+`)
-	`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	byID := make(map[int64]domain.AppointmentHistory, len(ids))
-	for rows.Next() {
-		item, err := scanHistory(rows)
-		if err != nil {
-			return nil, err
-		}
-		byID[item.ID] = item
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	items := make([]domain.AppointmentHistory, 0, len(byID))
-	for _, id := range ids {
-		if item, ok := byID[id]; ok {
-			items = append(items, item)
-		}
-	}
-	return items, nil
+	return db.historyByIDs(ctx, db.availableHistoryFilter(), userID, asOf, ids)
 }
 
 func (db *DB) WatchHistory(ctx context.Context, userID, watchID int64, limit, offset int) ([]domain.AppointmentHistory, error) {
