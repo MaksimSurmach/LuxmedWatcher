@@ -354,6 +354,9 @@ func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, 
 	seen := make(map[string]struct{}, len(appointments))
 	distinct := make([]domain.Appointment, 0, len(appointments))
 	for _, appointment := range filterAppointmentsByTimeWindows(appointments, watch.TimeWindows) {
+		if !watch.DoctorRules.Allows(appointment.DoctorID) {
+			continue
+		}
 		if _, exists := seen[appointment.Fingerprint]; exists {
 			continue
 		}
@@ -379,19 +382,12 @@ func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, 
 		return len(seen), errors.Join(searchErr, fmt.Errorf("save search history: %w", err))
 	}
 	defer r.dispatcher.Wake()
-	if watch.AutoBook && !errors.Is(searchErr, portal.ErrUnavailable) && !errors.Is(searchErr, portal.ErrBrowserBusy) {
-		bookErr := r.autoBook(ctx, user, watch, distinct, client, state)
-		if errors.Is(bookErr, errAutoBooked) {
-			return len(seen), bookErr
-		}
-		searchErr = errors.Join(searchErr, bookErr)
-	}
-	// Only a complete response can release a held batch left by a previous
-	// crash. Partial results may omit a day whose slots have since disappeared.
+	// An incomplete day can hide a better match. Never reserve before a full check.
 	if watch.AutoBook && result.Checked && searchErr == nil {
-		if err := r.db.ResolveSlotEvents(ctx, watch); err != nil {
-			return len(seen), errors.Join(searchErr, err)
+		if err := r.autoBook(ctx, user, watch, distinct, client, state); err != nil {
+			return len(seen), err
 		}
+		return len(seen), r.db.ResolveSlotEvents(ctx, watch)
 	}
 	return len(seen), searchErr
 }

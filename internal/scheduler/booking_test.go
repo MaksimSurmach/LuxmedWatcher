@@ -202,15 +202,22 @@ func TestAutoBookingDoesNotReleaseHeldBatchOnPartialSearch(t *testing.T) {
 	if err := db.SetWatchAutoBook(ctx, watch.UserID, watch.ID, watch.ConfigVersion, true); err != nil {
 		t.Fatal(err)
 	}
-	slot := domain.Appointment{Fingerprint: "partial", DateTime: time.Now().Add(28 * time.Hour)}
+	slot := domain.Appointment{Fingerprint: "partial", BookingDetails: []byte("{}"), DateTime: time.Now().Add(28 * time.Hour)}
 	var partial = true
 	runner.newClient = func(bool) luxmed.Client {
-		return &fakeLuxMed{search: func(context.Context) ([]domain.Appointment, error) {
-			if partial {
-				return []domain.Appointment{slot}, luxmed.ErrPartialResults
-			}
-			return []domain.Appointment{slot}, nil
-		}}
+		return &bookingTestClient{
+			fakeLuxMed: fakeLuxMed{search: func(context.Context) ([]domain.Appointment, error) {
+				if partial {
+					return []domain.Appointment{slot}, luxmed.ErrPartialResults
+				}
+				slot.BookingDetails = nil
+				return []domain.Appointment{slot}, nil
+			}},
+			book: func(domain.Appointment) (string, error) {
+				t.Error("attempted to reserve a slot before checking all days")
+				return "unexpected", nil
+			},
+		}
 	}
 	if err := runner.CheckWatch(ctx, watch); !errors.Is(err, luxmed.ErrPartialResults) {
 		t.Fatalf("partial search: %v", err)

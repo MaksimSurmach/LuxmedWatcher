@@ -76,7 +76,7 @@ func (r *Runner) BookSlot(ctx context.Context, user domain.User, slotID int64) (
 		return domain.Booking{}, false, r.recordPasswordAccessFailure(ctx, state, account, err)
 	}
 	for _, fresh := range result.Appointments {
-		if matchesBookingSlot(slot, fresh) {
+		if watch.DoctorRules.Allows(fresh.DoctorID) && matchesBookingSlot(slot, fresh) {
 			visit, existing, err := r.bookSlot(ctx, user, watch, slot, fresh, client, state, false)
 			return visit, existing, r.recordPasswordAccessFailure(ctx, state, account, err)
 		}

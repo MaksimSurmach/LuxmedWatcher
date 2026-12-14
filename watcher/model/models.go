@@ -154,6 +154,7 @@ type Watch struct {
 	DoctorID             *int
 	DoctorName           string
 	DoctorMode           DoctorMode
+	DoctorRules          DoctorRules
 	FacilityMode         FacilityMode
 	FacilityIDs          []int
 	FacilityNames        []string

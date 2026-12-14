@@ -166,7 +166,7 @@ func selectionModes(w model.Watch) (model.DoctorMode, model.FacilityMode) {
 func ValidFilters(w model.Watch, minimum time.Duration, now time.Time) bool {
 	if w.CityID <= 0 || w.ServiceID <= 0 || w.DoctorID != nil && *w.DoctorID <= 0 ||
 		w.CheckIntervalSeconds < 60 || w.CheckIntervalSeconds > 86400 || time.Duration(w.CheckIntervalSeconds)*time.Second < minimum ||
-		len(w.FacilityIDs) > 30 || len(w.TimeWindows) > 7 {
+		!w.DoctorRules.Valid(w.DoctorID) || len(w.FacilityIDs) > 30 || len(w.TimeWindows) > 7 {
 		return false
 	}
 	// A contradictory selector must never broaden a provider query.

@@ -168,3 +168,18 @@ func (s *Session) listSlots(ctx context.Context, eventID int64, q SlotQuery) (Sl
 	}
 	return page, nil
 }
+
+// Place returns map links for an owned, visible appointment without contacting external services.
+func (s *Session) Place(ctx context.Context, id int64) (model.Place, error) {
+	ctx, user, done, err := s.begin(ctx)
+	if err != nil {
+		return model.Place{}, err
+	}
+	defer done()
+	history := History{Source: s.h.DB, UserID: user.ID, AsOf: time.Now()}
+	item, err := history.Slot(ctx, id)
+	if err != nil {
+		return model.Place{}, err
+	}
+	return item.Place(nil), nil
+}
