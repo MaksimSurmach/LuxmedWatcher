@@ -452,7 +452,7 @@
       "Every figure (date, time, count) is set in Azeret Mono (\"Figures\"); all words are system sans.",
       "Soft two-layer shadows lift stock off paper; there are no borders on coupons and cards.",
       "One status line pattern everywhere: an 8px dot aligned to the first text line, then muted words.",
-      "Three surfaces, one token set: the dashboard, the sign-in page and the remote viewer repeat the same custom properties; light and dark switch by `prefers-color-scheme`."
+      "The dashboard and sign-in viewer share light and dark roles. The device preference overrides the Telegram or system scheme. The embedded viewer follows its parent."
     ],
     "rules": [
       {

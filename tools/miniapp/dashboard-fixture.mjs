@@ -15,7 +15,8 @@ before(async () => { browser = await chromium.launch({ chromiumSandbox: true });
 after(async () => { await browser?.close(); });
 
 export async function dashboardPage(t, locale = 'en', telegram = false, start = '') {
-  const page = await browser.newPage({ viewport: { width: 320, height: 720 } });
+  const context = await browser.newContext({ viewport: { width: 320, height: 720 } });
+  const page = await context.newPage();
   page.setDefaultTimeout(3000);
   const errors = [];
   const calls = [];
@@ -35,17 +36,22 @@ export async function dashboardPage(t, locale = 'en', telegram = false, start = 
     'link-telegram': () => ({ proof }),
   };
   t.after(async () => {
-    await page.close();
+    await context.close();
     assert.deepEqual(errors, []);
   });
   page.on('pageerror', e => errors.push(e.message));
   await page.addInitScript(([tg, start]) => {
     if (tg) window.Telegram = { WebApp: { initData: 'fixture', initDataUnsafe: { start_param: start },
       BackButton: { show() {}, hide() {}, onClick(fn) { window.tgBack = fn; }, offClick() { delete window.tgBack; } },
+      colorScheme: 'dark',
+      onEvent(name, fn) { if (name === 'themeChanged') window.changeTheme = fn; },
+      setHeaderColor(color) { window.headerColor = color; },
+      setBackgroundColor(color) { window.backgroundColor = color; },
+      setBottomBarColor(color) { window.barColor = color; },
       ready() {}, expand() {} } };
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: value => { window.copied = value; } } });
   }, [telegram, start]);
-  await page.route('**/*', async route => {
+  await context.route('**/*', async route => {
     const req = route.request();
     const url = new URL(req.url());
     if (url.origin !== 'https://watcher.test' || /\/id\b|\/link\b(?!-telegram)|A{26}/.test(decodeURIComponent(url.href))) {
@@ -55,7 +61,7 @@ export async function dashboardPage(t, locale = 'en', telegram = false, start = 
     const path = url.pathname;
     if (path === '/i18n.js') return route.fulfill({ contentType: 'text/javascript', body: 'export default ' + JSON.stringify(words) });
     if (!path.startsWith('/api/dashboard/')) {
-      const file = path === '/app' || path === '/mini' ? '/dashboard.html' : path;
+      const file = path === '/app' || path === '/mini' ? '/dashboard.html' : path === '/' ? '/index.html' : path;
       return route.fulfill({ path: new URL('./web' + file, import.meta.url).pathname });
     }
     const action = path.slice('/api/dashboard/'.length);

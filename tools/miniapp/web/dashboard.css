@@ -1,5 +1,4 @@
-/* Mint schedule: light mint background, white surfaces, system font and tabular figures.
-   Token names are shared with loading.css; dark themes keep the same roles. */
+/* Mint Schedule. Color roles also cover loading and native controls. */
 :root {
   color-scheme: light;
   --paper: #f3faf9;
@@ -23,6 +22,32 @@
   --act: #007b73;
   --act-ink: #ffffff;
   --shadow: 0 1px 2px rgb(20 56 74 / .05);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #0d1b20;
+  --stock: #14282e;
+  --ink: #e3f4f1;
+  --text: #d5e9e6;
+  --muted: #abc6c5;
+  --perf: #2a464b;
+  --line: #3f6061;
+  --tint: #173437;
+  --selected: #16403e;
+  --slot: #194741;
+  --slot-ink: #a1f4df;
+  --red: #ff9b8f;
+  --red-wash: #3a2220;
+  --carbon: #6fd8ca;
+  --ok: #6fd8ca;
+  --ok-wash: #16403e;
+  --warn: #f3b27a;
+  --warn-wash: #3a2a1a;
+  --act: #5bdbc7;
+  --act-ink: #04211f;
+  --shadow: none;
+}
+:root {
   --figures: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --gutter: max(16px, env(safe-area-inset-left, 0px));
   --top: max(env(safe-area-inset-top, 0px), var(--tg-content-safe-area-inset-top, 0px));
@@ -36,22 +61,6 @@
   -webkit-font-smoothing: antialiased;
   accent-color: var(--act);
   caret-color: var(--act);
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --paper: #0e1a1d; --stock: #142427; --ink: #e3f4f1; --text: #d5e9e6; --muted: #9ab5b3;
-    --perf: #26403f; --line: #33504e; --tint: #17302e; --selected: #1a3a37; --slot: #1d3f3a; --slot-ink: #9cebdd;
-    --red: #ff9b8f; --red-wash: #3a2220; --carbon: #6fd8ca; --ok: #6fd8ca; --ok-wash: #1a3a37;
-    --warn: #f3b27a; --warn-wash: #3a2a1a; --act: #3cc2b4; --act-ink: #04211f; --shadow: none;
-  }
-}
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --paper: #0e1a1d; --stock: #142427; --ink: #e3f4f1; --text: #d5e9e6; --muted: #9ab5b3;
-  --perf: #26403f; --line: #33504e; --tint: #17302e; --selected: #1a3a37; --slot: #1d3f3a; --slot-ink: #9cebdd;
-  --red: #ff9b8f; --red-wash: #3a2220; --carbon: #6fd8ca; --ok: #6fd8ca; --ok-wash: #1a3a37;
-  --warn: #f3b27a; --warn-wash: #3a2a1a; --act: #3cc2b4; --act-ink: #04211f; --shadow: none;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -242,11 +251,11 @@ dialog .neighbours { display: grid; gap: 8px; margin: 0 22px 16px; }
 .step h2 { font-size: 1.35rem; font-weight: 750; }
 form, fieldset { min-width: 0; }
 .field { display: grid; gap: 6px; min-width: 0; font-size: .9rem; font-weight: 650; color: var(--ink); }
-input:not([type="checkbox"]), select {
+input:not([type="checkbox"], [type="radio"]), select {
   width: 100%; min-height: 44px; min-width: 0; padding: 8px 12px; border: 1px solid var(--perf); border-radius: 10px;
   background: var(--stock); color: var(--text); font-size: 1rem; font-weight: 400;
 }
-input:not([type="checkbox"]):focus-visible, select:focus-visible { border-color: var(--act); outline-offset: 0; }
+input:not([type="checkbox"], [type="radio"]):focus-visible, select:focus-visible { border-color: var(--act); outline-offset: 0; }
 input::placeholder { color: var(--muted); }
 input[type="checkbox"] { flex: none; width: 20px; height: 20px; }
 .group { display: grid; gap: 8px; }
@@ -362,3 +371,23 @@ details[open] > summary { margin-bottom: 8px; }
   color: var(--ink); font: 600 .95rem/1.6 ui-monospace, "SF Mono", Menlo, monospace; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all;
 }
 #telegram-proof [role="status"]:empty { display: none; }
+
+/* Device-only choice, independent of the account form's Save button. */
+.appearance { margin: 0; border: 0; padding: 0; min-width: 0; }
+.appearance legend { padding: 0 0 8px; font-size: .95rem; font-weight: 650; color: var(--ink); }
+.appearance > div { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.appearance label { cursor: pointer; position: relative; }
+.appearance input { position: absolute; inset: 0; margin: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.appearance label > span {
+  display: flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 2px;
+  min-height: 46px; height: 100%; font-size: .9rem; font-weight: 650; overflow-wrap: anywhere;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--stock); color: var(--muted);
+}
+.appearance input:checked + span { background: var(--selected); color: var(--carbon); border-color: var(--act); box-shadow: inset 0 0 0 1px var(--act); }
+.appearance input:focus-visible + span { outline: 2px solid var(--act); outline-offset: 2px; }
+@media (hover: hover) { .appearance label:hover > span { border-color: var(--act); } }
+@media (max-width: 480px) { .appearance label > span { flex-direction: column; gap: 3px; } }
+@media (forced-colors: active) {
+  .appearance input:checked + span { border: 3px double Highlight; }
+  .appearance input:focus-visible + span { outline-color: CanvasText; }
+}

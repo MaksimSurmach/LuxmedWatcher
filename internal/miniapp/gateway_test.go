@@ -288,7 +288,7 @@ func TestGatewayServesLocalizedPagesAndBundledDictionaries(t *testing.T) {
 	if err := json.Unmarshal(res.Body.Bytes()[len(prefix):], &dictionaries); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/features/schedule.js", "/features/schedule-model.js", "/features/schedule.css", "/features/", "/dashboard.html"} {
+	for _, path := range []string{"/theme.js", "/features/schedule.js", "/features/schedule-model.js", "/features/schedule.css", "/features/", "/dashboard.html"} {
 		res := httptest.NewRecorder()
 		handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, path, nil))
 		want := http.StatusOK

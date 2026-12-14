@@ -13,6 +13,9 @@ document.documentElement.dataset.shell = telegramLaunch ? 'telegram' : 'browser'
 const portal = 'https://portalpacjenta.luxmed.pl/PatientPortal/NewPortal/Page/Reservation';
 const referralsPortal = 'https://portalpacjenta.luxmed.pl/PatientPortal/NewPortal/Page/Referrals';
 const icons = {
+  auto: '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/>',
+  light: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
+  dark: '<path d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   link: '<path d="M7.5 16.5l9-9M9.5 7.5h7v7"/>',
   back: '<path d="M14.5 6 8.5 12l6 6"/>',
@@ -1160,6 +1163,12 @@ function notificationsScreen(id) {
 async function settingsScreen(id) {
   show(titleFor('settings'), `<div class="stack">
     ${accountSection()}
+    <fieldset class="appearance">
+      <legend>${text('settings.theme')}</legend>
+      <div>${['auto', 'light', 'dark'].map(mode => `
+        <label><input type="radio" name="theme" value="${mode}" ${document.documentElement.dataset.appearance === mode ? 'checked' : ''}>
+          <span>${icon(mode)}${text('settings.theme_' + mode)}</span></label>`).join('')}</div>
+    </fieldset>
     <form class="stack" id="preferences">
       <section class="card stack" aria-labelledby="preferences-heading">
         <h2 id="preferences-heading">${text('settings.preferences')}</h2>
@@ -1185,6 +1194,9 @@ async function settingsScreen(id) {
   const panel = main.querySelector('#channels');
   if (panel) mountChannels(panel, id);
   if (webSession) addSignOut(main.querySelector(':scope > .stack'));
+  const appearance = main.querySelector('.appearance');
+  if (window.watcherTheme) appearance.onchange = event => window.watcherTheme.choose(event.target.value);
+  else appearance.hidden = true;
   const form = main.querySelector('#preferences');
   const ratingSwitches = { Enabled: form.elements.ratings, ZnanyLekarz: form.elements.znany };
   const syncRatings = () => { form.elements.znany.disabled = !form.elements.ratings.checked; };
@@ -1965,23 +1977,6 @@ function addSignOut(parent) {
 
 telegram?.expand();
 telegram?.enableVerticalSwipes?.();
-
-// Telegram supplies its own light or dark scheme; the browser follows the system.
-function applyTelegramTheme() {
-  if (!telegramLaunch || !telegram) return;
-  if (['light', 'dark'].includes(telegram.colorScheme)) document.documentElement.dataset.theme = telegram.colorScheme;
-  const color = getComputedStyle(document.documentElement).getPropertyValue('--paper').trim();
-  if (!/^#[0-9a-f]{6}$/i.test(color)) return;
-  try {
-    telegram.setHeaderColor?.(color);
-    telegram.setBackgroundColor?.(color);
-    telegram.setBottomBarColor?.(color);
-  } catch {
-    // Older clients accept only theme keys; their default colors still work.
-  }
-}
-applyTelegramTheme();
-telegram?.onEvent?.('themeChanged', applyTelegramTheme);
 
 // Back closes the topmost dialog first, then a nested screen, then returns to Searches.
 function syncBack() {

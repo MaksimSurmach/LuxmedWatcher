@@ -1,7 +1,7 @@
 /* Remote LUX MED sign-in, in the Ticket Wallet world of the dashboard: warm paper, white stock, navy ink.
    main[data-phase] is intro | connecting | live | closed. */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --paper: #f3f1ec; --stock: #ffffff; --ink: #1f2f57; --text: #27304a; --muted: #5f6884; --perf: #d7dbe5;
   --line: #c9cfdc; --tint: #e8ebf3; --red: #b8392f; --red-wash: #f8e9e6; --ok: #2f7a59; --ok-wash: #e3f1ea;
   --act: #1f2f57; --act-ink: #ffffff;
@@ -12,12 +12,11 @@
   accent-color: var(--ink);
   -webkit-font-smoothing: antialiased;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #11141c; --stock: #1a1f2c; --ink: #dfe5f5; --text: #d3d9e8; --muted: #98a1b8; --perf: #2b3245;
-    --line: #3a4258; --tint: #252c3e; --red: #f08a7e; --red-wash: #3a2224; --ok: #7ccfa6; --ok-wash: #1d3429; --act: #dfe5f5; --act-ink: #11141c;
-    --shadow: 0 1px 2px rgb(0 0 0 / .3), 0 8px 22px rgb(0 0 0 / .25);
-  }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #11141c; --stock: #1a1f2c; --ink: #dfe5f5; --text: #d3d9e8; --muted: #98a1b8; --perf: #2b3245;
+  --line: #3a4258; --tint: #252c3e; --red: #f08a7e; --red-wash: #3a2224; --ok: #7ccfa6; --ok-wash: #1d3429; --act: #dfe5f5; --act-ink: #11141c;
+  --shadow: 0 1px 2px rgb(0 0 0 / .3), 0 8px 22px rgb(0 0 0 / .25);
 }
 
 * { box-sizing: border-box; }

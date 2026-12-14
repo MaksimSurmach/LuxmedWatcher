@@ -1,8 +1,22 @@
 # Расписание · проверка реализации
 
-14 декабря 2026. Проверенная ревизия приложения `9f949a37d036b9c66822cd4727dd4fc6f87edfe4`. [Утверждённый вариант №2](mint-schedule.md) и фактические снимки ниже разделены. На снимках только вымышленные данные.
+14 декабря 2026. Исходная проверка русской версии на ревизии `9f949a37d036b9c66822cd4727dd4fc6f87edfe4`. [Утверждённый вариант №2](mint-schedule.md) и фактические снимки ниже разделены. На снимках только вымышленные данные.
 
 [Десктоп](mint-schedule/verified/desktop.png) · [Мобильный веб](mint-schedule/verified/mobile.png) · [Telegram](mint-schedule/verified/telegram.png) · [Подтверждение](mint-schedule/verified/mobile-confirm.png)
+
+## Польский интерфейс
+
+В «Ustawienia» выберите «Motyw na tym urządzeniu». Режим Auto повторяет тему Telegram в Mini App и системную тему в браузере. Jasny и Ciemny применяются сразу. Выбор сохраняется локально в браузере или WebView. Если хранилище недоступно, выбор действует до перезагрузки. Сохранение настроек аккаунта не требуется.
+
+| Экран | Jasny | Ciemny |
+| --- | --- | --- |
+| Десктоп | [Светлая](mint-schedule/verified/pl/pl-light-desktop.png) | [Тёмная](mint-schedule/verified/pl/pl-dark-desktop.png) |
+| Мобильный веб | [Светлая](mint-schedule/verified/pl/pl-light-mobile.png) | [Тёмная](mint-schedule/verified/pl/pl-dark-mobile.png) |
+| Telegram | [Светлая](mint-schedule/verified/pl/pl-light-telegram.png) | [Тёмная](mint-schedule/verified/pl/pl-dark-telegram.png) |
+| Подтверждение записи | [Светлая](mint-schedule/verified/pl/pl-light-mobile-confirm.png) | [Тёмная](mint-schedule/verified/pl/pl-dark-mobile-confirm.png) |
+| Настройки | [Светлая](mint-schedule/verified/pl/pl-light-mobile-settings.png) | [Тёмная](mint-schedule/verified/pl/pl-dark-mobile-settings.png) |
+
+Снимки сделаны в Chromium через Go-шлюз с изолированной SQLite и тестовыми данными. Для Telegram использована имитация WebApp. Десктоп снят при 1440 × 900, остальные экраны при 390 × 844.
 
 ## Что изменилось относительно плана
 

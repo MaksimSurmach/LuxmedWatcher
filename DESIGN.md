@@ -41,7 +41,7 @@ typography:
 
 | Surface | Layout |
 | --- | --- |
-| Desktop | White header, 1270px maximum width, 287px search list, 22px gap. Reduce the list to 238px at 1150px. |
+| Desktop | Surface-colored header, 1270px maximum width, 287px search list, 22px gap. Reduce the list to 238px at 1150px. |
 | Compact web | Replace the list with a service selector at 930px. At 760px use a 2 × 2 filter grid, times below the provider and bottom navigation. |
 | Telegram | Use the compact schedule with a shorter header, safe insets, three destinations and native Back handling. |
 | Remote sign-in | Keep the viewer at `/` visually separate. Warm paper, white cards and navy actions. Preserve canvas focus, zoom and connection states. |
@@ -50,5 +50,7 @@ typography:
 
 Use system fonts, 31/25px page headings, 21/18px search headings, 16px times and 13–14px secondary labels.
 Use 16/13px panel radii, 10px control radii and at least 44px touch targets. Wrap long names and addresses.
-Use the light palette above and corresponding dark roles. Pair each state with text and a symbol. Keep keyboard focus visible, restore it after dialogs, and leave the final action clear of fixed navigation.
+The device theme picker applies immediately. Auto follows Telegram in the Mini App and the system in a browser. Keep the sign-in viewer in the same mode with its own palette.
+Dark Mint uses a #0d1b20 background, #14282e surfaces, #d5e9e6 text and #5bdbc7 actions. Time buttons use #a1f4df text on #194741.
+Pair each state with text and a symbol. Keep keyboard focus visible, restore it after dialogs, and leave the final action clear of fixed navigation.
 Refresh quietly. Preserve the user's selection and do not move a booking target under the pointer. Mark old results when disconnected and prevent booking until a fresh response arrives.

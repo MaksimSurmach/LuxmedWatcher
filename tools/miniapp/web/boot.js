@@ -16,6 +16,7 @@ try {
       document.head.append(sdk);
     });
   }
+  window.watcherTheme?.connect(window.Telegram?.WebApp);
   window.Telegram?.WebApp?.ready();
   if (boot.dataset.entry === 'dashboard') {
     const { ready } = await import('/dashboard.js');

@@ -371,3 +371,122 @@ test('A late session warning also blocks an already open booking sheet', async t
   await page.locator('#booking[open]').waitFor({ state: 'detached' });
   assert.equal(calls.some(c => c.action === 'book'), false);
 });
+
+async function openAppearance(page) {
+  await page.locator('[data-tab=settings]:visible').first().click();
+  await page.locator('.appearance').waitFor();
+}
+
+async function expectScheme(page, mode, scheme) {
+  await page.locator(`html[data-appearance="${mode}"][data-theme="${scheme}"]`).waitFor();
+  const actual = await page.evaluate(() => {
+    const css = getComputedStyle(document.documentElement);
+    return [css.colorScheme, css.getPropertyValue('--paper').trim(), document.querySelector('meta[name=theme-color]').content];
+  });
+  const color = scheme === 'dark' ? '#0d1b20' : '#f3faf9';
+  assert.deepEqual(actual, [scheme, color, color]);
+}
+
+test('Theme is immediate, keyboard accessible, local and restored before dashboard data', async t => {
+  const { page, open, calls, handlers } = await setup(t, { locale: 'pl' });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await open();
+  await expectScheme(page, 'auto', 'dark');
+  await openAppearance(page);
+  await page.getByRole('radio', { name: 'Auto' }).focus();
+  await page.keyboard.press('ArrowRight');
+  await expectScheme(page, 'light', 'light');
+  await page.getByRole('radio', { name: 'Ciemny' }).check();
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expectScheme(page, 'dark', 'dark');
+  assert.equal(calls.some(c => c.action === 'settings'), false);
+  const load = handlers.load;
+  let schemeAtLoad;
+  handlers.load = async () => {
+    schemeAtLoad = await page.evaluate(() => document.documentElement.dataset.theme);
+    return load();
+  };
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expectScheme(page, 'dark', 'dark');
+  await openAppearance(page);
+  assert.equal(schemeAtLoad, 'dark');
+  assert.ok(await page.getByRole('radio', { name: 'Ciemny' }).isChecked());
+  await page.getByRole('radio', { name: 'Auto' }).check();
+  await expectScheme(page, 'auto', 'light');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expectScheme(page, 'auto', 'dark');
+});
+
+test('Auto follows Telegram, a manual choice also colors its bars', async t => {
+  const { page, open } = await setup(t, { telegram: true });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await open();
+  await expectScheme(page, 'auto', 'dark');
+  await openAppearance(page);
+  await page.getByRole('radio', { name: 'Light' }).check();
+  await page.evaluate(() => window.changeTheme());
+  await expectScheme(page, 'light', 'light');
+  assert.deepEqual(await page.evaluate(() => [window.headerColor, window.backgroundColor, window.barColor]),
+    ['#f3faf9', '#f3faf9', '#f3faf9']);
+  await page.getByRole('radio', { name: 'Auto' }).check();
+  await expectScheme(page, 'auto', 'dark');
+  await page.evaluate(() => { window.Telegram.WebApp.colorScheme = 'light'; window.changeTheme(); });
+  await expectScheme(page, 'auto', 'light');
+});
+
+test('Disabled storage leaves a usable theme picker', async t => {
+  const { page, open } = await setup(t);
+  await page.addInitScript(() => Object.defineProperty(window, 'localStorage', {
+    get() { throw new DOMException('Unavailable', 'SecurityError'); },
+  }));
+  await open();
+  await openAppearance(page);
+  await page.getByRole('radio', { name: 'Dark' }).check();
+  await expectScheme(page, 'dark', 'dark');
+});
+
+test('Embedded sign-in inherits the live Telegram scheme before loading the viewer', async t => {
+  const { page, open } = await setup(t, { telegram: true });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await open();
+  // Only serve the viewer shell. No sign-in session or provider is needed.
+  await page.route('**/boot.js', route => route.fulfill({ contentType: 'text/javascript', body: '' }));
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe');
+    frame.loginSession = {};
+    frame.src = '/index.html';
+    document.body.append(frame);
+  });
+  const viewer = page.frameLocator('iframe');
+  await viewer.locator('html[data-theme=dark]').waitFor();
+  await page.evaluate(() => { window.Telegram.WebApp.colorScheme = 'light'; window.changeTheme(); });
+  await viewer.locator('html[data-theme=light]').waitFor();
+});
+
+test('Telegram loading screen uses a valid background hint before SDK startup', async t => {
+  const { page } = await setup(t);
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.route('**/boot.js', route => route.fulfill({ contentType: 'text/javascript', body: '' }));
+  for (const [hint, mode] of [['{"bg_color":"#121212"}', 'dark'], ['invalid', 'light']]) {
+    const hash = new URLSearchParams({ tgWebAppData: 'fixture', tgWebAppThemeParams: hint });
+    await page.goto('https://watcher.test/mini?case=' + mode + '#' + hash);
+    await expectScheme(page, 'auto', mode);
+  }
+});
+
+test('Standalone viewer restores the choice before boot and follows another tab', async t => {
+  const { page, open } = await setup(t);
+  await open();
+  await openAppearance(page);
+  await page.getByRole('radio', { name: 'Dark' }).check();
+  const viewer = await page.context().newPage();
+  await viewer.emulateMedia({ colorScheme: 'light' });
+  await viewer.route('**/boot.js', route => route.fulfill({ contentType: 'text/javascript',
+    body: 'window.initialTheme = document.documentElement.dataset.theme;' }));
+  await viewer.goto('https://watcher.test/');
+  assert.equal(await viewer.evaluate(() => window.initialTheme), 'dark');
+  await page.getByRole('radio', { name: 'Light' }).check();
+  await viewer.locator('html[data-theme=light]').waitFor({ timeout: 3000 });
+  await viewer.evaluate(() => localStorage.clear());
+  await page.locator('.appearance input[value=auto]:checked').waitFor();
+});
