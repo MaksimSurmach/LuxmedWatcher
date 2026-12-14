@@ -1,25 +1,33 @@
 # Deployment
 
-The watcher ships as one Docker image that runs the Go watcher and, by default,
-a headless Chromium worker for LuxMed browser sessions in the same container.
-A separate browser container remains available.
+The default image includes the Go watcher, MCP, the web gateway and Chromium.
+Compose builds it once. Pick a layout based on which clients need access.
 
-| Image target | Contents | Default `LUXMED_BROWSER_MODE` |
+| Clients | Containers | What runs |
 | --- | --- | --- |
-| default (last stage) | `luxmed-watcher`, `luxmed-mcp`, Node 24, Playwright Chromium headless shell, worker | `builtin` |
-| `slim` (`--target slim`, release tags `*-slim`) | `luxmed-watcher`, `luxmed-mcp` on Alpine | `external` |
+| Telegram bot only | 1 | Watcher and bot. The unused browser worker stays off. |
+| Web, Mini App or both | 2 | Watcher with the built-in worker, plus the same image running `miniapp` |
+| Separate browser (optional) | 3 | Watcher and gateway share the slim image. A separate worker owns its profiles. |
 
-Both run as uid/gid `10001` under `tini`, with `/app/data` as the data volume
-and `luxmed-entrypoint` (`deploy/container/entrypoint.sh`) as the entrypoint.
+The full image bundles Node 24 and Playwright's Chromium headless shell.
+`--target slim` (release tags `*-slim`) keeps all three Go commands and UI files
+on Alpine without Node or Chromium. Both targets use `tini` and
+`luxmed-entrypoint`. The watcher runs as uid/gid 10001 and owns `/app/data`.
 
 ## Modes
 
-### Built-in browser (default)
+### Bot only
 
 ```sh
-cp .env.example .env   # fill in APP_MASTER_KEY etc.
+cp .env.example .env   # fill in APP_MASTER_KEY and Telegram settings
 docker compose up -d --build
 ```
+
+With no Mini App origin, the full image starts the watcher directly.
+Explicit `LUXMED_BROWSER_MODE` settings take precedence. Set it to `builtin`
+if a custom deployment relies on the bundled worker without the gateway.
+
+### Built-in browser
 
 The entrypoint starts the worker (`node /opt/luxmed-browser/shared-server.mjs`)
 on `127.0.0.1:8091` (API) and `127.0.0.1:8092` (viewer), waits up to
@@ -42,18 +50,23 @@ numeric profile keys in `LUXMED_BROWSER_ACCOUNT_IDS` (falls back to
 docker compose -f docker-compose.yml -f compose.miniapp.yml up -d --build
 ```
 
-Serve `/app` (browser), `/mini` (Telegram), `/features/*` and the existing
-viewer and API paths on the same HTTPS origin. Forward to the gateway on
-8090. Keep the dashboard listener private. The gateway image contains the
-static files and serves an explicit allowlist. No frontend build or Node
-server is needed.
+For a local build, both services use the project image. For a prebuilt
+release, set `LUXMED_IMAGE` to the complete image reference including its
+digest, pull it with `docker pull "$LUXMED_IMAGE"`, then replace `--build`
+with `--no-build`. Roll back both services using the previous digest.
+The earlier standalone `tools/miniapp/Dockerfile` is retired.
 
-For a staged upgrade install the watcher with the schedule endpoint first.
-Keep the bot on the old link until the gateway serves both paths, or route
-`/mini` internally to `/app` on the old gateway during the transition. Verify
-the OIDC callback still lands on `/app`. For rollback keep that rewrite
-for existing chat buttons and restore the previous gateway and bot together.
-Keep the same database, profiles and booking journal.
+Forward the HTTPS origin, including WebSocket upgrades, to port 19090 on
+loopback (gateway port 8090). Use `/app` for the browser and `/mini` for
+Telegram. Keep the dashboard API and worker ports private. The gateway runs
+as UID 65532 with a read-only filesystem, no database volume, no bot token
+and no OIDC client or session secret. It serves an allowlist from
+`/opt/miniapp`. The UI needs no build step or separate Node server.
+
+Before changing an existing deployment, check the volume names below.
+The external and built-in configurations use different volume names.
+Changing the Compose files alone does not move a database or profiles.
+Keep the previous image, volume and encryption key for rollback.
 
 The gateway (`miniapp-agent`) reaches the built-in worker at
 `http://luxmed-watcher:8091` and `http://luxmed-watcher:8092/vnc`. For that the
@@ -62,9 +75,12 @@ watcher sets `LUXMED_BROWSER_LISTEN_HOST=0.0.0.0` inside its container; ports
 `LUXMED_WORKER_KEY` (32-byte hex, e.g. `openssl rand -hex 32`) shared by both
 services; the entrypoint and Compose refuse to start without it.
 
-`LUXMED_BOT_ID` and `ADMIN_TELEGRAM_IDS` are optional for the gateway. Optional
-OIDC web sign-in settings (`LUXMED_WEB_OIDC_*`, `LUXMED_WEB_SESSION_*`,
-`WATCHER_IDENTITIES`) are passed through when set.
+Set a separate `LUXMED_INTERNAL_KEY` (32-byte hex) for gateway tickets.
+Set `LUXMED_BOT_ID` for Telegram and configure the bot token on the watcher.
+For web-only access, use [OIDC and a profile assignment](WEB_AUTH.md).
+Each profile must appear in `LUXMED_BROWSER_ACCOUNT_IDS` or the admin fallback.
+Keep secrets in the watcher's `.env`. Compose also reads shared routing values
+from the shell or `--env-file`.
 
 ### External browser container
 
@@ -105,7 +121,7 @@ to it. Any other command runs directly without the browser, for example
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `LUXMED_BROWSER_MODE` | `builtin` (full), `external` (slim) | `builtin`, `external` or `off` |
+| `LUXMED_BROWSER_MODE` | `builtin` with full + Mini App, otherwise `external` | `builtin`, `external` or `off` |
 | `LUXMED_BROWSER_SHARED` | `1` with the Mini App, otherwise unset | Route accounts to the shared worker |
 | `LUXMED_BROWSER_ACCOUNT_IDS` | `ADMIN_TELEGRAM_IDS` | Numeric browser profile keys served by the worker |
 | `LUXMED_WORKER_KEY` | random per container (loopback only) | 32-byte hex worker bearer key; required for non-loopback listeners and the gateway |
@@ -147,7 +163,7 @@ read-only in `/ms-playwright` inside the image and are not persisted.
 
 `luxmed-healthcheck` (Docker `HEALTHCHECK` and Compose `healthcheck`) checks the
 watcher's `/healthz` on the `HEALTH_ADDR` port and, in builtin mode, the
-worker's `/healthz`. It uses curl, wget or Node, whichever exists.
+worker's `/healthz`. The gateway probe requests `/app`. It uses curl, wget or Node, whichever exists.
 
 SIGTERM/SIGINT stop both processes; if either exits, the entrypoint stops the
 other (SIGTERM, then SIGKILL after `LUXMED_STOP_GRACE_SECONDS`) and exits with

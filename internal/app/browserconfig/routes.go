@@ -1,21 +1,32 @@
-package luxmed
+// Package browserconfig resolves profile routes for both host commands.
+package browserconfig
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
-	"net/url"
+	"os"
 	"strconv"
 	"strings"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 )
 
-// BrowserRoute points to both services of one dedicated Chromium worker.
-type BrowserRoute = viewer.Route
+// FromEnv returns nil for the legacy single-worker or no-browser modes.
+func FromEnv() (map[int64]viewer.Route, error) {
+	raw := strings.TrimSpace(os.Getenv("LUXMED_BROWSER_ROUTES"))
+	if os.Getenv("LUXMED_BROWSER_SHARED") != "1" {
+		return dedicated(raw)
+	}
+	if raw != "" {
+		return nil, errors.New("shared workers take account IDs from LUXMED_BROWSER_ACCOUNT_IDS")
+	}
+	return shared(strings.TrimSpace(os.Getenv("LUXMED_BROWSER_API_URL")), os.Getenv("LUXMED_BROWSER_VIEWER_URL"),
+		cmp.Or(os.Getenv("LUXMED_BROWSER_ACCOUNT_IDS"), os.Getenv("ADMIN_TELEGRAM_IDS")))
+}
 
-func ParseBrowserRoutes(raw string) (map[int64]BrowserRoute, error) {
-	raw = strings.TrimSpace(raw)
+func dedicated(raw string) (map[int64]viewer.Route, error) {
 	if raw == "" {
 		return nil, nil
 	}
@@ -26,7 +37,7 @@ func ParseBrowserRoutes(raw string) (map[int64]BrowserRoute, error) {
 	if err != nil || token != json.Delim('{') {
 		return nil, invalid
 	}
-	routes := make(map[int64]BrowserRoute)
+	routes := make(map[int64]viewer.Route)
 	used := make(map[string]bool)
 	for dec.More() {
 		token, err := dec.Token()
@@ -38,16 +49,16 @@ func ParseBrowserRoutes(raw string) (map[int64]BrowserRoute, error) {
 		if _, duplicate := routes[id]; duplicate {
 			return nil, invalid
 		}
-		var route BrowserRoute
+		var route viewer.Route
 		if err := dec.Decode(&route); err != nil {
 			return nil, invalid
 		}
-		api, viewer := workerEndpoint(route.API, ""), workerEndpoint(route.Viewer, "/vnc")
-		if api == nil || viewer == nil || !strings.EqualFold(api.Hostname(), viewer.Hostname()) {
+		api, display := viewer.WorkerEndpoint(route.API, ""), viewer.WorkerEndpoint(route.Viewer, "/vnc")
+		if api == nil || display == nil || !strings.EqualFold(api.Hostname(), display.Hostname()) {
 			return nil, invalid
 		}
 		host := strings.ToLower(api.Hostname())
-		if api.Port() == viewer.Port() || used[host] {
+		if api.Port() == display.Port() || used[host] {
 			return nil, invalid
 		}
 		used[host] = true
@@ -62,22 +73,11 @@ func ParseBrowserRoutes(raw string) (map[int64]BrowserRoute, error) {
 	return routes, nil
 }
 
-func workerEndpoint(raw, path string) *url.URL {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "http" || u.Hostname() == "" || u.User != nil ||
-		u.Path != path || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
-		u.Port() == "" || strings.HasSuffix(u.Hostname(), ".") {
-		return nil
-	}
-	return u
-}
-
-// SharedBrowserRoutes maps each configured account to its own scope at a shared worker.
-func SharedBrowserRoutes(api, viewer, accountIDs string) (map[int64]BrowserRoute, error) {
-	if workerEndpoint(api, "") == nil || workerEndpoint(viewer, "/vnc") == nil {
+func shared(api, display, accountIDs string) (map[int64]viewer.Route, error) {
+	if viewer.WorkerEndpoint(api, "") == nil || viewer.WorkerEndpoint(display, "/vnc") == nil {
 		return nil, errors.New("invalid shared browser worker endpoints")
 	}
-	routes := make(map[int64]BrowserRoute)
+	routes := make(map[int64]viewer.Route)
 	for value := range strings.SplitSeq(accountIDs, ",") {
 		value = strings.TrimSpace(value)
 		id, err := strconv.ParseInt(value, 10, 64)
@@ -88,8 +88,8 @@ func SharedBrowserRoutes(api, viewer, accountIDs string) (map[int64]BrowserRoute
 			return nil, errors.New("duplicate shared browser account ID")
 		}
 		scope := "/accounts/" + value
-		routes[id] = BrowserRoute{
-			API: api + scope, Viewer: strings.TrimSuffix(viewer, "/vnc") + scope + "/vnc", Shared: true,
+		routes[id] = viewer.Route{
+			API: api + scope, Viewer: strings.TrimSuffix(display, "/vnc") + scope + "/vnc", Shared: true,
 		}
 	}
 	return routes, nil

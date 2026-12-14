@@ -1,6 +1,6 @@
 # LuxmedWatcher
 
-LuxmedWatcher checks appointment availability and coordinates bookings through the LuxMed patient portal. Use the [Go library](docs/CORE.md), [standalone web dashboard](docs/WEB_AUTH.md), Telegram, or a combination. The default [Docker image](docs/DEPLOYMENT.md) includes the watcher and its Chromium worker. The optional web gateway serves both the dashboard and the interactive sign-in viewer.
+LuxmedWatcher checks appointment availability and coordinates bookings through the LuxMed patient portal. Use the [Go library](docs/CORE.md), [standalone web dashboard](docs/WEB_AUTH.md), Telegram, or a combination. The default [Docker image](docs/DEPLOYMENT.md) includes the watcher and its Chromium worker. The bot alone uses one container and leaves the worker off. [Web and Telegram Mini App](docs/DEPLOYMENT.md#with-the-mini-app--web-gateway) use the same image in two containers so the public gateway has no database volume or bot token.
 
 **v0 database reset.** Start this version with an empty SQLite path or PostgreSQL schema and fresh browser profiles. Old databases are rejected. There is no automatic conversion or deletion. Keep the old volume and key for rollback.
 

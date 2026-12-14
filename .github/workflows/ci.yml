@@ -48,7 +48,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go list -deps ./watcher ./internal/bot ./internal/miniapp > "$RUNNER_TEMP/adapter-deps"
+          go list -deps ./watcher ./internal/bot ./internal/miniapp ./cmd/miniapp > "$RUNNER_TEMP/adapter-deps"
           if grep -E '/internal/(storage|luxmed)$|/adapters/znanylekarz$|modernc.org/sqlite|github.com/lib/pq' "$RUNNER_TEMP/adapter-deps"; then exit 1; fi
           go list -f '{{range .Imports}}{{println .}}{{end}}' ./internal/bot ./internal/miniapp > "$RUNNER_TEMP/direct-imports"
           if grep -E '/internal/(engine|scheduler)$' "$RUNNER_TEMP/direct-imports"; then exit 1; fi
@@ -74,6 +74,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+
+      - name: Test preview sessions
+        run: python3 -m unittest discover -s tools/miniapp/preview
 
       - name: Check container scripts
         run: |
@@ -147,7 +150,7 @@ jobs:
           cache-from: type=gha,scope=runtime-full
           cache-to: type=gha,mode=min,scope=runtime-full
 
-      - name: Build slim image (watcher only)
+      - name: Build slim image (without Chromium)
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -157,14 +160,6 @@ jobs:
           tags: luxmed-watcher:ci-slim
           cache-from: type=gha,scope=runtime-slim
           cache-to: type=gha,mode=min,scope=runtime-slim
-
-      - name: Build standalone gateway
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: tools/miniapp/Dockerfile
-          push: false
-          tags: luxmed-watcher:ci-gateway
 
       - name: Smoke test images
         run: |

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Container health probe for the watcher and, in builtin mode, the browser worker.
 #
-# Usage: luxmed-healthcheck [all|watcher|worker]
+# Usage: luxmed-healthcheck [all|watcher|worker|gateway]
 # Docker runs it with the container environment, so it derives every address
 # from the same variables and defaults as the entrypoint.
 set -u
@@ -52,14 +52,15 @@ check_worker() {
 case ${1:-all} in
 watcher) check_watcher ;;
 worker) check_worker ;;
+gateway) http_ok "http://127.0.0.1:8090/app" ;;
 all)
 	check_watcher || exit 1
-	if [ "${LUXMED_BROWSER_MODE:-builtin}" = builtin ]; then
+	if [ "${LUXMED_BROWSER_MODE:-${LUXMED_MINIAPP_URL:+builtin}}" = builtin ]; then
 		check_worker || exit 1
 	fi
 	;;
 *)
-	echo "usage: luxmed-healthcheck [all|watcher|worker]" >&2
+	echo "usage: luxmed-healthcheck [all|watcher|worker|gateway]" >&2
 	exit 2
 	;;
 esac

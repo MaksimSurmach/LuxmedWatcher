@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"log"
@@ -13,8 +12,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
+	"github.com/maksimsurmach/luxmed-watcher/internal/app/browserconfig"
 	"github.com/maksimsurmach/luxmed-watcher/internal/miniapp"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 	"github.com/maksimsurmach/luxmed-watcher/internal/webauth"
 )
 
@@ -22,23 +22,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	botID, _ := strconv.ParseInt(os.Getenv("LUXMED_BOT_ID"), 10, 64)
-	workers, err := luxmed.ParseBrowserRoutes(os.Getenv("LUXMED_BROWSER_ROUTES"))
+	workers, err := browserconfig.FromEnv()
 	if err != nil {
 		log.Fatal(err)
 	}
-	if os.Getenv("LUXMED_BROWSER_SHARED") == "1" {
-		if workers != nil {
-			log.Fatal("shared workers take account IDs from LUXMED_BROWSER_ACCOUNT_IDS")
-		}
-		workers, err = luxmed.SharedBrowserRoutes(os.Getenv("LUXMED_BROWSER_API_URL"), os.Getenv("LUXMED_BROWSER_VIEWER_URL"),
-			cmp.Or(os.Getenv("LUXMED_BROWSER_ACCOUNT_IDS"), os.Getenv("ADMIN_TELEGRAM_IDS")))
-		if err != nil {
-			log.Fatal(err)
-		}
-	}
 	if workers == nil {
 		ownerID, _ := strconv.ParseInt(strings.TrimSpace(os.Getenv("ADMIN_TELEGRAM_IDS")), 10, 64)
-		workers = map[int64]luxmed.BrowserRoute{
+		workers = map[int64]viewer.Route{
 			ownerID: {API: os.Getenv("LUXMED_BROWSER_API_URL"), Viewer: os.Getenv("LUXMED_BROWSER_VIEWER_URL")},
 		}
 	}
@@ -49,7 +39,7 @@ func main() {
 		TicketKey:    strings.TrimSpace(os.Getenv("LUXMED_INTERNAL_KEY")),
 		WorkerKey:    strings.TrimSpace(os.Getenv("LUXMED_WORKER_KEY")),
 		WebAuth:      webauth.EnabledFromEnv(),
-	}, os.DirFS("/app/web"), os.DirFS("/app/vendor"))
+	}, os.DirFS("/opt/miniapp/web"), os.DirFS("/opt/miniapp/vendor"))
 	if err != nil {
 		log.Fatal(err)
 	}

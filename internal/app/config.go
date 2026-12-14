@@ -1,7 +1,6 @@
 package app
 
 import (
-	"cmp"
 	"encoding/base64"
 	"fmt"
 	"log/slog"
@@ -11,9 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/maksimsurmach/luxmed-watcher/internal/app/browserconfig"
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 )
 
 type Config struct {
@@ -35,7 +35,7 @@ type Config struct {
 	EnableRawLuxMedPayload bool
 	HealthAddr             string
 	BrowserAPIURL          string
-	BrowserRoutes          map[int64]luxmed.BrowserRoute
+	BrowserRoutes          map[int64]viewer.Route
 	BrowserWorkerKey       string
 	BrowserViewerURL       string
 	MiniAppURL             string
@@ -89,19 +89,12 @@ func LoadConfig() (Config, error) {
 		}
 	}
 
-	cfg.BrowserRoutes, err = luxmed.ParseBrowserRoutes(os.Getenv("LUXMED_BROWSER_ROUTES"))
+	cfg.BrowserRoutes, err = browserconfig.FromEnv()
 	if err != nil {
 		return Config{}, err
 	}
-	if os.Getenv("LUXMED_BROWSER_SHARED") == "1" {
-		if cfg.BrowserRoutes != nil || !security.ValidTicketKey(cfg.BrowserWorkerKey) {
-			return Config{}, fmt.Errorf("shared workers require LUXMED_WORKER_KEY and account IDs")
-		}
-		cfg.BrowserRoutes, err = luxmed.SharedBrowserRoutes(cfg.BrowserAPIURL, os.Getenv("LUXMED_BROWSER_VIEWER_URL"),
-			cmp.Or(os.Getenv("LUXMED_BROWSER_ACCOUNT_IDS"), os.Getenv("ADMIN_TELEGRAM_IDS")))
-		if err != nil {
-			return Config{}, err
-		}
+	if os.Getenv("LUXMED_BROWSER_SHARED") == "1" && !security.ValidTicketKey(cfg.BrowserWorkerKey) {
+		return Config{}, fmt.Errorf("shared workers require LUXMED_WORKER_KEY")
 	}
 	if cfg.BrowserRoutes == nil && cfg.BrowserAPIURL != "" && len(cfg.AdminTelegramIDs) != 1 {
 		return Config{}, fmt.Errorf("browser mode requires exactly one admin Telegram ID")

@@ -2,7 +2,7 @@
 # Container entrypoint for luxmed-watcher.
 #
 # LUXMED_BROWSER_MODE selects how the watcher reaches a browser:
-#   builtin   start the bundled Chromium worker next to the watcher (full image default)
+#   builtin   start the bundled Chromium worker next to the watcher (default with Mini App)
 #   external  run only the watcher; LUXMED_BROWSER_* point at a separate worker (slim default)
 #   off       run only the watcher with the shared-browser routing variables cleared
 #
@@ -40,10 +40,11 @@ if [ "$(id -u)" = 0 ] && [ "${LUXMED_ALLOW_ROOT:-0}" != 1 ]; then
 	die "refusing to run the watcher as root; run the container as a non-root user (the image default is uid 10001) or set LUXMED_ALLOW_ROOT=1"
 fi
 
-mode=${LUXMED_BROWSER_MODE:-builtin}
+# Without a gateway there is no route to a bundled worker.
+mode=${LUXMED_BROWSER_MODE:-${LUXMED_MINIAPP_URL:+builtin}}
 case $mode in
 builtin) ;;
-external) exec "$watcher_bin" "$@" ;;
+'' | external) exec "$watcher_bin" "$@" ;;
 off)
 	unset LUXMED_BROWSER_SHARED LUXMED_BROWSER_API_URL LUXMED_BROWSER_VIEWER_URL LUXMED_BROWSER_ROUTES
 	exec "$watcher_bin" "$@"
@@ -83,7 +84,7 @@ if [ -z "${LUXMED_BROWSER_SHARED:-}" ]; then
 	if [ -n "${LUXMED_MINIAPP_URL:-}" ] && [ -z "${LUXMED_BROWSER_ROUTES:-}" ]; then
 		export LUXMED_BROWSER_SHARED=1
 	else
-		log "LUXMED_MINIAPP_URL is not set; the built-in browser runs, but the watcher does not route accounts to it"
+		log "explicit builtin mode without shared routing"
 	fi
 fi
 if [ "${LUXMED_BROWSER_SHARED:-}" = 1 ]; then

@@ -62,7 +62,7 @@ start() {
 		LUXMED_BROWSER_CMD=\"node \$here/testdata/fake-worker.mjs\" \
 		LUXMED_HEALTHCHECK_BIN=\"\$bin/luxmed-healthcheck\" \
 		LUXMED_BROWSER_API_PORT=$port LUXMED_BROWSER_VIEWER_PORT=$((port + 1)) \
-		LUXMED_PROFILE_DIR=\"\$T/profiles\" LUXMED_STOP_GRACE_SECONDS=3 \
+		LUXMED_BROWSER_MODE=builtin LUXMED_PROFILE_DIR=\"\$T/profiles\" LUXMED_STOP_GRACE_SECONDS=3 \
 		$vars node \"\$here/testdata/launch.mjs\" \"\$T/pid\" \"\$T/code\" $shell \"\$entry\" \"\$@\"" \
 		>"$T/out" 2>&1 &
 	wait_for '[ -s "$T/pid" ]' || fail "supervisor did not start"
@@ -134,7 +134,7 @@ has_event "worker TERM"
 finish_case
 
 # --- Shared routing with the Mini App uses private loopback endpoints.
-start miniapp LUXMED_MINIAPP_URL=https://app.example -- luxmed-watcher
+start miniapp LUXMED_BROWSER_MODE= LUXMED_MINIAPP_URL=https://app.example -- luxmed-watcher
 started
 [ "$(field watcher shared)" = 1 ] || fail "shared routing not enabled"
 [ "$(field watcher api)" = "http://127.0.0.1:$port" ] || fail "api url: $(field watcher api)"
@@ -204,6 +204,11 @@ finish_case
 start passthrough -- echo direct-command
 expect_exit 0
 grep -qx direct-command "$T/out" || fail "command was not executed"
+finish_case
+
+start telegram-only LUXMED_BROWSER_MODE= LUXMED_BROWSER_CMD=/missing FAKE_WATCHER_EXIT_AFTER=0 -- luxmed-watcher
+expect_exit 0
+[ ! -e "$T/worker.env" ] || fail "started an unreachable worker"
 finish_case
 
 start external LUXMED_BROWSER_MODE=external LUXMED_BROWSER_SHARED=1 FAKE_WATCHER_EXIT_AFTER=0 FAKE_WATCHER_EXIT_CODE=4 -- luxmed-watcher

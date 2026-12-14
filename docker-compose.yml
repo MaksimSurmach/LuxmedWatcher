@@ -1,12 +1,10 @@
-# Default deployment: one container runs the watcher and its built-in headless
-# Chromium worker. The worker listens on loopback inside the container only.
-# See docs/DEPLOYMENT.md for the external-browser and Mini App variants.
+# The web overlay enables the bundled worker and starts a separate gateway.
 services:
   luxmed-watcher:
     build:
       context: .
     restart: unless-stopped
-    # LUXMED_BROWSER_MODE (builtin by default), LUXMED_BROWSER_ACCOUNT_IDS and the
+    # LUXMED_BROWSER_MODE, LUXMED_BROWSER_ACCOUNT_IDS and the
     # watcher settings come from .env; see .env.example and docs/DEPLOYMENT.md.
     env_file:
       - path: .env

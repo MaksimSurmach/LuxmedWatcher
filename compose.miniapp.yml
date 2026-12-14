@@ -4,20 +4,26 @@
 # so the worker listens on 0.0.0.0 inside the watcher container (never
 # published) and needs a fixed LUXMED_WORKER_KEY shared by both services.
 # With a separate browser container, add compose.browser.shared.yml LAST.
+x-routing: &routing
+  LUXMED_MINIAPP_URL: ${LUXMED_MINIAPP_URL:?Mini App HTTPS origin required}
+  LUXMED_BROWSER_ROUTES: ${LUXMED_BROWSER_ROUTES:-}
+  LUXMED_BROWSER_ACCOUNT_IDS: ${LUXMED_BROWSER_ACCOUNT_IDS:-}
+  LUXMED_WORKER_KEY: ${LUXMED_WORKER_KEY:?Browser worker key required (32-byte hex, shared with the gateway)}
+  LUXMED_INTERNAL_KEY: ${LUXMED_INTERNAL_KEY:-}
+  LUXMED_WEB_OIDC_ISSUER: ${LUXMED_WEB_OIDC_ISSUER:-}
+  ADMIN_TELEGRAM_IDS: ${ADMIN_TELEGRAM_IDS:-}
+
 services:
   luxmed-watcher:
+    image: &runtime ${LUXMED_IMAGE:-${COMPOSE_PROJECT_NAME}-luxmed-watcher}
+    pull_policy: never
     environment:
-      LUXMED_MINIAPP_URL: ${LUXMED_MINIAPP_URL:?Mini App HTTPS origin required}
+      <<: *routing
       LUXMED_MINIAPP_LINK: ${LUXMED_MINIAPP_LINK:-}
       LUXMED_MINIAPP_AGENT_URL: http://miniapp-agent:8093
-      LUXMED_BROWSER_ROUTES: ${LUXMED_BROWSER_ROUTES:-}
-      LUXMED_BROWSER_ACCOUNT_IDS: ${LUXMED_BROWSER_ACCOUNT_IDS:-}
       LUXMED_BROWSER_LISTEN_HOST: ${LUXMED_BROWSER_LISTEN_HOST:-0.0.0.0}
-      LUXMED_WORKER_KEY: ${LUXMED_WORKER_KEY:?Browser worker key required (32-byte hex, shared with the gateway)}
-      LUXMED_INTERNAL_KEY: ${LUXMED_INTERNAL_KEY:-}
       LUXMED_CONTROL_KEY: ${LUXMED_CONTROL_KEY:-}
       LUXMED_CONTROL_TELEGRAM_ID: ${LUXMED_CONTROL_TELEGRAM_ID:-}
-      LUXMED_WEB_OIDC_ISSUER: ${LUXMED_WEB_OIDC_ISSUER:-}
       LUXMED_WEB_OIDC_CLIENT_ID: ${LUXMED_WEB_OIDC_CLIENT_ID:-}
       LUXMED_WEB_OIDC_CLIENT_SECRET: ${LUXMED_WEB_OIDC_CLIENT_SECRET:-}
       LUXMED_WEB_OIDC_SCOPES: ${LUXMED_WEB_OIDC_SCOPES:-}
@@ -29,24 +35,23 @@ services:
       - miniapp-agent
 
   miniapp-agent:
-    build:
-      context: .
-      dockerfile: tools/miniapp/Dockerfile
-    init: true
+    image: *runtime
+    pull_policy: never
+    command: ["miniapp"]
+    working_dir: /opt/miniapp
+    user: "65532:65532"
+    tmpfs:
+      - /app/data:ro,mode=000
+    healthcheck:
+      test: ["CMD", "luxmed-healthcheck", "gateway"]
     restart: unless-stopped
     ports:
       - "${LUXMED_MINIAPP_BIND:-127.0.0.1}:19090:8090"
     environment:
-      LUXMED_MINIAPP_URL: ${LUXMED_MINIAPP_URL:?Mini App HTTPS origin required}
+      <<: *routing
       LUXMED_BOT_ID: ${LUXMED_BOT_ID:-0}
-      ADMIN_TELEGRAM_IDS: ${ADMIN_TELEGRAM_IDS:-}
       LUXMED_DASHBOARD_API_URL: http://luxmed-watcher:8080
-      LUXMED_BROWSER_ROUTES: ${LUXMED_BROWSER_ROUTES:-}
-      LUXMED_INTERNAL_KEY: ${LUXMED_INTERNAL_KEY:-}
-      LUXMED_WEB_OIDC_ISSUER: ${LUXMED_WEB_OIDC_ISSUER:-}
       LUXMED_BROWSER_SHARED: ${LUXMED_GATEWAY_BROWSER_SHARED:-1}
-      LUXMED_BROWSER_ACCOUNT_IDS: ${LUXMED_BROWSER_ACCOUNT_IDS:-}
-      LUXMED_WORKER_KEY: ${LUXMED_WORKER_KEY:?Browser worker key required (32-byte hex, shared with the gateway)}
       LUXMED_BROWSER_API_URL: ${LUXMED_GATEWAY_BROWSER_API_URL:-http://luxmed-watcher:8091}
       LUXMED_BROWSER_VIEWER_URL: ${LUXMED_GATEWAY_BROWSER_VIEWER_URL:-http://luxmed-watcher:8092/vnc}
       LUXMED_VIEWER_URL: ${LUXMED_VIEWER_URL:-http://localhost:18769}

@@ -2,7 +2,7 @@
 #
 # Targets:
 #   (default, last stage)  watcher + built-in headless Chromium worker, one container
-#   slim                    watcher only (Alpine); use with LUXMED_BROWSER_MODE=external
+#   slim                    without Chromium (Alpine); use with LUXMED_BROWSER_MODE=external
 #                           and a separate browser container, or without a browser
 #
 #   docker build -t luxmed-watcher .
@@ -16,24 +16,30 @@ COPY cmd ./cmd
 COPY internal ./internal
 COPY watcher ./watcher
 COPY adapters ./adapters
-RUN CGO_ENABLED=0 go build -trimpath -o /out/ ./cmd/luxmed-watcher ./cmd/luxmed-mcp
+RUN CGO_ENABLED=0 go build -trimpath -o /out/ ./cmd/luxmed-watcher ./cmd/luxmed-mcp ./cmd/miniapp
 
 FROM node:24-bookworm-slim AS browser-deps
 WORKDIR /deps
 COPY tools/browser-session/package.json tools/browser-session/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 
-# Watcher only, the pre-built-in-browser image.
+# Both targets run the same commands. The gateway needs no access to /app.
+FROM scratch AS bundle
+COPY --from=build /out/ /usr/local/bin/
+COPY --chmod=755 deploy/container/entrypoint.sh /usr/local/bin/luxmed-entrypoint
+COPY --chmod=755 deploy/container/healthcheck.sh /usr/local/bin/luxmed-healthcheck
+COPY --from=browser-deps /deps/node_modules/@novnc/novnc/core /opt/miniapp/vendor/core
+COPY --from=browser-deps /deps/node_modules/@novnc/novnc/vendor /opt/miniapp/vendor/vendor
+COPY tools/miniapp/web /opt/miniapp/web
+
+# External browser or no browser.
 FROM alpine:3.21 AS slim
 RUN apk add --no-cache ca-certificates tini \
     && addgroup -S -g 10001 luxmed \
     && adduser -S -D -H -u 10001 -G luxmed -h /app luxmed \
     && install -d -m 750 -o 10001 -g 10001 /app /app/data
 WORKDIR /app
-COPY --from=build /out/ /usr/local/bin/
-COPY deploy/container/entrypoint.sh /usr/local/bin/luxmed-entrypoint
-COPY deploy/container/healthcheck.sh /usr/local/bin/luxmed-healthcheck
-RUN chmod 755 /usr/local/bin/luxmed-entrypoint /usr/local/bin/luxmed-healthcheck
+COPY --from=bundle / /
 ENV LUXMED_BROWSER_MODE=external \
     HEALTH_ADDR=:8080
 USER 10001:10001
@@ -47,7 +53,6 @@ CMD ["luxmed-watcher"]
 FROM node:24-bookworm-slim AS full
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     NODE_ENV=production \
-    LUXMED_BROWSER_MODE=builtin \
     LUXMED_PROFILE_DIR=/app/data/browser-profiles \
     HEALTH_ADDR=:8080
 COPY --from=browser-deps /deps/node_modules /opt/luxmed-browser/node_modules
@@ -68,10 +73,7 @@ RUN apt-get update \
     && install -d -m 750 -o 10001 -g 10001 /app /app/data \
     && install -d -m 700 -o 10001 -g 10001 /app/data/browser-profiles
 WORKDIR /app
-COPY --from=build /out/ /usr/local/bin/
-COPY deploy/container/entrypoint.sh /usr/local/bin/luxmed-entrypoint
-COPY deploy/container/healthcheck.sh /usr/local/bin/luxmed-healthcheck
-RUN chmod 755 /usr/local/bin/luxmed-entrypoint /usr/local/bin/luxmed-healthcheck
+COPY --from=bundle / /
 USER 10001:10001
 VOLUME ["/app/data"]
 EXPOSE 8080

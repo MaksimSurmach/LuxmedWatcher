@@ -11,7 +11,10 @@ import (
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 )
+
+type BrowserRoute = viewer.Route
 
 type Browser struct {
 	api    string
@@ -34,7 +37,7 @@ func NewRoutedBrowser(id int64, route BrowserRoute, display, key string) (*Brows
 		return NewBrowser(route.API, display)
 	}
 	scope := "/accounts/" + strconv.FormatInt(id, 10)
-	endpoint := workerEndpoint(route.API, scope)
+	endpoint := viewer.WorkerEndpoint(route.API, scope)
 	if id <= 0 || endpoint == nil || !security.ValidTicketKey(key) {
 		return nil, errors.New("invalid shared browser worker")
 	}
