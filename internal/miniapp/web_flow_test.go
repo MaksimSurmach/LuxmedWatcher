@@ -209,10 +209,25 @@ func TestWebOwnerBooksThenLinksAndRevokesTelegram(t *testing.T) {
 	if detail.Rating == nil || *detail.Rating != *history.Slots[0].Rating {
 		t.Fatal("web and embedded session disagree on rating")
 	}
+	var schedule scheduleResponse
+	web("schedule", nil, &schedule)
+	if schedule.SelectedWatchID != watch.ID || schedule.TotalUnique != 1 || len(schedule.Slots) != 1 ||
+		schedule.Slots[0].ID != history.Slots[0].ID || schedule.Slots[0].Rating == nil || *schedule.Slots[0].Rating != *detail.Rating {
+		t.Fatal("schedule disagrees with legacy history or consented slot details")
+	}
 	var visit model.Booking
 	web("book", map[string]int64{"ID": history.Slots[0].ID}, &visit)
 	if visit.Status != "confirmed" || visit.WatchID != watch.ID || visit.ID <= 0 {
 		t.Fatal("missing confirmed booking")
+	}
+	web("schedule", nil, &schedule)
+	if schedule.TotalUnique != 0 || len(schedule.Slots) != 0 {
+		t.Fatal("booked time remains available in schedule")
+	}
+	var linkedAfterBooking struct{ Linked *dashboardHistory }
+	web("history", map[string]any{"Day": detail.DateTime.In(model.Location()).Format(time.DateOnly), "SlotID": detail.ID}, &linkedAfterBooking)
+	if linkedAfterBooking.Linked != nil {
+		t.Fatal("notification still offers a booked time")
 	}
 	for _, enabled := range []bool{false, true} {
 		web("reminders", bookingInput{ID: visit.ID, Enabled: enabled}, &visit)

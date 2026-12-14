@@ -44,8 +44,8 @@ func (m *Client) Origin() string {
 	return m.public.Scheme + "://" + m.public.Host
 }
 
-func (m *Client) DashboardURL() string {
-	return m.Origin() + "/app"
+func (m *Client) MiniAppURL() string {
+	return m.Origin() + "/mini"
 }
 
 func (m *Client) Link(ctx context.Context, profileKey int64) (string, error) {

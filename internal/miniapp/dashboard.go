@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -34,6 +35,7 @@ type Commands interface {
 	WithLuxMedClient(context.Context, domain.User, func(portal.Client) error) error
 }
 type DashboardConfig struct {
+	Logger           *slog.Logger
 	ControlUser      func(context.Context) (domain.User, error)
 	Engine           *watcher.Engine
 	IsPrimary        func(context.Context, int64, string, string) (bool, error)
@@ -90,6 +92,7 @@ func (d *dashboard) handler() http.Handler {
 	}))
 	mux.HandleFunc("POST "+dashboardPrefix+"load", d.authorize(d.load))
 	mux.HandleFunc("POST "+dashboardPrefix+"history", d.authorize(d.history))
+	mux.HandleFunc("POST "+dashboardPrefix+"schedule", d.authorize(d.schedule))
 	mux.HandleFunc("POST "+dashboardPrefix+"cities", d.authorize(d.cities))
 	mux.HandleFunc("POST "+dashboardPrefix+"procedures", d.authorize(d.procedures))
 	mux.HandleFunc("POST "+dashboardPrefix+"procedure-picks", d.authorize(d.procedurePicks))
@@ -306,8 +309,8 @@ func (d *dashboard) history(w http.ResponseWriter, r *http.Request, user domain.
 	n := len(visible)
 	if input.SlotID > 0 {
 		// Chat coupons carry the original watch row, even when the list deduplicates overlapping watches.
-		item, err := history.Slot(r.Context(), input.SlotID)
-		if err != nil && !errors.Is(err, core.ErrSlotNotFound) {
+		item, err := d.personal.ScheduleSlot(r.Context(), user.ID, input.SlotID, now)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			reply(w, http.StatusServiceUnavailable, nil)
 			return
 		}

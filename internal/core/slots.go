@@ -24,7 +24,8 @@ type Slot struct {
 	City, Service, Doctor, Facility, Address string
 }
 
-func displaySlot(h model.AppointmentHistory) Slot {
+// DisplaySlot exposes only display fields and action identifiers.
+func DisplaySlot(h model.AppointmentHistory) Slot {
 	return Slot{
 		Rating: h.Rating, ID: h.ID, WatchID: h.WatchID, DateTime: h.DateTime,
 		CityID: h.CityID, City: h.CityName, ServiceID: h.ServiceID, Service: h.ServiceName,
@@ -74,7 +75,7 @@ func (s *Session) AvailableSlots(ctx context.Context, limit, offset int) (SlotPa
 	}
 	s.h.Ratings.Enrich(ctx, user, items)
 	for _, item := range items {
-		page.Slots = append(page.Slots, displaySlot(item))
+		page.Slots = append(page.Slots, DisplaySlot(item))
 	}
 	return page, nil
 }
@@ -94,7 +95,7 @@ func (s *Session) SlotDetails(ctx context.Context, id int64) (Slot, error) {
 	}
 	items := []model.AppointmentHistory{item}
 	s.h.Ratings.Enrich(ctx, user, items)
-	return displaySlot(items[0]), nil
+	return DisplaySlot(items[0]), nil
 }
 
 // SlotQuery accepts an optional Warsaw calendar date (YYYY-MM-DD) and a
@@ -163,7 +164,7 @@ func (s *Session) listSlots(ctx context.Context, eventID int64, q SlotQuery) (Sl
 	}
 	s.h.Ratings.Enrich(ctx, user, rows)
 	for _, row := range rows {
-		page.Slots = append(page.Slots, displaySlot(row))
+		page.Slots = append(page.Slots, DisplaySlot(row))
 	}
 	return page, nil
 }

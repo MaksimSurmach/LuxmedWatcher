@@ -5,13 +5,15 @@
 
 Listens on 127.0.0.1 unless a host is given.
 
-Open /?tab=history, /?tab=watches or add &scenario=empty|session|long|booking
+Open /mini (Telegram) or /app (browser), optionally with ?scenario=empty|session|long|booking
 (booking: the server offers booking; the 08:30 time answers "taken", others "confirmed") and &lang=pl|en|ru|uk|be.
 No Telegram, database or LUX MED account is needed."""
 import json, sys, pathlib
 from zoneinfo import ZoneInfo
 from datetime import datetime, timedelta, timezone
 from html import escape
+from http.cookies import SimpleCookie
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -24,8 +26,10 @@ LANGS = {'pl', 'en', 'ru', 'uk', 'be'}
 RESTORED = set()  # scenarios whose LUX MED sign-in was restored through connect
 TYPES = {'.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.html': 'text/html', '.woff2': 'font/woff2'}
 
+WARSAW = ZoneInfo("Europe/Warsaw")
+
 def day(offset, hh, mm):
-    d = (datetime.now(timezone.utc) + timedelta(days=offset)).replace(hour=hh - 1, minute=mm, second=0, microsecond=0)
+    d = (datetime.now(WARSAW) + timedelta(days=offset)).replace(hour=hh, minute=mm, second=0, microsecond=0)
     return d.isoformat().replace('+00:00', 'Z')
 
 BOOKED = {}    # slot ID -> 'confirmed' | 'taken'
@@ -42,7 +46,7 @@ def slots(scenario):
     svc = 'Echo serca (USG serca)' if not long else 'Konsultacja kardiologiczna z zaleceniami po badaniu echokardiograficznym'
     row = lambda i, t, doc, fac, adr, st='new': dict(ID=i, WatchID=1, DateTime=t, Service=svc, Doctor=doc, Facility=fac, Address=adr, Status=st)
     rows = [row(1, day(5, 8, 15), d1, f1, a1), row(2, day(5, 8, 30), d1, f1, a1),
-            dict(row(3, day(5, 9, 40), 'Jan Mazur', f1, a1), Service='Konsultacja ortopedyczna'),
+            row(3, day(5, 9, 40), 'Jan Mazur', f1, a1),
             row(6, day(5, 11, 0), 'Jan Mazur', f1, 'ul. Prosta 51'),
             row(4, day(6, 12, 5), 'Jan Mazur', f1, 'ul. Prosta 51'),
             row(5, day(-1, 10, 0), d1, f1, a1, 'expired')]
@@ -54,6 +58,38 @@ def slots(scenario):
 
 def available_count(scenario):
     return len(slots(scenario))
+
+def schedule(scenario, body):
+    # The preview fits on one page. Production pagination is tested against SQL.
+    query = json.loads(body or b'{}')
+    watch = query.get('WatchID') or 1
+    available = slots(scenario)
+    doctors, facilities, days, matches = {}, {}, Counter(), []
+    for row in available:
+        if row['WatchID'] != watch:
+            continue
+        doctor = 2 if row['Doctor'] == 'Jan Mazur' else 1
+        facility = 2 if row['Address'] == 'ul. Prosta 51' else 1
+        doctors[doctor] = dict(ID=doctor, Name=row['Doctor'])
+        facilities[facility] = dict(ID=facility, Name=row['Facility'], Address=row['Address'])
+        if query.get('DoctorID', doctor) != doctor or query.get('FacilityID', facility) != facility:
+            continue
+        dt = datetime.fromisoformat(row['DateTime']).astimezone(WARSAW)
+        period = 'am' if dt.hour < 12 else 'pm' if dt.hour < 17 else 'eve'
+        if query.get('Period', 'all') not in ('all', period):
+            continue
+        date = dt.date().isoformat()
+        days[date] += 1
+        if not query.get('Day') or query['Day'] == date:
+            matches.append(dict(row, DoctorID=doctor, FacilityID=facility, City='Warszawa', CityID=1, ServiceID=11))
+    def distinct(key):
+        return len({r[key] for r in matches})
+    return dict(AsOf=datetime.now(WARSAW).isoformat(), SelectedWatchID=watch, TotalUnique=len(available),
+                WatchCounts=[dict(WatchID=1, Count=len(available)), dict(WatchID=2, Count=0)],
+                Matched=dict(Slots=len(matches), Days=int(bool(matches)) if query.get('Day') else len(days),
+                             Doctors=distinct('DoctorID'), Facilities=distinct('FacilityID')),
+                Days=[dict(Date=d, Count=c) for d, c in days.items()], Doctors=list(doctors.values()),
+                Facilities=list(facilities.values()), Slots=matches, More=False)
 
 def history(scenario, body):
     groups = {}
@@ -132,7 +168,10 @@ def slot_id(body):
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def send(self, body, ctype, code=200):
-        self.send_response(code); self.send_header('Content-Type', ctype); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
+        self.send_response(code)
+        if urlparse(self.path).path == '/app':
+            self.send_header('Set-Cookie', 'preview=' + choose(parse_qs(urlparse(self.path).query)) + '; Path=/api; SameSite=Strict')
+        self.send_header('Content-Type', ctype); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         u = urlparse(self.path); q = parse_qs(u.query)
         if u.path == '/i18n.js':
@@ -149,7 +188,7 @@ class H(BaseHTTPRequestHandler):
                     '</button></main><script>document.querySelector("button").onclick=async()=>{'
                     'await frameElement.loginSession.issueTicket();frameElement.loginSession.finish()}</script>')
             return self.send(html.encode(), 'text/html; charset=utf-8')
-        name = 'dashboard.html' if u.path == '/' else u.path.lstrip('/')
+        name = 'dashboard.html' if u.path in ('/', '/mini', '/app') else u.path.lstrip('/')
         f = (WEB / name).resolve()
         if WEB not in f.parents or not f.is_file(): return self.send(b'', 'text/plain', 404)
         body = f.read_bytes()
@@ -165,12 +204,16 @@ class H(BaseHTTPRequestHandler):
             # sends no Referer and the API calls carry no query string.
             # Only allow-listed values reach the inline script, and '<' is escaped for the HTML context.
             params = json.dumps(choose(q)).replace('<', '\\u003c')
-            body = body.replace(b'<script defer src="https://telegram.org/js/telegram-web-app.js?65"></script>', (STUB % params).encode())
+            if u.path != '/app':
+                body = body.replace(b'</head>', (STUB % params).encode() + b'</head>')
         self.send(body, TYPES.get(f.suffix, 'application/octet-stream'))
     def do_POST(self):
         n = int(self.headers.get('Content-Length') or 0); body = self.rfile.read(n)
         action = self.path.rsplit('/', 1)[-1]
         raw = self.headers.get('X-Telegram-Init-Data') if action == 'auth' else self.headers.get('Authorization', '').removeprefix('Bearer ')
+        if not raw:
+            cookie = SimpleCookie(self.headers.get('Cookie', ''))
+            raw = cookie['preview'].value if 'preview' in cookie else ''
         params = parse_qs(raw or '')
         scenario, lang = pick(params, 'scenario', SCENARIOS, ''), pick(params, 'lang', LANGS, 'ru')
         booking = scenario == 'booking'
@@ -182,6 +225,9 @@ class H(BaseHTTPRequestHandler):
                 'autobook': lambda: autobook(body),
                 'connect': lambda: connect(self.headers.get('Host', 'localhost'), scenario, lang),
                 'load': lambda: dict(Watches=watches(scenario), AvailableSlots=available_count(scenario), AccountStatus='needs_login' if scenario == 'session' and scenario not in RESTORED else 'connected', Locale=lang, Booking=booking, Bookings=list(VISITS.values()) if booking else [], CityID=1, CityName='Warszawa', MinimumMinutes=2, DefaultMinutes=10),
+                'session': lambda: dict(authenticated=True, telegram=False, binding='a' * 64),
+                'channels': lambda: dict(destinations=[], telegramEnabled=False, canLink=False),
+                'schedule': lambda: schedule(scenario, body),
                 'history': lambda: history(scenario, body),
                 'account': lambda: dict(state='needs_login' if scenario == 'session' and scenario not in RESTORED else 'connected'),
                 'cities': lambda: [dict(ID=1, Name='Warszawa')],

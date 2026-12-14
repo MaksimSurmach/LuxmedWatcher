@@ -5,10 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="referrer" content="no-referrer">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#f3f1ec" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#11141c" media="(prefers-color-scheme: dark)">
-  <title>Luxmed Watcher</title>
+  <meta name="theme-color" content="#f3faf9">
   <link rel="stylesheet" href="/dashboard.css">
+  <script src="/theme.js"></script>
+  <title>Luxmed Watcher</title>
+  <link rel="stylesheet" href="/features/schedule.css">
   <link rel="stylesheet" href="/loading.css">
   <noscript><style>#boot { display: none; }</style></noscript>
   <script type="module" src="/boot.js"></script>
@@ -19,13 +20,17 @@
       <div class="boot-brand"><img src="/watcher-ticket.svg" width="72" height="56" alt="">Luxmed Watcher</div>
       <p class="boot-status" role="status">{{.Loading}}</p>
     </section>
-    <nav id="navigation" hidden>
-      <div class="switch">
-        <button type="button" data-tab="history"><span></span><span class="count" data-count="history"></span></button>
-        <button type="button" data-tab="watches"><span></span><span class="count" data-count="watches"></span></button>
-      </div>
-      <button type="button" class="settings-tab" data-tab="settings"></button>
-    </nav>
+    <header class="topbar" id="topbar" hidden>
+      <div class="brand"><span data-icon="brand"></span>Luxmed Watcher</div>
+      <nav id="navigation">
+        <button type="button" data-tab="searches"><span data-icon="search"></span><span class="tab-label"><span class="long"></span><span class="short"></span></span></button>
+        <button type="button" data-tab="visits"><span data-icon="calendar"></span><span class="tab-label"><span class="long"></span><span class="short"></span></span></button>
+        <button type="button" data-tab="notifications" data-web-only><span data-icon="bell"></span><span class="tab-label"><span class="long"></span><span class="short"></span></span></button>
+        <button type="button" data-tab="settings" class="tab-settings"><span data-icon="sliders"></span><span class="tab-label"><span class="long"></span><span class="short"></span></span></button>
+      </nav>
+      <p class="connection" id="connection"></p>
+      <button type="button" class="icon-button" id="settings-shortcut" data-tab="settings"><span data-icon="sliders"></span></button>
+    </header>
     <main id="main" tabindex="-1"></main>
     <div id="announcement" role="status" aria-live="polite"></div>
   </div>
@@ -33,6 +38,7 @@
     <h2 id="booking-title"></h2>
     <dl class="booking-facts"></dl>
     <p class="muted note" id="booking-note"></p>
+    <div class="neighbours" id="booking-neighbours" hidden></div>
     <div class="stack">
       <button type="button" class="primary" id="booking-open">x <span data-icon="link"></span></button>
       <button type="button" class="secondary" id="booking-reminders" hidden></button>

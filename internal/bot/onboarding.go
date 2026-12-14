@@ -112,7 +112,7 @@ func (b *Bot) dashboardURL(user domain.User, tab string) string {
 	if tab != "" {
 		query.Set("tab", tab)
 	}
-	return b.cfg.MiniApp.DashboardURL() + "?" + query.Encode()
+	return b.cfg.MiniApp.MiniAppURL() + "?" + query.Encode()
 }
 
 func (b *Bot) showApp(ctx context.Context, user domain.User, tab string) {

@@ -18,9 +18,12 @@ import (
 func (a *app) public(web, vendor fs.FS) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", localizedPage(web, "index.html"))
-	mux.HandleFunc("GET /app", localizedPage(web, "dashboard.html"))
+	dashboard := localizedPage(web, "dashboard.html")
+	mux.HandleFunc("GET /app", dashboard)
+	mux.HandleFunc("GET /mini", dashboard)
 	for _, file := range []string{
-		"loading.css", "watcher-ticket.svg", "boot.js", "app.js", "style.css", "dashboard.js", "dashboard.css", "language.js", "screencast.js",
+		"theme.js", "loading.css", "watcher-ticket.svg", "boot.js", "app.js", "style.css", "dashboard.js", "dashboard.css", "language.js", "screencast.js",
+		"features/schedule.js", "features/schedule-model.js", "features/schedule.css",
 		"fonts/azeret-mono-latin.woff2", "fonts/azeret-mono-latin-ext.woff2", "fonts/OFL.txt",
 	} {
 		mux.HandleFunc("GET /"+file, func(w http.ResponseWriter, r *http.Request) {

@@ -338,7 +338,7 @@ func TestAppMenuUsesSavedLanguageForLabelAndLaunchURL(t *testing.T) {
 		b.SyncAppMenu(t.Context(), user.ID)
 		select {
 		case got := <-menus:
-			if got.Text != tc.label || got.WebApp.URL != "https://app.example/app?lang="+tc.locale {
+			if got.Text != tc.label || got.WebApp.URL != "https://app.example/mini?lang="+tc.locale {
 				t.Errorf("menu after saving %s: %+v", tc.locale, got)
 			}
 		default:
@@ -377,7 +377,7 @@ func TestAppMenuRetriesTemporaryTelegramFailures(t *testing.T) {
 				if err := json.Unmarshal([]byte(r.Form.Get("menu_button")), &button); err != nil {
 					t.Error(err)
 				}
-				if button.Text != "Відкрити застосунок" || button.WebApp.URL != "https://app.example/app?lang=uk" {
+				if button.Text != "Відкрити застосунок" || button.WebApp.URL != "https://app.example/mini?lang=uk" {
 					t.Errorf("unexpected menu payload: %+v", button)
 				}
 				status := tc.firstStatus
