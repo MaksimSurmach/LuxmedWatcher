@@ -1,7 +1,6 @@
 package core
 
 import (
-	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -199,22 +198,6 @@ func TestBuildScheduleGroupsDoctorAndAddressWithoutMergingByText(t *testing.T) {
 	}
 }
 
-type visibleSchedule struct {
-	hidden map[int64]bool
-	calls  int
-}
-
-func (v *visibleSchedule) ScheduleByIDs(_ context.Context, _ int64, _ time.Time, ids []int64) ([]model.AppointmentHistory, error) {
-	v.calls++
-	var rows []model.AppointmentHistory
-	for _, id := range ids {
-		if !v.hidden[id] {
-			rows = append(rows, model.AppointmentHistory{ID: id, Appointment: model.Appointment{RawPayload: "secret", BookingURL: "u"}})
-		}
-	}
-	return rows, nil
-}
-
 func scheduleEntries(perDay ...int) []ScheduleEntry {
 	var entries []ScheduleEntry
 	for day, n := range perDay {
@@ -226,13 +209,16 @@ func scheduleEntries(perDay ...int) []ScheduleEntry {
 }
 
 func TestSchedulePageBoundsSlotsAndDays(t *testing.T) {
-	ctx := t.Context()
-	page := func(src *visibleSchedule, entries []ScheduleEntry, offset int) ([]int64, int) {
+	page := func(hidden map[int64]bool, entries []ScheduleEntry, offset int) ([]int64, int) {
 		t.Helper()
-		rows, next, err := SchedulePage(ctx, src, 1, time.Now(), entries, offset)
-		if err != nil {
-			t.Fatal(err)
+		s := Schedule{visible: map[int64]*model.AppointmentHistory{}}
+		for _, e := range entries {
+			if !hidden[e.ID] {
+				at, _ := time.Parse(time.DateOnly, e.Day)
+				s.visible[e.ID] = &model.AppointmentHistory{ID: e.ID, Appointment: model.Appointment{DateTime: at, RawPayload: "secret", BookingURL: "u"}}
+			}
 		}
+		rows, next := s.Page(entries, offset)
 		var ids []int64
 		for _, row := range rows {
 			if row.RawPayload != "" || row.BookingURL != "" {
@@ -244,35 +230,35 @@ func TestSchedulePageBoundsSlotsAndDays(t *testing.T) {
 	}
 	// More than a page within one day continues on the same day.
 	busy := scheduleEntries(30, 2)
-	ids, next := page(&visibleSchedule{}, busy, 0)
+	ids, next := page(nil, busy, 0)
 	if len(ids) != 24 || next != 24 {
 		t.Fatalf("first page = %v, next %d", ids, next)
 	}
-	ids, next = page(&visibleSchedule{}, busy, next)
+	ids, next = page(nil, busy, next)
 	if !slices.Equal(ids, []int64{25, 26, 27, 28, 29, 30, 31, 32}) || next != len(busy) {
 		t.Fatalf("continuation = %v, next %d", ids, next)
 	}
 	// At most three days per page.
 	sparse := scheduleEntries(2, 2, 2, 2, 2)
-	ids, next = page(&visibleSchedule{}, sparse, 0)
+	ids, next = page(nil, sparse, 0)
 	if !slices.Equal(ids, []int64{1, 2, 3, 4, 5, 6}) || next != 6 {
 		t.Fatalf("three-day page = %v, next %d", ids, next)
 	}
 	// Vanished rows are skipped without a false empty page or a fourth day.
-	gone := &visibleSchedule{hidden: map[int64]bool{1: true, 2: true, 5: true}}
+	gone := map[int64]bool{1: true, 2: true, 5: true}
 	ids, next = page(gone, sparse, 0)
 	if !slices.Equal(ids, []int64{3, 4, 6, 7, 8}) || next != 8 {
 		t.Fatalf("page after withdrawals = %v, next %d", ids, next)
 	}
-	empty := &visibleSchedule{hidden: map[int64]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true}}
+	empty := map[int64]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true}
 	ids, next = page(empty, sparse, 0)
 	if !slices.Equal(ids, []int64{7, 8, 9, 10}) || next != 10 {
 		t.Fatalf("page after empty days = %v, next %d", ids, next)
 	}
-	if _, _, err := SchedulePage(ctx, &visibleSchedule{}, 1, time.Now(), sparse, 11); !errors.Is(err, watches.ErrInvalid) {
-		t.Fatalf("offset past the end accepted: %v", err)
+	if ids, next := page(map[int64]bool{7: true, 8: true, 9: true, 10: true}, sparse, 0); len(ids) != 6 || next != len(sparse) {
+		t.Fatalf("empty tail advertised: %v, %d", ids, next)
 	}
-	if ids, next := page(&visibleSchedule{}, nil, 0); ids != nil || next != 0 {
+	if ids, next := page(nil, nil, 0); ids != nil || next != 0 {
 		t.Fatalf("empty schedule = %v, %d", ids, next)
 	}
 }

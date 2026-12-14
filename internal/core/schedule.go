@@ -2,7 +2,6 @@ package core
 
 import (
 	"cmp"
-	"context"
 	"slices"
 	"strconv"
 	"time"
@@ -113,6 +112,7 @@ type Schedule struct {
 	Doctors         []ScheduleDoctor
 	Facilities      []ScheduleFacility
 	Entries         []ScheduleEntry
+	visible         map[int64]*model.AppointmentHistory
 }
 
 // BuildSchedule expects index rows already limited to the owner's visible
@@ -168,8 +168,9 @@ func BuildSchedule(index []model.AppointmentHistory, owned []model.Watch, f Sche
 	s.Doctors, s.Facilities = scheduleOptions(selected)
 
 	doctors, facilities := map[int]bool{}, map[int]bool{}
+	s.visible = make(map[int64]*model.AppointmentHistory)
 	var matched []model.AppointmentHistory
-	for _, h := range selected {
+	for i, h := range selected {
 		if !f.matches(h, false) {
 			continue
 		}
@@ -179,6 +180,7 @@ func BuildSchedule(index []model.AppointmentHistory, owned []model.Watch, f Sche
 		}
 		s.Days[len(s.Days)-1].Count++
 		if f.Day == "" || f.Day == day {
+			s.visible[h.ID] = &selected[i]
 			matched = append(matched, h)
 			doctors[h.DoctorID], facilities[h.FacilityID] = true, true
 		}
@@ -275,60 +277,24 @@ func scheduleOrder(rows []model.AppointmentHistory) []ScheduleEntry {
 	return entries
 }
 
-// ScheduleSource rechecks ownership, availability and bookings for each page.
-type ScheduleSource interface {
-	ScheduleByIDs(ctx context.Context, userID int64, asOf time.Time, ids []int64) ([]model.AppointmentHistory, error)
-}
-
-// SchedulePage fills up to SchedulePageSlots visible rows from at most
-// SchedulePageDays days, starting at offset. Vanished rows are skipped. The
-// returned offset counts examined entries so earlier pages never shift.
-func SchedulePage(ctx context.Context, src ScheduleSource, userID int64, asOf time.Time, entries []ScheduleEntry, offset int) ([]model.AppointmentHistory, int, error) {
-	if offset < 0 || offset > len(entries) {
-		return nil, offset, watches.ErrInvalid
-	}
-	visible := make([]model.AppointmentHistory, 0, SchedulePageSlots)
-	days := map[string]bool{}
-	for len(visible) < SchedulePageSlots && offset < len(entries) {
-		// Plan a batch that stays within both limits, assuming every row is visible.
-		planned := map[string]bool{}
-		end := offset
-		for end < len(entries) && len(visible)+end-offset < SchedulePageSlots {
-			day := entries[end].Day
-			if !days[day] && !planned[day] {
-				if len(days)+len(planned) >= SchedulePageDays {
-					break
-				}
-				planned[day] = true
-			}
-			end++
+// Page intersects the initial order with this request’s filtered snapshot.
+// Scan past withdrawn slots even at the boundary, so More implies at least
+// one remaining match. A new slot enters the list only on a fresh first page.
+func (s Schedule) Page(entries []ScheduleEntry, offset int) ([]model.AppointmentHistory, int) {
+	var page []model.AppointmentHistory
+	days := make(map[string]bool)
+	for ; offset < len(entries); offset++ {
+		entry := entries[offset]
+		row := s.visible[entry.ID]
+		if row == nil || row.DateTime.In(model.Location()).Format(time.DateOnly) != entry.Day {
+			continue
 		}
-		if end == offset {
+		if len(page) == SchedulePageSlots || !days[entry.Day] && len(days) == SchedulePageDays {
 			break
 		}
-		ids := make([]int64, end-offset)
-		for i, entry := range entries[offset:end] {
-			ids[i] = entry.ID
-		}
-		rows, err := src.ScheduleByIDs(ctx, userID, asOf, ids)
-		if err != nil {
-			return nil, offset, err
-		}
-		redactHistory(rows)
-		found := make(map[int64]bool, len(rows))
-		for _, row := range rows {
-			found[row.ID] = true
-		}
-		for _, entry := range entries[offset:end] {
-			if found[entry.ID] {
-				days[entry.Day] = true
-			}
-		}
-		visible = append(visible, rows...)
-		offset = end
+		days[entry.Day] = true
+		page = append(page, *row)
 	}
-	return visible, offset, nil
+	redactHistory(page)
+	return page, offset
 }
-
-// DisplaySlot exposes only display fields and action identifiers.
-func DisplaySlot(h model.AppointmentHistory) Slot { return displaySlot(h) }

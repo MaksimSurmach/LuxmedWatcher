@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/maksimsurmach/luxmed-watcher/internal/core"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
@@ -34,8 +33,8 @@ type dashboardActions interface {
 	AvailableHistoryIndex(ctx context.Context, userID int64, asOf time.Time) ([]model.AvailableSlot, error)
 	HistoryByIDs(ctx context.Context, userID int64, asOf time.Time, ids []int64) ([]model.AppointmentHistory, error)
 	// ScheduleIndex lists the owner's visible, unbooked slots per watch for one screen.
-	ScheduleIndex(ctx context.Context, userID int64, asOf time.Time) ([]model.AppointmentHistory, error)
-	core.ScheduleSource
+	ScheduleIndex(ctx context.Context, userID int64, asOf time.Time) ([]model.Watch, []model.AppointmentHistory, error)
+	ScheduleSlot(ctx context.Context, userID, slotID int64, asOf time.Time) (model.AppointmentHistory, error)
 	SetBookingReminders(ctx context.Context, userID, id int64, enabled bool, now time.Time) (model.Booking, error)
 	SelectBrowserLogin(userID int64, id string, revisions model.CredentialRevisions, switchMode bool) *access.ChromeChoice
 	ChooseBrowserLogin(context.Context, model.User, *access.ChromeChoice) error

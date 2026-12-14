@@ -224,6 +224,11 @@ func TestWebOwnerBooksThenLinksAndRevokesTelegram(t *testing.T) {
 	if schedule.TotalUnique != 0 || len(schedule.Slots) != 0 {
 		t.Fatal("booked time remains available in schedule")
 	}
+	var linkedAfterBooking struct{ Linked *dashboardHistory }
+	web("history", map[string]any{"Day": detail.DateTime.In(model.Location()).Format(time.DateOnly), "SlotID": detail.ID}, &linkedAfterBooking)
+	if linkedAfterBooking.Linked != nil {
+		t.Fatal("notification still offers a booked time")
+	}
 	for _, enabled := range []bool{false, true} {
 		web("reminders", bookingInput{ID: visit.ID, Enabled: enabled}, &visit)
 		if visit.Reminders != enabled {

@@ -26,6 +26,13 @@ type scheduleResponse struct {
 // are recomputed on every request; a continuation pages its original order
 // and is rejected when the owner, filters or watch version changed.
 func (d *dashboard) schedule(w http.ResponseWriter, r *http.Request, user domain.User) {
+	start := time.Now()
+	outcome, size := "invalid", 0
+	if logger := d.cfg.Logger; logger != nil {
+		defer func() {
+			logger.DebugContext(r.Context(), "schedule", "outcome", outcome, "slots", size, "duration_ms", time.Since(start).Milliseconds())
+		}()
+	}
 	var input struct {
 		core.ScheduleFilter
 		After *dashboardHistoryCursor
@@ -39,16 +46,13 @@ func (d *dashboard) schedule(w http.ResponseWriter, r *http.Request, user domain
 		return
 	}
 	ctx, now := r.Context(), time.Now()
-	owned, err := d.personal.WatchesByUser(ctx, user.ID)
+	outcome = "read_error"
+	owned, index, err := d.personal.ScheduleIndex(ctx, user.ID, now)
 	if err != nil {
 		reply(w, http.StatusServiceUnavailable, nil)
 		return
 	}
-	index, err := d.personal.ScheduleIndex(ctx, user.ID, now)
-	if err != nil {
-		reply(w, http.StatusServiceUnavailable, nil)
-		return
-	}
+	outcome = "selection_error"
 	view, err := core.BuildSchedule(index, owned, input.ScheduleFilter)
 	if err != nil {
 		dashboardResult(w, nil, err)
@@ -59,6 +63,7 @@ func (d *dashboard) schedule(w http.ResponseWriter, r *http.Request, user domain
 	scope := filter.Scope(view.ConfigVersion)
 	entries, offset, token := view.Entries, 0, ""
 	if input.After != nil {
+		outcome = "stale_cursor"
 		var ok bool
 		entries, ok = d.historyViews.loadSchedule(input.After.View, user.ID, scope, now)
 		if !ok || input.After.Offset >= len(entries) {
@@ -67,9 +72,10 @@ func (d *dashboard) schedule(w http.ResponseWriter, r *http.Request, user domain
 		}
 		offset, token = input.After.Offset, input.After.View
 	}
-	rows, offset, err := core.SchedulePage(ctx, d.personal, user.ID, now, entries, offset)
-	if err != nil {
-		reply(w, http.StatusServiceUnavailable, nil)
+	rows, offset := view.Page(entries, offset)
+	if input.After != nil && len(rows) == 0 {
+		// Every remaining slot disappeared. Let the client reload the first page.
+		reply(w, http.StatusNotFound, nil)
 		return
 	}
 	result := scheduleResponse{
@@ -87,5 +93,6 @@ func (d *dashboard) schedule(w http.ResponseWriter, r *http.Request, user domain
 	for _, row := range rows {
 		result.Slots = append(result.Slots, core.DisplaySlot(row))
 	}
+	outcome, size = "ok", len(rows)
 	reply(w, http.StatusOK, result)
 }

@@ -173,6 +173,20 @@ func TestDashboardScheduleScopesOwnerFiltersAndCursor(t *testing.T) {
 		t.Fatalf("missing doctor filter = %+v", p)
 	}
 
+	// Withdrawing the rest cannot advertise a blank page. A new matching time
+	// appears only on a fresh page, never at the end of the earlier snapshot.
+	for _, slot := range second.Slots {
+		if err := db.HideAppointmentHistory(ctx, owner.ID, int64(slot["ID"].(float64))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(busy, "new", start.Add(3*time.Hour))
+	request(owner, same, http.StatusNotFound)
+	fresh := request(owner, fmt.Sprintf(`{"WatchID":%d}`, busy), http.StatusOK)
+	if fresh.Matched.Slots != 25 || !fresh.More {
+		t.Fatalf("unexpected refreshed schedule: %+v", fresh.Matched)
+	}
+	same = fmt.Sprintf(`{"WatchID":%d,"After":%s}`, busy, cursor(fresh))
 	// A new watch version invalidates the cursor even when the rows return.
 	if err := db.SetUserWatchStatus(ctx, owner.ID, busy, domain.WatchStatusPaused); err != nil {
 		t.Fatal(err)

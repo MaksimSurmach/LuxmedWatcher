@@ -44,7 +44,7 @@ func TestScheduleIndexScopesOwnerAndExcludesBookings(t *testing.T) {
 		alias := put(overlap, "shared", 2*time.Hour)
 		booked := put(first, "booked", 3*time.Hour)
 		put(first, "past", -time.Hour)
-		pausedRow := put(paused, "paused", time.Hour)
+		put(paused, "paused", time.Hour)
 		foreignRow := put(foreign, "foreign", time.Hour)
 		must(db.SetUserWatchStatus(ctx, owner.ID, paused, domain.WatchStatusPaused))
 
@@ -54,7 +54,7 @@ func TestScheduleIndexScopesOwnerAndExcludesBookings(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		index, err := db.ScheduleIndex(ctx, owner.ID, now)
+		owned, index, err := db.ScheduleIndex(ctx, owner.ID, now)
 		must(err)
 		var ids []int64
 		for _, row := range index {
@@ -72,21 +72,21 @@ func TestScheduleIndexScopesOwnerAndExcludesBookings(t *testing.T) {
 			t.Fatalf("index row = %+v", got)
 		}
 
-		rows, err := db.ScheduleByIDs(ctx, owner.ID, now, []int64{alias.ID, booked.ID, foreignRow.ID, pausedRow.ID, shared.ID})
-		must(err)
-		ids = ids[:0]
-		for _, row := range rows {
-			ids = append(ids, row.ID)
+		if len(owned) != 3 {
+			t.Fatalf("snapshot should also include the paused watch, got %d watches", len(owned))
 		}
-		if !slices.Equal(ids, []int64{alias.ID, shared.ID}) {
-			t.Fatalf("recheck = %v, want requested order without booked, paused or foreign rows", ids)
+		if err := db.SetUserWatchStatus(ctx, owner.ID, overlap, domain.WatchStatusPaused); err != nil {
+			t.Fatal(err)
+		}
+		if _, fresh, err := db.ScheduleIndex(ctx, owner.ID, now); err != nil || len(fresh) != 1 || fresh[0].ID != shared.ID {
+			t.Fatalf("paused search retained in fresh snapshot: %v", err)
 		}
 		// The legacy history read keeps its booking-agnostic visibility.
 		legacy, err := db.HistoryByIDs(ctx, owner.ID, now, []int64{booked.ID})
 		if err != nil || len(legacy) != 1 {
 			t.Fatalf("legacy history = %+v, %v", legacy, err)
 		}
-		if index, err := db.ScheduleIndex(ctx, other.ID, now); err != nil || len(index) != 1 || index[0].ID != foreignRow.ID {
+		if _, index, err := db.ScheduleIndex(ctx, other.ID, now); err != nil || len(index) != 1 || index[0].ID != foreignRow.ID {
 			t.Fatalf("other owner index = %+v, %v", index, err)
 		}
 	})

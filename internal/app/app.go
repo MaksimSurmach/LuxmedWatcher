@@ -208,6 +208,7 @@ func (a *App) Run(ctx context.Context) error {
 		tgBot = bot.New(api, db, catalog, tgConfig, a.logger)
 	}
 	dashboardCfg := miniapp.DashboardConfig{
+		Logger: a.logger,
 		Engine: facade, IsPrimary: db.IsPrimaryIdentity, AdminTelegramIDs: a.cfg.AdminTelegramIDs,
 		Ratings:         profiles,
 		MinimumInterval: a.cfg.MinimumInterval,
