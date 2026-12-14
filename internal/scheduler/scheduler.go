@@ -203,16 +203,13 @@ func (r *Runner) checkWithAccount(ctx context.Context, requested domain.Watch, m
 	if err != nil {
 		return 0, fmt.Errorf("load watch: %w", err)
 	}
-	if watch.UserID != requested.UserID || watch.Status != domain.WatchStatusActive {
+	if watch.UserID != requested.UserID || !watch.CanCheck(time.Now()) {
 		return 0, ErrInactive
 	}
 	// Revalidate after acquiring capacity. The settings may have changed
 	// while this manual request was waiting for another search to finish.
 	if manual && requested.ConfigVersion > 0 && watch.ConfigVersion != requested.ConfigVersion {
 		return 0, model.ErrWatchChanged
-	}
-	if !model.SearchWindowOpen(watch, time.Now()) {
-		return 0, nil
 	}
 	interval := max(time.Duration(watch.CheckIntervalSeconds)*time.Second, r.minimumInterval)
 	if manual {
@@ -690,7 +687,7 @@ func (r *Runner) checkReconnectSearch(ctx context.Context, user domain.User, sta
 	}
 	hasSearch := false
 	for _, watch := range watches {
-		if watch.Status == domain.WatchStatusActive && model.SearchWindowOpen(watch, now) {
+		if watch.CanCheck(now) {
 			hasSearch = true
 			// Use the same authenticated search and persisted cooldown as a normal check.
 			_, err := r.checkWithAccount(ctx, watch, true, state)

@@ -499,7 +499,7 @@ func TestBrowserReconnectRetriesDeliveryAndResumesSavedSearches(t *testing.T) {
 	requireNoError(t, db.UpdateWatch(ctx, expired))
 	requestsBefore := requests.Load()
 	expired = refreshedWatch(t, db, expired.ID)
-	if count, err := runner.ManualCheck(ctx, expired); count != 0 || err != nil || requests.Load() != requestsBefore {
+	if count, err := runner.ManualCheck(ctx, expired); count != 0 || !errors.Is(err, ErrInactive) || requests.Load() != requestsBefore {
 		t.Fatalf("past date range should make no requests: count=%d, error=%v", count, err)
 	}
 	if saved, err := db.Watch(ctx, expired.ID); err != nil || saved.LastCheckedAt != nil {

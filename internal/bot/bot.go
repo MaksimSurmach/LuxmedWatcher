@@ -1764,7 +1764,7 @@ func (b *Bot) handleWatchAction(ctx context.Context, user domain.User, data stri
 		}
 		state = domain.WatchStatusDeleted
 	case "check":
-		if watch.Status != domain.WatchStatusActive {
+		if !watch.CanCheck(time.Now()) {
 			b.send(user, b.catalog.T(user.Locale, "watch.check_inactive"), watchKeyboard(b.catalog, user.Locale, watch))
 			return
 		}

@@ -12,7 +12,7 @@ import (
 
 var (
 	ErrRateLimited         = errors.New("watch check is cooling down")
-	ErrInactive            = errors.New("watch or user is inactive")
+	ErrInactive            = errors.New("inactive user or search, or no searchable dates")
 	ErrInvalid             = errors.New("invalid search configuration")
 	ErrNotFound            = model.ErrWatchNotFound
 	ErrForbidden           = errors.New("operation not permitted")

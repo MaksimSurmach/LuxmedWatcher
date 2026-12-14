@@ -46,6 +46,13 @@ func SearchRange(watch Watch, now time.Time) (time.Time, time.Time) {
 	return from, to
 }
 func dayStart(t time.Time) time.Time { day, _ := SearchDateBounds(t); return day }
+
+// CanCheck reports whether an active search has any searchable Warsaw dates.
+// Ownership, version and cooldown are checked separately by the runner.
+func (w Watch) CanCheck(now time.Time) bool {
+	return w.Status == WatchStatusActive && SearchWindowOpen(w, now)
+}
+
 func SearchWindowOpen(w Watch, now time.Time) bool {
 	from, to := SearchRange(w, now)
 	return !from.After(to)

@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
 )
@@ -26,7 +25,7 @@ func (d *dashboard) check(w http.ResponseWriter, r *http.Request, user domain.Us
 	case input.ConfigVersion <= 0:
 		dashboardResult(w, nil, watches.ErrVersionRequired)
 		return
-	case input.ConfigVersion != watch.ConfigVersion || watch.Status != domain.WatchStatusActive || !model.SearchWindowOpen(watch, time.Now()):
+	case input.ConfigVersion != watch.ConfigVersion || !watch.CanCheck(time.Now()):
 		dashboardResult(w, nil, watches.ErrStale)
 		return
 	}

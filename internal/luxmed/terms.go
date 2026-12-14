@@ -36,11 +36,6 @@ var warsaw = model.Location()
 // Location is the time zone used by the LuxMed Polish patient portal.
 func Location() *time.Location { return warsaw }
 
-func SearchWindowOpen(watch domain.Watch, now time.Time) bool {
-	from, to := searchRange(watch, now)
-	return !from.After(to)
-}
-
 // SearchDateBounds returns the first searchable day and the exclusive upper bound.
 func SearchDateBounds(now time.Time) (time.Time, time.Time) {
 	return model.SearchDateBounds(now)
