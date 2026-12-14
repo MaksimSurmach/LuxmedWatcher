@@ -610,7 +610,8 @@ function autoBookDialog(button, watch) {
   showNeighbours(dialog, [], () => {});
   dialog.querySelector('#booking-reminders').hidden = true;
   dialog.querySelector('h2').textContent = t('watches.autobook_title');
-  // Exact conditions tell apart several searches for one service.
+  // Use the settings layout for conditions. Only a specific time needs large numerals.
+  dialog.querySelector('dl').className = 'sheet-facts';
   dialog.querySelector('dl').innerHTML = [[t('editor.service'), watch.ServiceName || watch.Name], [t('schedule.conditions'), conditions(watch)]]
     .map(([name, value]) => `<div><dt>${escape(name)}</dt><dd>${escape(value)}</dd></div>`).join('');
   const note = dialog.querySelector('#booking-note');
@@ -758,6 +759,7 @@ function bookingDialog(slot, options) {
   const date = new Date(slot.DateTime);
   showNeighbours(dialog, [], () => {});
   dialog.querySelector('h2').textContent = t('history.confirm_title');
+  dialog.querySelector('dl').className = 'booking-facts';
   dialog.querySelector('dl').innerHTML = [
     [t('history.appointment'), slot.Service || t('history.appointment')],
     [dayLabel(date), clock.format(date)],

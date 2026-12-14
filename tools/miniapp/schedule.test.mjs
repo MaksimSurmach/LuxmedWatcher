@@ -304,6 +304,11 @@ test('Auto-booking consent names the exact search conditions', async t => {
   assert.match(shown, /Echo/);
   assert.match(shown, /Warszawa · .*14/);
   assert.equal(calls.some(c => c.action === 'autobook'), false);
+  assert.equal(await dialog.locator('.sheet-facts dd').count(), 2);
+  await page.keyboard.press('Escape');
+  await page.locator('[data-slot="1"]').click();
+  await dialog.locator('.booking-facts').waitFor();
+  assert.match(await dialog.innerText(), /08:15/);
 });
 
 test('A lost booking response reads the committed status exactly once without a second submission', async t => {

@@ -1,10 +1,12 @@
 package luxmed
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -256,5 +258,40 @@ func TestProfileRejectsStaleRenewalAndOversizeWrite(t *testing.T) {
 	after, _ := os.ReadFile(name)
 	if calls != 1 || string(before) != string(after) {
 		t.Fatal("unexpected portal call or profile mutation")
+	}
+}
+
+func TestProfileKeepsRotatedRefreshWithoutReplayingRejectedRequest(t *testing.T) {
+	exp := time.Now().Unix() + 300
+	reads := 0
+	b, file := profileFixture(t, exp, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != refreshURL {
+			reads++
+			w.WriteHeader(401)
+			return
+		}
+		w.Header().Add("Set-Cookie", "Authorization-Token="+profileJWT(exp)+"; Path=/; Secure")
+		w.Header().Add("Set-Cookie", "RefreshToken=rotated; Path=/; Secure; Domain=luxmed.pl")
+	})
+	_, err := b.Client().request(t.Context(), "GET", "/session", nil)
+	data, readErr := os.ReadFile(file)
+	if !errors.Is(err, ErrUnavailable) || reads != 1 || readErr != nil || !strings.Contains(string(data), "rotated") {
+		t.Fatalf("rotation lost or resource retried: %v, reads=%d, fileErr=%v", err, reads, readErr)
+	}
+}
+
+func TestProfileConfirmDialFailureIsKnownUnsent(t *testing.T) {
+	var b *Browser
+	var dials int
+	b, _ = profileFixture(t, time.Now().Unix()+300, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"token":"synthetic"}`)
+		b.profile.upstream = &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+			dials++
+			return nil, errors.New("offline")
+		}}
+	})
+	_, err := b.Client().request(t.Context(), "POST", confirmTermURL, []byte("{}"))
+	if status, ok := errors.AsType[*responseError](err); !ok || !status.bookingNotSent || dials != 1 {
+		t.Fatalf("dial failure: %v, dials=%d", err, dials)
 	}
 }

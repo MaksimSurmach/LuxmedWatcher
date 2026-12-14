@@ -7,12 +7,14 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -116,14 +118,27 @@ func (t *profileTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		result = t.fetch(req.Context(), &p, target, "", nil)
 	}
 	if result.status == 401 {
-		if p.token("refreshtoken", refreshURL) == "" {
+		previousRefresh := p.token("refreshtoken", refreshURL)
+		if previousRefresh == "" {
 			return reply(401, result.retry, nil)
 		}
 		renew := t.fetch(req.Context(), &p, refreshURL, "", nil)
 		if renew.status != 200 {
 			return reply(renew.status, renew.retry, nil)
 		}
-		if p.expiry(target) <= max(exp, time.Now().Unix()) || p.save(root) != nil {
+		// A rotated refresh token can accompany a still-valid access token
+		// with the same expiry. Keep the rotation, but don't retry a rejected
+		// resource unless the expiry advanced. Never persist an expired renewal.
+		nextExpiry := p.expiry(target)
+		if nextExpiry <= time.Now().Unix() {
+			return reply(502, "", nil)
+		}
+		nextRefresh := p.token("refreshtoken", refreshURL)
+		rotated := nextRefresh != "" && nextRefresh != previousRefresh
+		if !rotated && nextExpiry <= exp {
+			return reply(502, "", nil)
+		}
+		if err := p.save(root); err != nil || nextExpiry <= exp {
 			return reply(502, "", nil)
 		}
 		result = t.fetch(req.Context(), &p, target, "", nil)
@@ -136,8 +151,8 @@ func (t *profileTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		if json.Unmarshal(result.data, &xsrf) != nil || xsrf.Token == "" {
 			return reply(502, "", nil)
 		}
-		sent = true
 		result = t.fetch(req.Context(), &p, req.URL.RequestURI(), xsrf.Token, payload)
+		sent = !result.notSent
 	}
 	if result.status == 200 && (changed || result.changed) && p.save(root) != nil {
 		return reply(502, "", nil)
@@ -153,6 +168,7 @@ type profileReply struct {
 	retry   string
 	data    []byte
 	changed bool
+	notSent bool
 }
 
 func (t *profileTransport) fetch(ctx context.Context, p *storedProfile, target, token string, payload []byte) profileReply {
@@ -183,8 +199,18 @@ func (t *profileTransport) fetch(ctx context.Context, p *storedProfile, target, 
 			req.AddCookie(cookie)
 		}
 	}
+	// Only a failed connection attempt before GotConn proves no POST
+	// was sent. An opaque transport error remains ambiguous.
+	var started, connected atomic.Bool
+	if payload != nil {
+		req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			GetConn: func(string) { started.Store(true) },
+			GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+		}))
+	}
 	resp, err := t.upstream.RoundTrip(req)
 	if err != nil {
+		failed.notSent = started.Load() && !connected.Load()
 		return failed
 	}
 	defer resp.Body.Close()

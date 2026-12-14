@@ -69,8 +69,9 @@ const env=process.env;
 if (env.APP_MASTER_KEY || env.TELEGRAM_BOT_TOKEN || env.LUXMED_PROFILE_ID !== '42') process.exit(1);
 process.on('SIGTERM',()=>{writeFileSync(env.LUXMED_PROFILE_DIR+'/closed','');process.exit()});
 createServer().on('upgrade',(r,s)=>{
+ if (r.url!=='/vnc' || r.headers['sec-websocket-protocol']!=='binary') return s.destroy();
  const key=createHash('sha1').update(r.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
- s.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: '+key+'\r\n\r\n');
+ s.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Protocol: binary\r\nSec-WebSocket-Accept: '+key+'\r\n\r\n');
 }).listen(env.LUXMED_LOGIN_SOCKET,()=>console.log("ready"));`
 	if err := os.WriteFile("tools/browser-session/login.mjs", []byte(stub), 0600); err != nil {
 		t.Fatal(err)
@@ -86,7 +87,7 @@ createServer().on('upgrade',(r,s)=>{
 		v.serve(w, r.WithContext(ctx), 42)
 	}))
 	defer server.Close()
-	c, _, err := websocket.Dial(ctx, server.URL+"/vnc", nil)
+	c, _, err := websocket.Dial(ctx, server.URL+"/vnc", &websocket.DialOptions{Subprotocols: []string{"binary"}})
 	if err != nil {
 		t.Fatal(err)
 	}

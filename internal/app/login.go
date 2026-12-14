@@ -100,7 +100,7 @@ func (v *loginViewer) serve(w http.ResponseWriter, r *http.Request, id int64) {
 		// Never log the helper's output, profile, arguments or upstream errors.
 		err := cmd.Wait()
 		<-readDone
-		if err != nil && cmd.ProcessState != nil {
+		if err != nil && cmd.ProcessState != nil && !cmd.ProcessState.Success() {
 			code := cmd.ProcessState.ExitCode()
 			stage := map[int]string{10: "chromium", 11: "portal", 12: "screencast", 13: "save"}[code]
 			if stage == "" {
