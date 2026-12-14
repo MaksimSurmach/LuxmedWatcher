@@ -69,10 +69,22 @@ async function setup(t, { locale = 'en', telegram = false, start = '', service =
 for (const locale of locales) test('Schedule fits compact and wide layouts in ' + locale, async t => {
   const { page, open } = await setup(t, { locale, service: 'Konsultacja kardiologiczna z badaniem echokardiograficznym' });
   await open();
-  for (const width of [360, 390, 759, 760, 761, 768, 929, 930, 931, 1149, 1150, 1151, 1440]) {
+  for (const width of [320, 360, 390, 759, 760, 761, 768, 929, 930, 931, 1149, 1150, 1151, 1440]) {
     await page.setViewportSize({ width, height: 844 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'overflow at ' + width);
     assert.equal(await page.locator('[data-watch-select]').isVisible(), width <= 930);
+    if (width <= 390) {
+      const picker = page.locator('[data-watch-select]');
+      const title = await page.locator('#watch-title').boundingBox();
+      const bounds = await picker.boundingBox();
+      assert.ok(bounds.height >= 44 && bounds.y <= title.y && bounds.y + bounds.height >= title.y + title.height,
+        'the service heading is the selector at ' + width);
+      assert.equal(await page.locator('.filter').evaluateAll(filters => filters.every(filter => {
+        const label = filter.querySelector('span');
+        return label.textContent === filter.querySelector('select').selectedOptions[0].textContent &&
+          label.scrollWidth <= label.clientWidth && label.scrollHeight <= label.clientHeight;
+      })), true, 'clipped filter at ' + width);
+    }
     const box = await page.locator('[data-slot="1"]').boundingBox();
     assert.ok(box.width >= 44 && box.height >= 44, 'small time button at ' + width);
   }
@@ -108,6 +120,15 @@ test('Same-day continuation, next days and back keep the original selection', as
   await page.locator('[data-page=prev]').click();
   await page.locator('[data-slot="1"]').waitFor();
   assert.equal(await page.locator('[data-slot]').count(), 2);
+});
+
+test('A denied continuation clears previously rendered appointments', async t => {
+  const { page, handlers, open } = await setup(t);
+  handlers.schedule = ({ After }) => After ? 403 : schedule([appointment], { More: true, Next: next });
+  await open();
+  await page.locator('[data-page=day]').click();
+  await page.locator('[data-retry]').first().waitFor();
+  assert.equal(await page.locator('[data-slot]').count(), 0);
 });
 
 test('A stale cursor restarts with the current filters. Switching searches clears them', async t => {
@@ -181,6 +202,17 @@ test('A later filter wins even if the previous response arrives last', async t =
   assert.equal(await page.locator('[data-slot="2"]').count(), 0);
 });
 
+test('A failed filter never presents the previous results under the new selection', async t => {
+  const { page, open, handlers } = await setup(t, { telegram: true });
+  await open();
+  handlers.schedule = () => 503;
+  await page.locator('[data-filter=period]').selectOption('eve');
+  await page.locator('[data-retry]').first().waitFor();
+  assert.equal(await page.locator('[data-slot]').count(), 0);
+  assert.equal(await page.locator('[data-matched]').textContent(), '');
+  assert.equal(await page.locator('[data-filter=period]').inputValue(), 'eve');
+});
+
 test('Failed refresh keeps the last snapshot but blocks booking until recovery', async t => {
   const { page, handlers, open } = await setup(t);
   await open();
@@ -192,6 +224,22 @@ test('Failed refresh keeps the last snapshot but blocks booking until recovery',
   await page.locator('[data-retry]').first().click();
   await page.locator('[data-slot="2"]:enabled').waitFor();
   assert.equal(await page.locator('[data-slot="1"]').count(), 0);
+});
+
+test('A successful pause followed by a failed snapshot disables the previous times and commands', async t => {
+  const { page, handlers, open } = await setup(t);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open();
+  handlers.status = () => 204;
+  handlers.load = () => 503;
+  await Promise.all([
+    page.waitForResponse(r => r.url().endsWith('/load')),
+    page.locator('[data-pause]').click(),
+  ]);
+  await page.locator('[data-retry]').first().waitFor();
+  assert.equal(await page.locator('[data-slot="1"]').isDisabled(), true);
+  assert.equal(await page.locator('[data-pause]').isDisabled(), true);
+  assert.equal(await page.locator('[data-settings]').isDisabled(), true);
 });
 
 test('A stale pause reloads the watch, never retries the mutation', async t => {

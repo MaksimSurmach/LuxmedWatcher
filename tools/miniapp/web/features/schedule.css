@@ -13,7 +13,7 @@
 .alerts:empty, .notices:empty { display: none; }
 .alerts .alert { margin-bottom: 18px; }
 
-.service-picker { display: none; }
+.service-picker select, .service-picker::after { display: none; }
 .schedule-layout { display: grid; grid-template-columns: 287px minmax(0, 1fr); gap: 22px; align-items: start; }
 .schedule-empty .empty { justify-items: center; }
 
@@ -61,8 +61,19 @@
 .pause .icon { width: 18px; height: 18px; }
 
 .filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; padding: 0 24px; }
-.filter { min-width: 0; }
-.filters select { min-height: 44px; color: var(--ink); font-size: 15px; font-weight: 500; text-overflow: ellipsis; }
+/* The native picker handles input. The visible value can wrap, unlike a closed select. */
+.filter {
+  position: relative; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  min-width: 0; min-height: 44px; padding: 6px 12px; border: 1px solid var(--perf); border-radius: 10px;
+  color: var(--ink); font-size: 15px; font-weight: 500; line-height: 1.25; overflow-wrap: anywhere;
+}
+.filter::after, .service-picker::after {
+  content: ''; flex: none; width: 6px; height: 6px; margin: -3px 2px 0 0;
+  border: solid var(--carbon); border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+.filter select, .service-picker select { position: absolute; inset: 0; height: 100%; opacity: 0; cursor: pointer; }
+.filter:focus-within, .service-picker:focus-within { outline: 2px solid var(--act); outline-offset: 2px; }
+.filter:has(option:not(:first-child):checked) { background: var(--selected); }
 .matched { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; min-height: 52px; padding: 12px 24px; color: var(--muted); font-size: 14px; }
 .matched .flat { min-height: 44px; padding: 0 4px; font-size: 14px; }
 .notices { display: grid; gap: 8px; padding: 0 24px 14px; }
@@ -113,8 +124,12 @@
 @media (max-width: 930px) {
   .schedule-layout { grid-template-columns: minmax(0, 1fr); }
   .services { display: none; }
-  .service-picker { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; color: var(--muted); font-size: 14px; }
-  .service-picker select { flex: 1; min-height: 48px; color: var(--ink); font-weight: 700; }
+  .watch-heading { flex: 1; }
+  .service-picker {
+    position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    min-height: 44px; padding: 7px 12px; border-radius: 10px; background: var(--selected);
+  }
+  .service-picker select, .service-picker::after { display: block; }
 }
 @media (max-width: 760px) {
   .schedule-page { padding-top: 18px; }
@@ -132,7 +147,7 @@
   .watch-heading h2 { font-size: 18px; }
   .watch-actions .pause { display: none; }
   .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 0 14px; }
-  .filters select { padding-inline: 10px; background: var(--paper); font-size: 14px; }
+  .filter { padding-inline: 9px; background: var(--paper); font-size: 14px; }
   .matched { padding-inline: 16px; font-size: 13px; }
   .notices { padding-inline: 16px; }
   .day-head { padding: 12px 16px; font-size: 14px; }

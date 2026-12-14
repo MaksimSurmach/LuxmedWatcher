@@ -507,40 +507,21 @@ const watchErrors = new Map([
 ]);
 const timeOf = (date) => `${dateText(date)}, ${clock.format(new Date(date))}`;
 
-// Commands change one search; then both the snapshot and the schedule are read again.
-async function afterCommand() {
-  const id = renderID;
-  const latest = await api('load');
-  if (id !== renderID) return;
-  applySnapshot(latest);
+// Even a lost response may have changed the watch. Read back once, never replay the command.
+async function setStatus(watch, status, button) {
+  await run(button, async () => {
+    await api('status', { ID: watch.ID, ConfigVersion: watch.ConfigVersion, Status: status });
+    if (status === 'deleted') flash(t('watches.deleted'));
+  });
   await scheduleView?.reload();
 }
 
-// A 412/428 answer means another tab changed the search: reread, never overwrite.
-function setStatus(watch, status, button, errorTarget) {
-  return run(button, async () => {
-    try {
-      await api('status', { ID: watch.ID, ConfigVersion: watch.ConfigVersion, Status: status });
-    } catch (error) {
-      if (error.key === 'error.stale') await afterCommand().catch(() => {});
-      throw error;
-    }
-    await afterCommand();
-    if (status === 'deleted') flash(t('watches.deleted'));
-  }, errorTarget);
-}
-
-function setAutoBook(button, watch, enabled) {
-  void run(button, async () => {
-    try {
-      await api('autobook', { ID: watch.ID, ConfigVersion: watch.ConfigVersion, Enabled: enabled });
-    } catch (error) {
-      if (error.key === 'error.stale') await afterCommand().catch(() => {});
-      throw error;
-    }
-    await afterCommand();
+async function setAutoBook(button, watch, enabled) {
+  await run(button, async () => {
+    await api('autobook', { ID: watch.ID, ConfigVersion: watch.ConfigVersion, Enabled: enabled });
     flash(t(enabled ? 'watches.autobook_enabled' : 'watches.autobook_disabled'));
   });
+  await scheduleView?.reload();
 }
 
 const accessErrors = ['luxmed_authentication', 'luxmed_account_missing'];
@@ -609,11 +590,11 @@ function watchSheet(watch, opener) {
           const result = await api('check', { ID: watch.ID, ConfigVersion: watch.ConfigVersion });
           flash(result.Partial ? t('watches.check_partial') : t('watches.check_count', { count: result.Count }));
           dialog.close();
-          await afterCommand();
+          await scheduleView?.reload();
         } catch (error) {
           if (error.key === 'error.stale') {
             dialog.close();
-            await afterCommand();
+            await scheduleView?.reload();
             flash(errorText(error));
             return;
           }
@@ -671,7 +652,7 @@ function searchesScreen(id) {
     newWatch: () => void editor(),
     editWatch: (watch) => void editor(watch),
     watchSettings: watchSheet,
-    setStatus: (watch, status, button) => setStatus(watch, status, button),
+    setStatus,
     signIn: () => void switchTab('settings'),
     flash, errorText, ratingLink, pending, icon, linked,
   });
