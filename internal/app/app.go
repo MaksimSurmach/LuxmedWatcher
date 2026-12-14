@@ -67,7 +67,7 @@ func New(cfg Config, logger *slog.Logger) *App {
 	return &App{cfg: cfg, logger: logger}
 }
 
-func (a *App) Run(ctx context.Context) error {
+func (a *App) Run(ctx context.Context) (runErr error) {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -83,7 +83,11 @@ func (a *App) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer func() {
+		if err := db.Close(); err != nil {
+			runErr = errors.Join(runErr, fmt.Errorf("close %s database: %w", backend, err))
+		}
+	}()
 	if err := a.configureReconnectJournal(db); err != nil {
 		return err
 	}
@@ -250,7 +254,7 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	defer func() {
 		if err := host.Close(); err != nil {
-			a.logger.Error("release engine ownership", "err", err)
+			runErr = errors.Join(runErr, fmt.Errorf("release engine ownership: %w", err))
 		}
 	}()
 	ctx = host.Context()

@@ -184,7 +184,10 @@ func (db *DB) Migrate(ctx context.Context) error {
 	if err := quarantineUnreadableWatches(ctx, tx); err != nil {
 		return fmt.Errorf("pause searches with unreadable filters: %w", err)
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit Watcher schema transaction: %w", err)
+	}
+	return nil
 }
 
 func (db *DB) createSchema(ctx context.Context, tx *sql.Tx) error {
