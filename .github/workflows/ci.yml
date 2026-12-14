@@ -142,8 +142,10 @@ jobs:
           push: false
           load: true
           tags: luxmed-watcher:ci
-          cache-from: type=gha,scope=full
-          cache-to: type=gha,mode=max,scope=full
+          # Keep the Go builder local to this job. Restoring its layers from
+          # the remote cache stalled before compilation in repeated builds.
+          cache-from: type=gha,scope=runtime-full
+          cache-to: type=gha,mode=min,scope=runtime-full
 
       - name: Build slim image (watcher only)
         uses: docker/build-push-action@v6
@@ -153,8 +155,8 @@ jobs:
           push: false
           load: true
           tags: luxmed-watcher:ci-slim
-          cache-from: type=gha,scope=slim
-          cache-to: type=gha,mode=max,scope=slim
+          cache-from: type=gha,scope=runtime-slim
+          cache-to: type=gha,mode=min,scope=runtime-slim
 
       - name: Build standalone gateway
         uses: docker/build-push-action@v6
