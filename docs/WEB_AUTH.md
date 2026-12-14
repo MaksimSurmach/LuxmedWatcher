@@ -1,6 +1,6 @@
 # Web sign-in without Telegram
 
-The dashboard and the Chrome sign-in viewer can be used from a normal browser through OpenID Connect (OIDC). Telegram Mini App access keeps working unchanged and the two can run side by side. Web sign-in is off unless `LUXMED_WEB_OIDC_ISSUER` is set.
+The dashboard and the Chrome sign-in viewer can be used from a normal browser through OpenID Connect (OIDC). Telegram Mini App access keeps working unchanged and the two can run side by side. For the default single-owner installation see [local sign-in](LOCAL_WEB.md). An OIDC issuer replaces the local code form.
 
 ## Schedule entry points
 
@@ -16,7 +16,7 @@ first resolves its slot through `history`. The private Control API has no schedu
 1. `GET /app` outside Telegram calls `POST /api/dashboard/web/session`. Without a session it shows **Sign in**, a link to `GET /api/dashboard/web/login`.
 2. `web/login` stores state, nonce and a PKCE verifier in the sealed, 10-minute `__Host-luxmed_oidc` cookie and redirects to the provider (authorization code flow, `S256`).
 3. `GET /api/dashboard/web/callback` checks state, exchanges the code with the verifier, verifies the ID token (signature via JWKS, `iss`, `aud`, `azp`, `exp`/`iat`/`nbf`, nonce) and sets `__Host-luxmed_web`: AES-GCM sealed `{issuer, subject, expiry}`, `HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/`. It answers `303 /app` with `Referrer-Policy: no-referrer`. Provider access and refresh tokens are discarded.
-4. Each browser tab calls `POST /api/dashboard/web/session` once. The response includes an opaque `binding` for the current login, account and profile. Keep it in memory and supply it as `X-Watcher-Web-Session` with every subsequent cookie-authenticated dashboard request, logout and `POST /api/session`. A changed login or account mapping causes a 401. Discard the tab state and start again. A 403 bootstrap for an unmapped subject also provides a binding so the user can sign out. A binding alone cannot authenticate a request. The exact `Origin` must match `LUXMED_MINIAPP_URL`, and `Sec-Fetch-Site`, when sent, must be `same-origin`. The account comes from `ResolveIdentity(issuer, subject)`, and the browser profile from `ProfileKey(user)`.
+4. Each browser tab calls `POST /api/dashboard/web/session` once. The response includes an opaque `binding` for the current login, account and profile. Keep it in memory and supply it as `X-Watcher-Web-Session` with every subsequent cookie-authenticated dashboard request, logout and `POST /api/session`. A changed login or account mapping causes a 401. Discard the tab state and start again. A 403 bootstrap for an unmapped subject also provides a binding so the user can sign out. A binding alone cannot authenticate a request. The exact `Origin` must match `WATCHER_WEB_ORIGIN`, and `Sec-Fetch-Site`, when sent, must be `same-origin`. The account comes from `ResolveIdentity(issuer, subject)`, and the browser profile from `ProfileKey(user)`.
 5. For Chrome sign-in and MFA, `connect` and `resume-viewer` return a single-use ticket and an embedded viewer URL. The dashboard passes the ticket to the viewer iframe in memory. The viewer calls `POST /api/session` with the ticket, cookie and tab binding. The same Go process checks the authorized profile and issues a 45-second viewer token. The token travels in the WebSocket subprotocol header. Watcher checks the login and profile again on upgrade before launching Chromium.
 6. `POST /api/dashboard/web/logout` clears the cookie. Sessions expire after `LUXMED_WEB_SESSION_TTL` and are not renewed. Signing out clears the local cookie. It does not terminate the identity provider session. Cached signing keys expire after 24 hours. An unsuccessful refresh cannot extend that deadline.
 
@@ -26,7 +26,7 @@ Only the `__Host-luxmed_web` and `__Host-luxmed_oidc` cookies reach dashboard ha
 
 ## Configuration
 
-Register a confidential (or public PKCE) client at the provider with redirect URI `<LUXMED_MINIAPP_URL>/api/dashboard/web/callback`.
+Register a confidential (or public PKCE) client at the provider with redirect URI `<WATCHER_WEB_ORIGIN>/api/dashboard/web/callback`.
 
 Watcher (`luxmed-watcher`), which serves `/api/dashboard/*`:
 
@@ -39,7 +39,7 @@ Watcher (`luxmed-watcher`), which serves `/api/dashboard/*`:
 | `LUXMED_WEB_SESSION_KEY` | yes | At least 32 random bytes, base64 or hex (`openssl rand -base64 32`). Rotating it signs everyone out |
 | `LUXMED_WEB_SESSION_TTL` | no | Go duration, default `12h` |
 | `WATCHER_IDENTITIES` | yes | JSON list mapping identities to accounts and browser profiles, e.g. `[{"issuer":"https://id.example","subject":"248289761001","profile":1001}]` (parsed by the app wiring) |
-| `LUXMED_MINIAPP_URL` | yes | Public https origin, also used for the redirect URI |
+| `WATCHER_WEB_ORIGIN` | yes | Public HTTPS origin for the redirect URI. Defaults to LUXMED_MINIAPP_URL when configured |
 
 ## Starting the standalone dashboard
 

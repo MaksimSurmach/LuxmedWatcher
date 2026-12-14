@@ -1,8 +1,25 @@
 # LuxmedWatcher
 
-LuxmedWatcher checks appointment availability and coordinates bookings through the LuxMed patient portal. Use the [Go library](docs/CORE.md), [standalone web dashboard](docs/WEB_AUTH.md), Telegram, or a combination. The [default deployment](docs/DEPLOYMENT.md) runs one Go watcher in one container. Telegram, [web and Mini App](docs/DEPLOYMENT.md#web-and-mini-app) share the same service. Chromium runs only during interactive sign-in. Go handles routine portal requests.
+LuxmedWatcher checks appointment availability and coordinates bookings through the LuxMed patient portal. Use the [Go library](docs/CORE.md), [standalone web dashboard](docs/LOCAL_WEB.md), [CLI](docs/CLI.md), Telegram, or a combination. The [default deployment](docs/DEPLOYMENT.md) runs one Go watcher in one container. Telegram, [web and Mini App](docs/DEPLOYMENT.md#web-and-mini-app) share the same service. Chromium runs only during interactive sign-in. Go handles routine portal requests.
 
 **Upgrading from pre-Core.** Watcher rejects unversioned databases. [Preserve the previous installation](docs/DEPLOYMENT.md#upgrading) and use a fresh SQLite path or PostgreSQL schema and fresh browser profiles. Keep the old volume and key for rollback.
+
+## Start locally
+
+Copy the example environment on a fresh install and set only `APP_MASTER_KEY` to the output of `openssl rand -base64 32`. Keep the key and database volume across restarts. Then run
+
+```sh
+docker compose up -d --build
+docker compose exec luxmed-watcher luxmed-watcher ctl login
+```
+
+Open [the dashboard](http://127.0.0.1:8080/app) and enter the one-time code. Connect your LUX MED account separately in Settings. SQLite, the web dashboard and local console work without a bot or external identity provider.
+
+- [Web and runtime switches](docs/LOCAL_WEB.md) and [multi-user OIDC](docs/WEB_AUTH.md)
+- [Clinic maps, one-time location and doctor filters](docs/PLACES.md)
+- [Web Push, email, calendar export and chat channels](docs/NOTIFICATIONS.md)
+
+Only a complete search may trigger automatic booking. A partial response can show available times while the watcher waits for a complete check.
 
 ## Run with Telegram
 
@@ -21,7 +38,7 @@ set +a
 go run ./cmd/luxmed-watcher
 ```
 
-Use one running watcher per database and Telegram token. The readiness probe is `GET /healthz` at `HEALTH_ADDR` (default `:8080`). It checks the database connection.
+Use one running watcher per database and Telegram token. The readiness probe is `GET /healthz` at `HEALTH_ADDR` (default `127.0.0.1:8080` from source, `:8080` inside Docker). It checks the database connection.
 
 ### PostgreSQL
 

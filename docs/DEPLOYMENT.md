@@ -12,10 +12,8 @@ For an upgrade, [check the existing data](#upgrading) before starting.
 
 1. Copy `.env.example` to `.env`. Generate `APP_MASTER_KEY` with
    `openssl rand -base64 32`. Keep the key stable and back it up separately.
-2. For Telegram set `TELEGRAM_BOT_TOKEN` and `ADMIN_TELEGRAM_IDS`.
-   For browser access configure [OIDC and identities](WEB_AUTH.md).
-3. For either UI set `LUXMED_MINIAPP_URL` to the public HTTPS origin without
-   a path. Leave it empty for a bot without the dashboard.
+2. For [local web and CLI](LOCAL_WEB.md) no other services are needed. For multi-user web access configure [OIDC and identities](WEB_AUTH.md).
+3. For Telegram set `TELEGRAM_BOT_TOKEN` and `ADMIN_TELEGRAM_IDS`. The Mini App also needs a public HTTPS origin in `LUXMED_MINIAPP_URL`. To lock out the web dashboard use `WATCHER_WEB=disabled`.
 4. Run `docker compose up -d --build` from the repository root.
    Check `docker compose ps` and `curl -fsS http://127.0.0.1:8080/healthz`
    with the default binding.
@@ -60,6 +58,8 @@ export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/luxmed-browsers"
 ```
 
 ## Upgrading
+
+This version migrates an idle v3 database to v4 automatically. After a crash, recover ownership with the old v3 binary and stop it cleanly first. Back up before starting the new binary. Roll back using the old binary with the pre-upgrade backup. [Migration details](PLACES.md#integration-and-upgrade).
 
 Use the original project name for a versioned database. Stop the old watcher
 before starting its replacement. Check the actual mounts with
