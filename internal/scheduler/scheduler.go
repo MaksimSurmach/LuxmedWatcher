@@ -243,7 +243,7 @@ func (r *Runner) checkWithAccount(ctx context.Context, requested domain.Watch, m
 			return 0, ErrRateLimited
 		}
 	}
-	count, err = r.run(ctx, user, watch, state, started)
+	count, err = r.run(ctx, user, watch, state, started, manual)
 	if errors.Is(err, errAutoBooked) {
 		r.mu.Lock()
 		state.next = time.Now().Add(r.minimumInterval)
@@ -307,6 +307,12 @@ func (r *Runner) checkWithAccount(ctx context.Context, requested domain.Watch, m
 			return count, errors.Join(err, fmt.Errorf("save LuxMed reconnect status: %w", beginErr))
 		}
 	}
+	// For an armed search the timestamp and error describe the same scheduled
+	// attempt. A refresh reports its own result to the caller without moving
+	// that deadline. Account backoff and sign-in recovery still apply.
+	if manual && watch.AutoBook && !authFailed {
+		return count, err
+	}
 	recordCtx, stop := context.WithTimeout(parent, 5*time.Second)
 	defer stop()
 	if writeErr := r.db.MarkWatchCheckedForMode(recordCtx, user, watch, err == nil, status); errors.Is(writeErr, sql.ErrNoRows) || errors.Is(writeErr, store.ErrCredentialsChanged) {
@@ -317,7 +323,7 @@ func (r *Runner) checkWithAccount(ctx context.Context, requested domain.Watch, m
 	return count, err
 }
 
-func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, state *accountCheck, started time.Time) (int, error) {
+func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, state *accountCheck, started time.Time, manual bool) (int, error) {
 	client, account, err := r.searchClient(ctx, user, state)
 	if err != nil {
 		return 0, err
@@ -382,8 +388,9 @@ func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, 
 		return len(seen), errors.Join(searchErr, fmt.Errorf("save search history: %w", err))
 	}
 	defer r.dispatcher.Wake()
-	// An incomplete day can hide a better match. Never reserve before a full check.
-	if watch.AutoBook && result.Checked && searchErr == nil {
+	// Manual checks and reconnect probes only refresh availability. A complete
+	// scheduled search owns both the booking decision and release of held events.
+	if !manual && watch.AutoBook && result.Checked && searchErr == nil {
 		if err := r.autoBook(ctx, user, watch, distinct, client, state); err != nil {
 			return len(seen), err
 		}

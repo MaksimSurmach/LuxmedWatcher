@@ -81,10 +81,14 @@ func TestScheduleIndexScopesOwnerAndExcludesBookings(t *testing.T) {
 		if _, fresh, err := db.ScheduleIndex(ctx, owner.ID, now); err != nil || len(fresh) != 1 || fresh[0].ID != shared.ID {
 			t.Fatalf("paused search retained in fresh snapshot: %v", err)
 		}
-		// The legacy history read keeps its booking-agnostic visibility.
-		legacy, err := db.HistoryByIDs(ctx, owner.ID, now, []int64{booked.ID})
-		if err != nil || len(legacy) != 1 {
-			t.Fatalf("legacy history = %+v, %v", legacy, err)
+		// A claim hides the slot from live views without erasing watch history.
+		current, err := db.HistoryByIDs(ctx, owner.ID, now, []int64{booked.ID, shared.ID})
+		if err != nil || len(current) != 1 || current[0].ID != shared.ID {
+			t.Fatalf("available history = %+v, %v", current, err)
+		}
+		history, err := db.WatchHistory(ctx, owner.ID, first, 10, 0)
+		if err != nil || !slices.ContainsFunc(history, func(row domain.AppointmentHistory) bool { return row.ID == booked.ID }) {
+			t.Fatalf("missing booked slot in watch history: %v", err)
 		}
 		if _, index, err := db.ScheduleIndex(ctx, other.ID, now); err != nil || len(index) != 1 || index[0].ID != foreignRow.ID {
 			t.Fatalf("other owner index = %+v, %v", index, err)

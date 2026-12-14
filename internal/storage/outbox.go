@@ -144,14 +144,31 @@ func queueSlots(ctx context.Context, tx *sql.Tx, user model.User, update SearchH
 		return err
 	}
 	state := "ready"
+	expires := update.StartedAt.Add(24 * time.Hour).UTC()
 	if held {
 		state = "held"
+	}
+	if held && update.Complete {
+		// A prolonged partial search can outlive a held batch. Reuse its
+		// recipient snapshot after a full refresh has withdrawn missing slots.
+		// Only ResolveSlotEvents may release it after the booking decision.
+		if _, err := tx.ExecContext(ctx, `
+ UPDATE events SET state='held', expires_at=$4
+ WHERE watch_id=$1 AND config_version=$2 AND credential_revision=$3
+ AND state IN ('held','cancelled') AND expires_at <= $5
+ AND NOT EXISTS (SELECT 1 FROM bookings WHERE watch_id=$1 AND
+   ((status='confirmed' AND automatic AND watch_version=$2) OR (status IN ('pending','unknown') AND date_time>$5)))
+ AND EXISTS (SELECT 1 FROM event_slots WHERE event_id=events.id)
+ AND NOT EXISTS (SELECT 1 FROM deliveries WHERE event_id=events.id AND (attempts<>0 OR status<>'ready'))`,
+			update.WatchID, update.ConfigVersion, user.CredentialRevision, expires, time.Now().UTC()); err != nil {
+			return err
+		}
 	}
 	var id int64
 	err := tx.QueryRowContext(ctx, `
  INSERT INTO events(user_id,kind,watch_id,config_version,credential_revision,state,expires_at)
  VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-		user.ID, delivery.SlotsFound, update.WatchID, update.ConfigVersion, user.CredentialRevision, state, update.StartedAt.Add(24*time.Hour).UTC()).Scan(&id)
+		user.ID, delivery.SlotsFound, update.WatchID, update.ConfigVersion, user.CredentialRevision, state, expires).Scan(&id)
 	if err != nil {
 		return err
 	}

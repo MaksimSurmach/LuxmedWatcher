@@ -129,11 +129,10 @@ func (db *DB) deliveryContent(ctx context.Context, tx *sql.Tx, c delivery.Claim,
 		return to, msg, err
 	}
 	rows, err := tx.QueryContext(ctx, historySelect()+`
- WHERE watch_id=$1 AND status NOT IN ('expired','hidden') AND `+db.dateTimeSQL("date_time")+`>`+db.dateTimeSQL("$2")+`
+ WHERE `+db.availableHistoryFilter()+` AND watch_id=$4
  AND id IN (SELECT slot_id FROM event_slots WHERE event_id=$3)
- AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.user_id=$4 AND b.fingerprint=appointment_history.fingerprint)
  ORDER BY (SELECT position FROM event_slots WHERE event_id=$3 AND slot_id=appointment_history.id)`,
-		watchID.Int64, now.UTC(), c.EventID, to.UserID)
+		to.UserID, now.UTC(), c.EventID, watchID.Int64)
 	if err != nil {
 		return to, msg, err
 	}

@@ -641,10 +641,13 @@ func (db *DB) RecentHistory(ctx context.Context, userID int64, limit, offset int
 	return db.WatchHistory(ctx, userID, 0, limit, offset)
 }
 
-// Only running watches can confirm availability. Overlapping searches can observe the same slot.
+// Match the original slot ID for legacy fingerprints and the current
+// fingerprint for overlapping watches. Every booking outcome blocks the slot.
 func (db *DB) availableHistoryFilter() string {
 	return `watch_id IN (SELECT id FROM watches WHERE user_id=$1 AND status='active')
-		AND status NOT IN ('expired','hidden') AND ` + db.dateTimeSQL("date_time") + " > " + db.dateTimeSQL("$2")
+		AND status NOT IN ('expired','hidden') AND ` + db.dateTimeSQL("date_time") + " > " + db.dateTimeSQL("$2") + `
+		AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.user_id=$1
+			AND (b.slot_id=appointment_history.id OR b.fingerprint=appointment_history.fingerprint))`
 }
 
 func (db *DB) AvailableHistoryCount(ctx context.Context, userID int64, asOf time.Time) (int, error) {
@@ -675,7 +678,7 @@ func (db *DB) AvailableHistoryIndex(ctx context.Context, userID int64, asOf time
 	return slots, rows.Err()
 }
 
-// HistoryByIDs loads current slot data in the requested order, omitting hidden or removed slots.
+// HistoryByIDs loads current slot data in the requested order, omitting hidden, booked or removed slots.
 func (db *DB) HistoryByIDs(ctx context.Context, userID int64, asOf time.Time, ids []int64) ([]domain.AppointmentHistory, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -725,8 +728,7 @@ type NotificationOptionsCursor = model.NotificationOptionsCursor
 // A message ID is local to one Telegram chat. Recheck the current identity
 // and original destination, including when a delayed callback hides a slot.
 func (db *DB) telegramOptionFilter(owner model.User, watchID, messageID int64, now time.Time) (string, []any) {
-	filter := `watch_id=$2 AND status NOT IN ('hidden','expired')
-   AND ` + db.dateTimeSQL("date_time") + ` > ` + db.dateTimeSQL("$3") + `
+	filter := db.availableHistoryFilter() + ` AND watch_id=$3
    AND EXISTS (
     SELECT 1 FROM notification_history n
     JOIN watches w ON w.id=n.watch_id AND w.config_version=n.config_version AND w.status='active'
@@ -735,12 +737,11 @@ func (db *DB) telegramOptionFilter(owner model.User, watchID, messageID int64, n
     JOIN user_identities i ON i.user_id=d.user_id AND i.issuer=d.channel AND i.subject=d.address
     WHERE u.id=$1 AND u.status='active' AND u.role<>'' AND d.channel='telegram'
      AND d.instance='default' AND d.enabled AND i.revoked_at IS NULL
-     AND n.watch_id=$2 AND n.appointment_fingerprint=appointment_history.fingerprint
+     AND n.watch_id=$3 AND n.appointment_fingerprint=appointment_history.fingerprint
      AND n.appointment_history_id=appointment_history.id AND n.message_id=$4 AND n.status='sent'
      AND d.address=$5 AND i.subject=$6 AND u.credential_revision=$7
-     AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.user_id=$1 AND b.fingerprint=n.appointment_fingerprint)
    )`
-	return filter, []any{owner.ID, watchID, now.UTC(), messageID, strconv.FormatInt(owner.TelegramChatID, 10),
+	return filter, []any{owner.ID, now.UTC(), watchID, messageID, strconv.FormatInt(owner.TelegramChatID, 10),
 		strconv.FormatInt(owner.TelegramUserID, 10), owner.CredentialRevision}
 }
 

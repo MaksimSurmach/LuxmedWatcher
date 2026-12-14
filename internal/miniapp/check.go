@@ -11,8 +11,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
 )
 
-// check uses the normal account cooldown. The dashboard deadline is shorter
-// than the minimum booking budget, so this request only checks availability.
+// ManualCheck refreshes availability under the normal account cooldown.
 // An armed search remains armed for its next scheduled check.
 func (d *dashboard) check(w http.ResponseWriter, r *http.Request, user domain.User) {
 	var input struct{ ID, ConfigVersion int64 }
