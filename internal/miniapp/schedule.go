@@ -1,6 +1,9 @@
 package miniapp
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"net/http"
 	"time"
 
@@ -11,6 +14,8 @@ import (
 type scheduleResponse struct {
 	AsOf            string
 	SelectedWatchID int64
+	ConfigVersion   int64
+	Revision        string
 	TotalUnique     int
 	WatchCounts     []core.ScheduleCount
 	Matched         core.ScheduleMatched
@@ -20,6 +25,19 @@ type scheduleResponse struct {
 	Slots           []core.Slot
 	More            bool
 	Next            *dashboardHistoryCursor `json:",omitempty"`
+}
+
+// scheduleRevision lets a client revalidate previously loaded pages without
+// fetching all of them. A replacement can leave both counts and page one intact.
+func scheduleRevision(entries []core.ScheduleEntry) string {
+	hash := sha256.New()
+	var id [8]byte
+	for _, entry := range entries {
+		binary.BigEndian.PutUint64(id[:], uint64(entry.ID))
+		hash.Write(id[:])
+		hash.Write([]byte(entry.Day))
+	}
+	return base64.RawURLEncoding.EncodeToString(hash.Sum(nil))
 }
 
 // schedule reads one owned watch for the interactive dashboard only. Counts
@@ -80,6 +98,7 @@ func (d *dashboard) schedule(w http.ResponseWriter, r *http.Request, user domain
 	}
 	result := scheduleResponse{
 		AsOf: now.UTC().Format(time.RFC3339), SelectedWatchID: view.SelectedWatchID, TotalUnique: view.TotalUnique,
+		ConfigVersion: view.ConfigVersion, Revision: scheduleRevision(view.Entries),
 		WatchCounts: view.WatchCounts, Matched: view.Matched, Days: view.Days, Doctors: view.Doctors,
 		Facilities: view.Facilities, Slots: make([]core.Slot, 0, len(rows)), More: offset < len(entries),
 	}

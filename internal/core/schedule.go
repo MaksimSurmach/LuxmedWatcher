@@ -54,7 +54,7 @@ func (f ScheduleFilter) Scope(configVersion int64) string {
 }
 
 // Warsaw windows: before 12:00, [12:00, 17:00) and from 17:00.
-func (f ScheduleFilter) matches(h model.AppointmentHistory, withDay bool) bool {
+func (f ScheduleFilter) matchesBeforeDay(h model.AppointmentHistory) bool {
 	if f.DoctorID != nil && h.DoctorID != *f.DoctorID || f.FacilityID != nil && h.FacilityID != *f.FacilityID {
 		return false
 	}
@@ -73,7 +73,7 @@ func (f ScheduleFilter) matches(h model.AppointmentHistory, withDay bool) bool {
 			return false
 		}
 	}
-	return !withDay || f.Day == "" || local.Format(time.DateOnly) == f.Day
+	return true
 }
 
 type ScheduleCount struct {
@@ -171,7 +171,7 @@ func BuildSchedule(index []model.AppointmentHistory, owned []model.Watch, f Sche
 	s.visible = make(map[int64]*model.AppointmentHistory)
 	var matched []model.AppointmentHistory
 	for i, h := range selected {
-		if !f.matches(h, false) {
+		if !f.matchesBeforeDay(h) {
 			continue
 		}
 		day := h.DateTime.In(model.Location()).Format(time.DateOnly)

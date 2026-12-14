@@ -207,7 +207,7 @@ main[data-screen="searches"] { max-width: 1302px; }
 /* Dialogs: a bottom sheet on phones, a centered panel on wide screens */
 dialog {
   width: 100%; max-width: 560px; max-height: 92vh; max-height: 92dvh; margin: auto auto 0; padding: 0 0 var(--bottom); border: 0; border-radius: 16px 16px 0 0;
-  overflow: auto; overscroll-behavior: contain; background: var(--stock); color: var(--text); box-shadow: 0 -10px 40px rgb(20 56 74 / .18);
+  overflow: auto; overscroll-behavior: contain; background: var(--stock); color: var(--text); box-shadow: 0 -8px 32px rgb(0 0 0 / .16);
 }
 dialog::backdrop { background: rgb(14 26 29 / .45); }
 dialog h2 { padding: 22px 22px 6px; font-size: 1.2rem; }
@@ -298,7 +298,7 @@ details[open] > summary { margin-bottom: 8px; }
 #announcement:not(:empty) {
   pointer-events: none; position: fixed; z-index: 5; left: 50%; bottom: calc(var(--bar) + 24px + var(--bottom)); transform: translateX(-50%);
   width: min(420px, calc(100% - 32px)); padding: 12px 16px; border-radius: 12px;
-  background: var(--ink); color: var(--paper); font-weight: 600; box-shadow: 0 10px 30px rgb(14 26 29 / .25);
+  background: var(--ink); color: var(--paper); font-weight: 600; box-shadow: 0 8px 24px rgb(0 0 0 / .2);
 }
 
 @media (max-width: 359px) {

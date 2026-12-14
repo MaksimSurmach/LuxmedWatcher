@@ -23,4 +23,4 @@ docker run --rm --security-opt no-new-privileges:true \
   --cap-drop ALL --cap-add SYS_CHROOT --shm-size 512m \
   -v "$PWD/tools/miniapp:/opt/luxmed-browser/tools/miniapp:ro" \
   -v "$PWD/internal/i18n/web:/opt/luxmed-browser/internal/i18n/web:ro" \
-  -w /opt/luxmed-browser --entrypoint node "$image" --test tools/miniapp/channels.test.mjs
+  -w /opt/luxmed-browser --entrypoint node "$image" --test --test-concurrency=1 tools/miniapp/channels.test.mjs tools/miniapp/schedule.test.mjs

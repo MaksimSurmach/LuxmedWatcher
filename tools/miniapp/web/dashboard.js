@@ -608,7 +608,12 @@ function watchSheet(watch, opener) {
           dialog.close();
           await afterCommand();
         } catch (error) {
-          if (error.key === 'error.stale') await afterCommand().catch(() => {});
+          if (error.key === 'error.stale') {
+            dialog.close();
+            await afterCommand();
+            flash(errorText(error));
+            return;
+          }
           throw error;
         } finally {
           button.textContent = t('watches.check_now');
@@ -840,7 +845,7 @@ function bookingDialog(slot, { opener, nearby } = {}) {
       open.onclick = openPortal;
     }
     if (visit.Status === 'taken') {
-      showNeighbours(dialog, nearby?.() ?? [], next => {
+      showNeighbours(dialog, nearby?.(slot) ?? [], next => {
         dialog.close();
         bookingDialog(next, { opener, nearby });
       });
@@ -1702,6 +1707,13 @@ async function editor(watch, focusPicks = false) {
   // Editing starts at the review: everything is already filled in.
   goTo(watch ? 3 : 1, false);
 
+  async function recoverConflict(failure) {
+    if (!watch || ![412, 428].includes(failure.status)) throw failure;
+    if (id !== renderID) return;
+    await switchTab('searches');
+    flash(errorText(failure));
+  }
+
   form.onsubmit = (event) => {
     event.preventDefault();
     if (step < 3) {
@@ -1731,6 +1743,8 @@ async function editor(watch, focusPicks = false) {
           }
         }
         selectWatch(saved.ID);
+      } catch (failure) {
+        return recoverConflict(failure);
       } finally {
         form.inert = false;
       }
@@ -1743,7 +1757,11 @@ async function editor(watch, focusPicks = false) {
   if (remove) remove.onclick = () => {
     if (!window.confirm(t('editor.confirm_delete'))) return;
     void run(remove, async () => {
-      await api('status', { ID: watch.ID, ConfigVersion: watch.ConfigVersion, Status: 'deleted' });
+      try {
+        await api('status', { ID: watch.ID, ConfigVersion: watch.ConfigVersion, Status: 'deleted' });
+      } catch (failure) {
+        return recoverConflict(failure);
+      }
       selectWatch(0);
       await update('searches');
       flash(t('watches.deleted'));

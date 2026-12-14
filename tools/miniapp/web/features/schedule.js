@@ -86,9 +86,7 @@ function watchTitles(watches) {
   for (const watch of watches) {
     const entry = titles.get(watch.ID);
     if (repeats.get(entry.title) > 1) {
-      entry.detail = [watch.CityName, watch.DoctorName,
-        watch.DateFrom && watch.DateTo ? `${shortDate(watch.DateFrom)} — ${shortDate(watch.DateTo)}` : t('watches.period_days', { days: watch.NextDays }),
-      ].filter(Boolean).join(' · ');
+      entry.detail = conditions(watch);
     }
   }
   return titles;
@@ -176,6 +174,7 @@ export function mountSchedule(root, ctx) {
   const watches = () => state().Watches ?? [];
   const selectedWatch = () => watches().find(watch => watch.ID === selection.WatchID);
   const current = () => Boolean(data) && data.SelectedWatchID === selection.WatchID;
+  const bookable = () => current() && !stale && !updates && selectedWatch()?.Status === 'active' && !needsSignIn(state().AccountStatus);
   const displayed = () => chunks.slice(screens.at(-1)).flatMap(chunk => chunk.Slots);
 
   function begin(background) {
@@ -207,12 +206,18 @@ export function mountSchedule(root, ctx) {
       if (!live(request)) return;
       const page = await ctx.api('schedule', requestBody(selection), { signal });
       if (!live(request)) return;
+      const watch = watches().find(w => w.ID === page.SelectedWatchID);
+      if (page.SelectedWatchID && (!watch || (page.ConfigVersion && page.ConfigVersion !== watch.ConfigVersion))) {
+        // A mutation committed between load and schedule. Retry the pair once.
+        if (!sync) return void load(false, true);
+        throw new Error('inconsistent snapshot');
+      }
       failure = null;
       stale = false;
-      if (keep && page.Matched.Slots > 0) {
+      if (keep && data.ConfigVersion === page.ConfigVersion && page.Matched.Slots > 0) {
         // The user is reading a continuation: update context, offer the new start.
         const ids = (slots) => (slots ?? []).map(slot => slot.ID).join();
-        updates ||= page.Matched.Slots !== data.Matched.Slots || ids(page.Slots) !== ids(chunks[0].Slots);
+        updates ||= page.Revision !== data.Revision || page.Matched.Slots !== data.Matched.Slots || ids(page.Slots) !== ids(chunks[0].Slots);
         data = page;
       } else {
         data = page;
@@ -248,7 +253,7 @@ export function mountSchedule(root, ctx) {
   }
 
   async function page(kind) {
-    if (busy || stale) return;
+    if (busy || stale || updates) return;
     if (kind === 'prev') {
       if (screens.length < 2) return;
       chunks.length = screens.pop();
@@ -267,6 +272,10 @@ export function mountSchedule(root, ctx) {
       for (let i = 0; i < 5; i++) {
         const next = await ctx.api('schedule', requestBody(selection, after), { signal });
         if (!live(request)) return;
+        if (next.ConfigVersion !== data.ConfigVersion || next.Revision !== data.Revision) {
+          ctx.flash(t('schedule.expired'));
+          return void load(false, true);
+        }
         fetched.push({ Slots: next.Slots ?? [], More: Boolean(next.More && next.Next), Next: next.Next });
         if (fetched.at(-1).Slots.length || !fetched.at(-1).More) break;
         after = next.Next;
@@ -282,7 +291,7 @@ export function mountSchedule(root, ctx) {
       if (!live(request)) return;
       if (error.status === 404) {
         ctx.flash(t('schedule.expired'));
-        return void load();
+        return void load(false, true);
       }
       stale = true;
       failure = error;
@@ -307,7 +316,16 @@ export function mountSchedule(root, ctx) {
   }
 
   function choose(changes) {
+    const previous = selection.WatchID;
     selection = { ...selection, ...changes };
+    if (previous !== selection.WatchID) {
+      // The next service must never inherit the previous service's buttons.
+      data = null;
+      chunks = [];
+      failure = null;
+      updates = stale = linkedMissing = false;
+      render();
+    }
     void load();
   }
 
@@ -357,7 +375,7 @@ export function mountSchedule(root, ctx) {
     const active = watch?.Status === 'active';
     setHTML(parts.pause, `${icon(active ? 'pause' : 'play')}<span>${text(active ? 'watches.pause' : 'schedule.resume')}</span>`);
     parts.pause.dataset.status = active ? 'paused' : 'active';
-    parts.pause.disabled = parts.settings.disabled = !watch;
+    parts.pause.disabled = parts.settings.disabled = !watch || !current() || stale;
   }
 
   function options(select, items, value) {
@@ -403,7 +421,7 @@ export function mountSchedule(root, ctx) {
     if (linkedMissing) items.push(notice('warn', t('history.unavailable')));
     if (watch) {
       const kind = watchState(watch, state().AccountStatus);
-      if (kind === 'paused') items.push(notice('info', t('schedule.paused'), `<button type="button" class="primary" data-resume>${text('schedule.resume')}</button>`));
+      if (kind === 'paused' && current() && !stale) items.push(notice('info', t('schedule.paused'), `<button type="button" class="primary" data-resume>${text('schedule.resume')}</button>`));
       if (kind === 'partial') items.push(notice('warn', `${t('watches.check_partial')} ${successLine(watch)}`));
       if (kind === 'error') items.push(notice('warn', `${t(watch.LastError === 'luxmed_unavailable' ? 'error.luxmed_unavailable' : 'watches.check_error')} ${successLine(watch)}`));
     }
@@ -418,7 +436,7 @@ export function mountSchedule(root, ctx) {
   function timeButton(slot, doctor, day) {
     const time = clockText(slot.DateTime);
     const label = `${longDay(day)}. ${t('history.row_label', { time, doctor, address: [slot.Facility, slot.Address].filter(Boolean).join(', ') })}`;
-    return `<button type="button" class="time" data-slot="${Number(slot.ID)}" aria-label="${escape(label)}"${stale ? ' disabled' : ''}><time datetime="${escape(slot.DateTime)}">${escape(time)}</time></button>`;
+    return `<button type="button" class="time" data-slot="${Number(slot.ID)}" aria-label="${escape(label)}"${bookable() ? '' : ' disabled'}><time datetime="${escape(slot.DateTime)}">${escape(time)}</time></button>`;
   }
 
   function dayMarkup(day, totals) {
@@ -453,7 +471,7 @@ export function mountSchedule(root, ctx) {
   }
 
   function pagerMarkup() {
-    if (!current() || stale) return '';
+    if (!current() || stale || updates) return '';
     const items = [];
     if (screens.length > 1) items.push(`<button type="button" class="secondary" data-page="prev">${ctx.icon('back')}${text('schedule.prev_days')}</button>`);
     if (chunks.at(-1)?.More) {
@@ -528,7 +546,7 @@ export function mountSchedule(root, ctx) {
     const watch = selectedWatch();
     if (button.hasAttribute('data-slot')) {
       const slot = displayed().find(item => String(item.ID) === button.dataset.slot);
-      if (slot && !stale && current()) ctx.book(slot, button, () => neighbours(displayed(), slot));
+      if (slot && bookable()) openTime(slot, button);
     } else if (button.dataset.watchId) {
       const id = Number(button.dataset.watchId);
       if (id !== selection.WatchID) choose(emptySelection(id));
@@ -544,6 +562,14 @@ export function mountSchedule(root, ctx) {
     else if (button.hasAttribute('data-pause') && watch) void ctx.setStatus(watch, button.dataset.status, button);
     else if (button.hasAttribute('data-resume') && watch) void ctx.setStatus(watch, 'active', button);
   });
+
+  function openTime(slot, button) {
+    const taken = new Set();
+    ctx.book(slot, button, previous => {
+      taken.add(previous.ID);
+      return neighbours(displayed().filter(item => !taken.has(item.ID)), previous);
+    });
+  }
 
   async function start() {
     render();
@@ -563,7 +589,9 @@ export function mountSchedule(root, ctx) {
       }
     }
     await load();
-    if (linked && ctx.alive() && !stale && current() && linked.WatchID === selection.WatchID && data.Matched.Slots) ctx.book(linked, root.querySelector(`[data-slot="${linked.ID}"]`), () => neighbours(displayed(), linked));
+    if (linked && ctx.alive() && bookable() && linked.WatchID === selection.WatchID && data.Matched.Slots) {
+      openTime(linked, root.querySelector(`[data-slot="${linked.ID}"]`));
+    }
   }
   void start();
 

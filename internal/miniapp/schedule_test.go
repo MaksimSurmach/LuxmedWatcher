@@ -21,6 +21,8 @@ import (
 type schedulePage struct {
 	AsOf            string
 	SelectedWatchID int64
+	ConfigVersion   int64
+	Revision        string
 	TotalUnique     int
 	WatchCounts     []core.ScheduleCount
 	Matched         core.ScheduleMatched
@@ -135,7 +137,7 @@ func TestDashboardScheduleScopesOwnerFiltersAndCursor(t *testing.T) {
 
 	// The earliest slot is shared, so the lower ID wins the default and totals stay unique.
 	first := request(owner, `{}`, http.StatusOK)
-	if first.SelectedWatchID != busy || first.TotalUnique != 26 || len(first.WatchCounts) != 2 ||
+	if first.ConfigVersion != 1 || first.Revision == "" || first.SelectedWatchID != busy || first.TotalUnique != 26 || len(first.WatchCounts) != 2 ||
 		first.Matched != (core.ScheduleMatched{Slots: 26, Days: 1, Doctors: 1, Facilities: 1}) ||
 		len(first.Days) != 1 || first.Days[0].Count != 26 || len(first.Slots) != 24 || !first.More {
 		t.Fatalf("first page = %+v", first)
@@ -155,7 +157,7 @@ func TestDashboardScheduleScopesOwnerFiltersAndCursor(t *testing.T) {
 
 	same := fmt.Sprintf(`{"WatchID":%d,"After":%s}`, busy, cursor(first))
 	second := request(owner, same, http.StatusOK)
-	if len(second.Slots) != 2 || second.More || second.Slots[0]["ID"] == first.Slots[23]["ID"] {
+	if second.Revision != first.Revision || len(second.Slots) != 2 || second.More || second.Slots[0]["ID"] == first.Slots[23]["ID"] {
 		t.Fatalf("continuation = %+v", second)
 	}
 	// The cursor belongs to the owner, the filters and the watch version.
@@ -183,7 +185,7 @@ func TestDashboardScheduleScopesOwnerFiltersAndCursor(t *testing.T) {
 	put(busy, "new", start.Add(3*time.Hour))
 	request(owner, same, http.StatusNotFound)
 	fresh := request(owner, fmt.Sprintf(`{"WatchID":%d}`, busy), http.StatusOK)
-	if fresh.Matched.Slots != 25 || !fresh.More {
+	if fresh.Revision == first.Revision || fresh.Matched.Slots != 25 || !fresh.More {
 		t.Fatalf("unexpected refreshed schedule: %+v", fresh.Matched)
 	}
 	same = fmt.Sprintf(`{"WatchID":%d,"After":%s}`, busy, cursor(fresh))

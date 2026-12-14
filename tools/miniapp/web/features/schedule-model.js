@@ -32,12 +32,10 @@ export function requestBody(selection, after) {
   return body;
 }
 
-// A row merges times only when a reliable facility ID says they are the same
-// place: the same doctor ID, or no doctor at all. Text alone never merges rows.
+// Match the server grouping rule. Rows without either ID stand alone.
 function rowKey(slot) {
   const facility = Number(slot.FacilityID) > 0;
   if (facility && Number(slot.DoctorID) > 0) return `d${slot.DoctorID}:f${slot.FacilityID}:${slot.Address ?? ''}`;
-  if (facility && !slot.Doctor) return `d0:f${slot.FacilityID}:${slot.Address ?? ''}`;
   return `slot:${slot.ID}`;
 }
 

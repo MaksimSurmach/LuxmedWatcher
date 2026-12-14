@@ -260,3 +260,98 @@ test('An unavailable schedule cannot open a linked confirmation', async t => {
   await page.locator('[data-retry]').first().waitFor();
   assert.equal(await page.locator('#booking[open]').count(), 0);
 });
+
+test('Switching services disables commands until the new selection loads', async t => {
+  const { page, open, handlers, calls } = await setup(t);
+  const original = handlers.load;
+  handlers.load = () => {
+    const state = original();
+    state.Watches[1].Status = 'active';
+    return state;
+  };
+  const delayed = Promise.withResolvers();
+  handlers.schedule = ({ WatchID }) => WatchID === 5 ? delayed.promise : schedule();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open();
+  await page.locator('[data-watch-id="5"]').click();
+  assert.equal(await page.locator('#watch-title').textContent(), 'USG');
+  assert.equal(await page.locator('[data-pause]').isDisabled(), true);
+  assert.equal(await page.locator('[data-settings]').isDisabled(), true);
+  assert.equal(await page.locator('[data-slot]').count(), 0);
+  assert.equal(calls.some(c => c.action === 'status'), false);
+  delayed.resolve(schedule([], { SelectedWatchID: 5 }));
+  await page.locator('[data-pause]:enabled').waitFor();
+});
+
+for (const status of ['needs_login', 'search_paused']) test('Blocked account ' + status + ' disables visible slots', async t => {
+  const { page, handlers, open } = await setup(t);
+  const original = handlers.load;
+  handlers.load = () => ({ ...original(), AccountStatus: status });
+  await open();
+  assert.equal(await page.locator('[data-slot="1"]').isDisabled(), true);
+});
+
+test('A revision change invalidates a continuation even with the same count and first page', async t => {
+  const { page, handlers, open } = await setup(t);
+  const load = handlers.load;
+  let version = 3;
+  let revision = 'original';
+  handlers.load = () => {
+    const state = load();
+    state.Watches[0].ConfigVersion = version;
+    return state;
+  };
+  handlers.schedule = ({ After }) => schedule([After ? another : appointment], {
+    ConfigVersion: version, Revision: revision, More: !After, Next: After ? null : next,
+  });
+  await open();
+  await page.locator('[data-page=day]').click();
+  await page.locator('[data-slot="2"]').waitFor();
+  revision = 'replacement';
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await page.locator('[data-updates]').waitFor();
+  assert.equal(await page.locator('[data-slot="2"]').isDisabled(), true);
+  version++;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await page.locator('[data-slot="2"]').waitFor({ state: 'detached' });
+  assert.equal(await page.locator('[data-slot="1"]').isEnabled(), true);
+});
+
+test('Two taken times cannot suggest each other again', async t => {
+  const { page, handlers, open } = await setup(t);
+  handlers.book = () => ({ Status: 'taken' });
+  await open();
+  await page.locator('[data-slot="1"]').click();
+  await page.locator('#booking-open').click();
+  await page.locator('[data-near="2"]').click();
+  await page.locator('#booking-open').click();
+  await page.locator('#booking-open').waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('[data-near]').count(), 0);
+});
+
+for (const action of ['check', 'watch', 'status']) test('Conflict closes stale ' + action + ' controls and loads the new version', async t => {
+  const { page, open, handlers, calls } = await setup(t);
+  const load = handlers.load;
+  let version = 3;
+  handlers.load = () => {
+    const state = load();
+    state.Watches[0].ConfigVersion = version;
+    return { ...state, MinimumMinutes: 2, DefaultMinutes: 10 };
+  };
+  handlers.providers = () => ({ Doctors: [], Facilities: [] });
+  handlers[action] = () => { version = 4; return action === 'status' ? 428 : 412; };
+  await open();
+  await page.locator('[data-settings]').click();
+  if (action === 'check') {
+    await page.locator('[data-check]').click();
+  } else {
+    await page.locator('.watch-sheet [data-edit]').click();
+    if (action === 'status') page.once('dialog', dialog => dialog.accept());
+    await page.locator(action === 'watch' ? '#save' : '#delete').click();
+  }
+  await page.locator('.watch-sheet, .wizard').first().waitFor({ state: 'detached' });
+  await page.locator('[data-settings]:enabled').waitFor();
+  await page.locator('#announcement:not(:empty)').waitFor();
+  assert.deepEqual(calls.filter(c => c.action === action).map(c => c.payload.ConfigVersion), [3]);
+  assert.equal(calls.filter(c => c.action === 'load').length, 2);
+});
