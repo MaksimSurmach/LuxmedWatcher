@@ -1,16 +1,18 @@
 # LuxmedWatcher
 
-LuxmedWatcher checks appointment availability and coordinates bookings through the LuxMed patient portal. Use the [Go library](docs/CORE.md), [standalone web dashboard](docs/WEB_AUTH.md), Telegram, or a combination. The default [Docker image](docs/DEPLOYMENT.md) includes the watcher and its Chromium worker. The bot alone uses one container and leaves the worker off. [Web and Telegram Mini App](docs/DEPLOYMENT.md#with-the-mini-app--web-gateway) use the same image in two containers so the public gateway has no database volume or bot token.
+LuxmedWatcher checks appointment availability and coordinates bookings through the LuxMed patient portal. Use the [Go library](docs/CORE.md), [standalone web dashboard](docs/WEB_AUTH.md), Telegram, or a combination. The [default deployment](docs/DEPLOYMENT.md) runs one Go watcher in one container. Telegram, [web and Mini App](docs/DEPLOYMENT.md#web-and-mini-app) share the same service. Chromium runs only during interactive sign-in. Go handles routine portal requests.
 
-**v0 database reset.** Start this version with an empty SQLite path or PostgreSQL schema and fresh browser profiles. Old databases are rejected. There is no automatic conversion or deletion. Keep the old volume and key for rollback.
+**Upgrading from pre-Core.** Watcher rejects unversioned databases. [Preserve the previous installation](docs/DEPLOYMENT.md#upgrading) and use a fresh SQLite path or PostgreSQL schema and fresh browser profiles. Keep the old volume and key for rollback.
 
 ## Run with Telegram
 
 1. Create a Telegram bot with BotFather and run `cp .env.example .env`.
 2. Set `TELEGRAM_BOT_TOKEN` and `ADMIN_TELEGRAM_IDS` (comma-separated numeric Telegram user IDs). Use `openssl rand -base64 32` for `APP_MASTER_KEY`. Keep the same key across restarts and backups.
-3. Run `docker compose up --build -d`. The Compose volume keeps the SQLite database across container rebuilds.
+3. For the [Mini App](deploy/miniapp/README.md), also set `LUXMED_MINIAPP_URL` to its public HTTPS origin and forward requests to the watcher.
+4. Run `docker compose up --build -d`. The Compose volume keeps the SQLite database across container rebuilds.
 
-To run without Docker, install Go 1.26.11 or newer and load the env file into your shell:
+To run the bot without Docker, install Go 1.26.11 or newer and load the env file into your shell.
+For the built-in sign-in viewer, also [install the browser dependencies](docs/DEPLOYMENT.md#running-from-source).
 
 ```sh
 set -a
@@ -37,7 +39,7 @@ After four confirmed Telegram 403 responses, delivery retries at most weekly whi
 
 - Open the bot in a private chat and use `/start`. Admins can issue a limited-use invite with `/invite [max_uses]`.
 - Use `/connect` or the account section of the Mini App to choose a sign-in method. Chrome handles interactive sign-in and verification. With **Save login and password**, the watcher verifies the credentials, encrypts both fields for this user with `APP_MASTER_KEY`, and signs in directly for background checks. Switching back to Chrome deletes the saved credentials and keeps existing watches. If LUX MED requires interactive verification, use Chrome.
-  The Mini App sends credentials over HTTPS. In installations without a Mini App, the bot takes credentials in a private Telegram chat and requests deletion of each message. Telegram receives these messages before the watcher encrypts the credentials. The gateway and watcher exchange requests over the internal Compose network. Keep the master key separate from database backups. Switching modes removes the active database record. Existing backups follow their retention schedule.
+  The Mini App sends credentials over HTTPS. In installations without a Mini App, the bot takes credentials in a private Telegram chat and requests deletion of each message. Telegram receives these messages before the watcher encrypts the credentials. Keep the master key separate from database backups. Switching modes removes the active database record. Existing backups follow their retention schedule.
 - After connecting, use `/new` to choose a city, service, doctor or clinic filters and a check interval.
 - Use `/watches` to review, change, pause or manually check a watch. `/history` opens appointment history. `/logout_luxmed` removes the saved credentials and pauses active watches.
 - Tap **Book** on a found time in Telegram or the Mini App. A confirmed visit gets a separate card with a reminder switch. If LUX MED requires a questionnaire, referral or payment, complete the visit in the patient portal.

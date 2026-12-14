@@ -34,7 +34,6 @@ func TestGatewayRoutesIndependentViewerStreams(t *testing.T) {
 	const origin = "https://app.example"
 	const workerOrigin = "http://localhost:18769"
 	const botID = 123
-	ticketKey := strings.Repeat("3", 64)
 	pub, priv, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -79,41 +78,29 @@ func TestGatewayRoutesIndependentViewerStreams(t *testing.T) {
 		return luxmed.BrowserRoute{API: server.URL, Viewer: server.URL + "/vnc"}
 	}
 	var blocked atomic.Int64
-	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id, ok := verifiedTelegramID(r.Header.Get("X-Telegram-Init-Data"), botID, time.Now(), time.Minute, pub)
-		if r.URL.Path != dashboardPrefix+"viewer-access" || r.Header.Get("Origin") != origin || !ok || blocked.Load() == id {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer core.Close()
-	a, err := newApp(Config{
-		Origin: origin, ViewerOrigin: workerOrigin, BotID: botID, DashboardAPI: core.URL, TicketKey: ticketKey,
+	a, err := gateway(Config{
+		Origin: origin, ViewerOrigin: workerOrigin, BotID: botID,
 		Workers: map[int64]luxmed.BrowserRoute{12: makeWorker("a"), 34: makeWorker("b")},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a.key = pub
+	a.local = &dashboardRoutes{Handler: http.NotFoundHandler(), viewerProfile: func(r *http.Request) (viewerGrant, int) {
+		id, ok := verifiedTelegramID(r.Header.Get("X-Telegram-Init-Data"), botID, time.Now(), time.Minute, pub)
+		if r.Header.Get("Origin") != origin || !ok || blocked.Load() == id {
+			return viewerGrant{}, http.StatusForbidden
+		}
+		return viewerGrant{Profile: id, Telegram: id}, http.StatusOK
+	}}
 	public := a.public(fstest.MapFS{}, fstest.MapFS{})
-	issue := func(id int64, status int) string {
+	issue := func(id int64, want bool) string {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, "/ticket", nil)
-		req.SetPathValue("profile", strconv.FormatInt(id, 10))
-		if status != http.StatusUnauthorized {
-			req.Header.Set("Authorization", "Bearer "+ticketKey)
+		token, err := a.launch(t.Context(), id)
+		if (err == nil) != want || (token != "") != want {
+			t.Fatalf("launch %d: %v", id, err)
 		}
-		res := httptest.NewRecorder()
-		a.issue(res, req)
-		if res.Code != status {
-			t.Fatalf("issue status %d, want %d", res.Code, status)
-		}
-		var result struct{ Ticket string }
-		if status == http.StatusOK && json.Unmarshal(res.Body.Bytes(), &result) != nil {
-			t.Fatal("invalid ticket response")
-		}
-		return result.Ticket
+		return token
 	}
 	redeem := func(id int64, ticket string, status int) string {
 		t.Helper()
@@ -132,10 +119,9 @@ func TestGatewayRoutesIndependentViewerStreams(t *testing.T) {
 		}
 		return result.ViewerToken
 	}
-	issue(12, http.StatusUnauthorized)
-	launchA := issue(12, http.StatusOK)
-	launchB := issue(34, http.StatusOK)
-	issue(99, http.StatusNotFound)
+	launchA := issue(12, true)
+	launchB := issue(34, true)
+	issue(99, false)
 	redeem(34, launchA, http.StatusUnauthorized)
 	blocked.Store(34)
 	redeem(34, launchB, http.StatusForbidden)
@@ -176,8 +162,8 @@ func TestGatewayRoutesIndependentViewerStreams(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer bStream.CloseNow()
-	issue(12, http.StatusConflict)
-	issue(34, http.StatusConflict)
+	issue(12, false)
+	issue(34, false)
 	reject(origin, viewB)
 	for marker, stream := range map[string]*websocket.Conn{"a": aStream, "b": bStream} {
 		kind, data, err := stream.Read(t.Context())
@@ -222,19 +208,18 @@ func TestSharedViewerAnnouncesCDPAndUsesPrivateWorkerScope(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer core.Close()
-	a, err := newApp(Config{
-		Origin: origin, ViewerOrigin: workerOrigin, BotID: 42, DashboardAPI: core.URL, WorkerKey: key,
+	a, err := gateway(Config{
+		Origin: origin, ViewerOrigin: workerOrigin, BotID: 42, WorkerKey: key,
 		Workers: map[int64]luxmed.BrowserRoute{12: {
 			API: upstream.URL + "/accounts/12", Viewer: upstream.URL + "/accounts/12/vnc", Shared: true,
 		}},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.local = &dashboardRoutes{Handler: http.NotFoundHandler(), viewerProfile: func(*http.Request) (viewerGrant, int) {
+		return viewerGrant{Profile: 12, Telegram: 12}, http.StatusOK
+	}}
 	a.workers[12].launch = newTicket(time.Minute)
 	res := httptest.NewRecorder()
 	a.exchange(res, 12, a.workers[12].launch.token, viewerProof{telegramID: 12})

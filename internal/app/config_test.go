@@ -12,8 +12,6 @@ func TestControlIdentitySelection(t *testing.T) {
 	t.Setenv("LUXMED_BROWSER_ROUTES", `{"81":{"api":"http://worker:9200","viewer":"http://worker:9201/vnc"}}`)
 	t.Setenv("LUXMED_MINIAPP_URL", "https://watcher.test")
 	t.Setenv("LUXMED_MINIAPP_LINK", "")
-	t.Setenv("LUXMED_MINIAPP_AGENT_URL", "http://agent:8080")
-	t.Setenv("LUXMED_INTERNAL_KEY", strings.Repeat("5b", 32))
 	t.Setenv("ADMIN_TELEGRAM_IDS", "77")
 	t.Setenv("WATCHER_IDENTITIES", `[{"issuer":"oidc","subject":"77","profile":81},{"issuer":"oidc","subject":"unassigned"}]`)
 	for _, tc := range []struct {

@@ -36,7 +36,7 @@ jobs:
         with:
           node-version: 24
 
-      - name: Test browser worker and container supervisor
+      - name: Test single-process container and interactive login
         run: |
           docker build -t watcher-release-test .
           sh deploy/container/test-image.sh watcher-release-test
@@ -83,28 +83,6 @@ jobs:
           push: true
           tags: ${{ steps.ghcr_meta.outputs.tags }}
           labels: ${{ steps.ghcr_meta.outputs.labels }}
-
-      - name: GHCR slim metadata
-        id: ghcr_slim_meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ steps.ghcr.outputs.image }}
-          flavor: |
-            latest=false
-            suffix=-slim,onlatest=true
-          tags: |
-            type=ref,event=tag
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-
-      - name: Build and push GHCR slim image (without Chromium)
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          target: slim
-          push: true
-          tags: ${{ steps.ghcr_slim_meta.outputs.tags }}
-          labels: ${{ steps.ghcr_slim_meta.outputs.labels }}
 
       - name: Docker Hub metadata
         if: env.DOCKER_USERNAME != '' && env.DOCKER_PASSWORD != ''

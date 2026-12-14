@@ -110,12 +110,11 @@ func TestWebOwnerBooksThenLinksAndRevokesTelegram(t *testing.T) {
 			Engine: e, IsPrimary: db.IsPrimaryIdentity, ResolveIdentity: db.ResolveIdentity,
 			ProfileKey: func(u model.User) int64 { return u.ProfileKey }},
 	}
-	api := httptest.NewServer(d.handler())
-	defer api.Close()
-	app, err := newApp(Config{Origin: origin, ViewerOrigin: "http://localhost:18769", BotID: botID, DashboardAPI: api.URL, WebAuth: true,
-		Workers: map[int64]luxmed.BrowserRoute{profile: {API: api.URL, Viewer: api.URL + "/vnc"}}})
+	_, wrap, err := NewEmbedded(Config{Origin: origin, BotID: botID, WebAuth: true,
+		Workers: map[int64]viewer.Route{profile: {}}}, fstest.MapFS{}, fstest.MapFS{},
+		func(http.ResponseWriter, *http.Request, int64) { t.Error("unexpected viewer") })
 	must(err)
-	gateway := httptest.NewServer(app.public(fstest.MapFS{}, fstest.MapFS{}))
+	gateway := httptest.NewServer(wrap(d.handler()))
 	defer gateway.Close()
 	sessionCookie := loginThroughGateway(gateway.URL)
 	var login struct {

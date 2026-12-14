@@ -156,16 +156,15 @@ func TestDashboardUsesTelegramIdentityAndExistingUserData(t *testing.T) {
 	}{
 		{token, http.StatusOK}, {otherToken, http.StatusUnauthorized}, {"", http.StatusUnauthorized},
 	} {
-		req := httptest.NewRequest(http.MethodPost, dashboardPrefix+"viewer-access", nil)
+		req := httptest.NewRequest(http.MethodPost, "/vnc", nil)
 		req.Header.Set("Origin", origin)
 		req.Header.Set("X-Telegram-Init-Data", oldProof)
 		if tc.auth != "" {
 			req.Header.Set("Authorization", "Bearer "+tc.auth)
 		}
-		res := httptest.NewRecorder()
-		handler.ServeHTTP(res, req)
-		if res.Code != tc.want {
-			t.Fatalf("resume viewer access = %d, want %d", res.Code, tc.want)
+		grant, status := d.viewerProfile(req)
+		if status != tc.want || status == http.StatusOK && grant.Profile != owner.TelegramUserID {
+			t.Fatalf("resume viewer access = %d, want %d", status, tc.want)
 		}
 	}
 	type accountRevisions struct {

@@ -32,7 +32,11 @@ func Control(cfg DashboardConfig, db ControlStore, browsers viewer.Profiles, tel
 				return
 			}
 			user, err := resolve(r.Context())
-			d.serveAssigned(w, r, action, user, err)
+			if status := d.assignedStatus(user, err); status != http.StatusOK {
+				reply(w, status, nil)
+				return
+			}
+			action(w, r, user)
 		})
 	}
 	handle("GET /v1/workspace", func(w http.ResponseWriter, r *http.Request, user domain.User) {

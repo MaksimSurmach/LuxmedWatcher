@@ -110,7 +110,7 @@ func TestDashboardWebSessionUsesResolvedIdentityAndProfile(t *testing.T) {
 	}
 	request(http.MethodPost, "load", "owner", http.StatusUnauthorized, nil)
 	binding = getBinding(request(http.MethodPost, "web/session", "owner", http.StatusOK, nil))
-	for _, action := range []string{"load", "credentials", "connect", "watch", "web/logout", "viewer-access"} {
+	for _, action := range []string{"load", "credentials", "connect", "watch", "web/logout"} {
 		request(http.MethodPost, action, "second-login", http.StatusUnauthorized, nil)
 	}
 	request(http.MethodPost, "web/session", "second-login", http.StatusUnauthorized, func(r *http.Request) { r.Header.Set(webBindingHeader, binding) })
@@ -129,13 +129,7 @@ func TestDashboardWebSessionUsesResolvedIdentityAndProfile(t *testing.T) {
 	request(http.MethodGet, "web/login", "", http.StatusFound, nil)
 	request(http.MethodPost, "web/logout", "owner", http.StatusNoContent, nil)
 
-	res := request(http.MethodPost, "viewer-access", "owner", http.StatusOK, nil)
-	var access struct{ Profile int64 }
-	if json.Unmarshal(res.Body.Bytes(), &access) != nil || access.Profile != profile {
-		t.Fatalf("viewer-access = %s", res.Body)
-	}
-
-	res = request(http.MethodPost, "resume-viewer", "owner", http.StatusOK, nil)
+	res := request(http.MethodPost, "resume-viewer", "owner", http.StatusOK, nil)
 	var link map[string]string
 	if json.Unmarshal(res.Body.Bytes(), &link) != nil || link["ticket"] != ticket || strings.Contains(link["url"], ticket) {
 		t.Fatalf("resume-viewer = %s", res.Body)
@@ -181,43 +175,41 @@ func TestGatewayWebSessionExchangesTicketWithoutTelegram(t *testing.T) {
 	route := luxmed.BrowserRoute{API: worker.URL, Viewer: worker.URL + "/vnc"}
 	binding := strings.Repeat("cd", 32)
 	var seenCookies []string
-	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	core := &dashboardRoutes{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seenCookies = append(seenCookies, r.Method+" "+r.URL.Path+" "+r.Header.Get("Cookie"))
-		switch {
-		case r.URL.Path == dashboardPrefix+"viewer-access" && r.Header.Get("Origin") == origin &&
-			r.Header.Get("Cookie") == webauth.SessionCookie+"=owner" && r.Header.Get(webBindingHeader) == binding:
-			fmt.Fprint(w, `{"profile":12}`)
-		case r.URL.Path == dashboardPrefix+"web/login":
+		switch r.URL.Path {
+		case dashboardPrefix + "web/login":
 			http.SetCookie(w, &http.Cookie{Name: "__Host-luxmed_oidc", Value: "state", Path: "/", Secure: true})
 			http.Redirect(w, r, "https://idp.example/authorize", http.StatusFound)
-		case r.URL.Path == dashboardPrefix+"load":
+		case dashboardPrefix + "load":
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			w.WriteHeader(http.StatusForbidden)
 		}
-	}))
-	t.Cleanup(core.Close)
-	if _, err := newApp(Config{Origin: origin, ViewerOrigin: "http://localhost:18769", DashboardAPI: core.URL,
-		Workers: map[int64]luxmed.BrowserRoute{12: route}}); err == nil {
+	}), viewerProfile: func(r *http.Request) (viewerGrant, int) {
+		if r.Header.Get("Origin") == origin && r.Header.Get("Cookie") == webauth.SessionCookie+"=owner" && r.Header.Get(webBindingHeader) == binding {
+			return viewerGrant{Profile: 12}, http.StatusOK
+		}
+		return viewerGrant{}, http.StatusForbidden
+	}}
+	cfg := Config{Origin: origin, ViewerOrigin: "http://localhost:18769", Workers: map[int64]luxmed.BrowserRoute{12: route}}
+	if _, err := gateway(cfg, nil); err == nil {
 		t.Fatal("gateway without a bot ID or web sign-in was accepted")
 	}
-	a, err := newApp(Config{Origin: origin, ViewerOrigin: "http://localhost:18769", DashboardAPI: core.URL, WebAuth: true,
-		Workers: map[int64]luxmed.BrowserRoute{12: route}})
+	cfg.WebAuth = true
+	a, err := gateway(cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.local = core
 	public := a.public(fstest.MapFS{}, fstest.MapFS{})
-	issue := httptest.NewRequest(http.MethodPost, "/ticket", nil)
-	issue.SetPathValue("profile", "12")
-	issued := httptest.NewRecorder()
-	a.issue(issued, issue)
-	var launch struct{ Ticket string }
-	if issued.Code != http.StatusOK || json.Unmarshal(issued.Body.Bytes(), &launch) != nil {
-		t.Fatalf("issue = %d %s", issued.Code, issued.Body)
+	launch, err := a.launch(t.Context(), 12)
+	if err != nil {
+		t.Fatal(err)
 	}
 	exchange := func(cookie string, want int, proofs ...string) *httptest.ResponseRecorder {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, "/api/session", strings.NewReader(`{"ticket":"`+launch.Ticket+`"}`))
+		req := httptest.NewRequest(http.MethodPost, "/api/session", strings.NewReader(`{"ticket":"`+launch+`"}`))
 		req.Header.Set("Origin", origin)
 		req.Header.Set("Content-Type", "application/json")
 		if len(proofs) > 0 {
@@ -273,19 +265,5 @@ func TestGatewayWebSessionExchangesTicketWithoutTelegram(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(seenCookies, "\n"), "POST "+dashboardPrefix+"load "+webauth.SessionCookie+"=owner") {
 		t.Fatalf("dashboard proxy did not forward the session cookie: %v", seenCookies)
-	}
-}
-
-func TestWebViewerStopsOnRevocation(t *testing.T) {
-	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
-	defer core.Close()
-	a := &app{client: core.Client(), config: Config{DashboardAPI: core.URL}}
-	ctx, stop := context.WithCancel(t.Context())
-	defer stop()
-	go a.guardViewer(ctx, stop, "session", viewerProof{binding: "proof"}, &worker{}, time.Millisecond)
-	select {
-	case <-ctx.Done():
-	case <-time.After(3 * time.Second):
-		t.Fatal("revocation left viewer active")
 	}
 }

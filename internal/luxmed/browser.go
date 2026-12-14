@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
@@ -17,9 +18,16 @@ import (
 type BrowserRoute = viewer.Route
 
 type Browser struct {
-	api    string
-	key    string
-	viewer url.URL
+	api     string
+	key     string
+	viewer  url.URL
+	profile *profileTransport
+}
+
+// NewProfileBrowser shares a profile with the interactive viewer. Both must
+// hold guard from the first read through the final atomic cookie update.
+func NewProfileBrowser(dir string, id int64, guard *sync.Mutex) *Browser {
+	return &Browser{api: portalURL, profile: &profileTransport{dir, id, guard, http.DefaultTransport}}
 }
 
 func NewBrowser(api, viewer string) (*Browser, error) {
@@ -59,6 +67,9 @@ func (b *Browser) Client() *HTTPClient {
 	client := newHTTPClient(b.api, false)
 	client.browser = true
 	client.workerKey = b.key
+	if b.profile != nil {
+		client.client.Transport = b.profile
+	}
 	client.client.Timeout = 30 * time.Second
 	return client
 }
@@ -69,10 +80,13 @@ func (b *Browser) Check(ctx context.Context) error {
 }
 
 func (b *Browser) SupportsBackgroundRenewal() bool {
-	return b.key != ""
+	return b.key != "" || b.profile != nil
 }
 
 func (b *Browser) ViewerLink(ctx context.Context, locale string) (string, error) {
+	if b.profile != nil {
+		return "", ErrUnavailable
+	}
 	body, err := b.Client().request(ctx, http.MethodPost, "/viewer", nil)
 	if err != nil {
 		return "", err

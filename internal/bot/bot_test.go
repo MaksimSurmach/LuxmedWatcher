@@ -1512,9 +1512,6 @@ func TestChromeReconnectPreservesPendingWatchConfirmation(t *testing.T) {
 			if !signedIn.Load() {
 				w.WriteHeader(http.StatusUnauthorized)
 			}
-		case "/ticket/42":
-			signedIn.Store(true)
-			fmt.Fprintf(w, `{"ticket":%q}`, strings.Repeat("a", 64))
 		default:
 			t.Errorf("unexpected browser request: %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -1529,7 +1526,13 @@ func TestChromeReconnectPreservesPendingWatchConfirmation(t *testing.T) {
 	}
 	workers := map[int64]*luxmed.Browser{user.TelegramUserID: browser}
 	b.cfg.Browsers = views.Launchers(workers)
-	b.cfg.MiniApp, err = views.New(worker.URL, "https://app.example", "")
+	b.cfg.MiniApp, err = views.New("https://app.example", func(_ context.Context, id int64) (string, error) {
+		if id != 42 {
+			t.Fatal("unexpected profile")
+		}
+		signedIn.Store(true)
+		return strings.Repeat("a", 64), nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

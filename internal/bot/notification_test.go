@@ -134,7 +134,7 @@ func TestMultiSlotNotificationShowsCouponsAndHistoryListsAddresses(t *testing.T)
 	user := createUser(t, b, 101, domain.UserStatusActive)
 	b.cfg.Browsers = viewer.Profiles{101: &luxmed.Browser{}}
 	var err error
-	if b.cfg.MiniApp, err = viewer.New("http://localhost", "https://app.example", ""); err != nil {
+	if b.cfg.MiniApp, err = viewer.New("https://app.example", unusedTicket); err != nil {
 		t.Fatal(err)
 	}
 	watchID, err := b.db.CreateWatch(ctx, domain.Watch{UserID: user.ID, Name: "W", CityID: 1, ServiceID: 12, CheckIntervalSeconds: 300})

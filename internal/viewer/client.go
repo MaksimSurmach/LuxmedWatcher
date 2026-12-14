@@ -9,34 +9,23 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
-	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 )
 
 type Client struct {
-	agent     string
-	public    url.URL
-	client    http.Client
-	ticketKey string
+	public url.URL
+	issue  func(context.Context, int64) (string, error)
 }
 
-func New(agent, public, ticketKey string) (*Client, error) {
-	a, aErr := url.Parse(agent)
-	p, pErr := url.Parse(public)
-	if aErr != nil || pErr != nil || !validOrigin(a) || !validOrigin(p) || p.Scheme != "https" {
-		return nil, errors.New("invalid Mini App URLs")
+// New builds links with a ticket issuer owned by the host.
+func New(public string, issue func(context.Context, int64) (string, error)) (*Client, error) {
+	p, err := url.Parse(public)
+	if err != nil || p.Scheme != "https" || p.Hostname() == "" || p.User != nil ||
+		(p.Path != "" && p.Path != "/") || p.RawQuery != "" || p.ForceQuery || p.Fragment != "" || issue == nil {
+		return nil, errors.New("invalid Mini App settings")
 	}
-	if ticketKey != "" && !security.ValidTicketKey(ticketKey) {
-		return nil, errors.New("LUXMED_INTERNAL_KEY must be a 32-byte hex secret")
-	}
-	return &Client{
-		agent: a.Scheme + "://" + a.Host, public: *p, ticketKey: ticketKey,
-		client: http.Client{Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		}},
-	}, nil
+	return &Client{public: *p, issue: issue}, nil
 }
 
 func (m *Client) Origin() string {
@@ -48,7 +37,7 @@ func (m *Client) MiniAppURL() string {
 }
 
 func (m *Client) Link(ctx context.Context, profileKey int64) (string, error) {
-	ticket, err := RequestTicket(ctx, &m.client, m.agent+"/ticket/"+strconv.FormatInt(profileKey, 10), m.ticketKey)
+	ticket, err := m.issue(ctx, profileKey)
 	if err != nil {
 		return "", err
 	}
@@ -58,7 +47,7 @@ func (m *Client) Link(ctx context.Context, profileKey int64) (string, error) {
 	return link.String(), nil
 }
 
-// RequestTicket uses the same wire format for the private gateway and browser worker.
+// RequestTicket asks a separately deployed browser worker for its WebSocket ticket.
 func RequestTicket(ctx context.Context, client *http.Client, endpoint, key string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
 	if err != nil {
@@ -82,8 +71,4 @@ func RequestTicket(ctx context.Context, client *http.Client, endpoint, key strin
 		return "", errors.New("invalid viewer ticket response")
 	}
 	return parsed.Ticket, nil
-}
-
-func validOrigin(u *url.URL) bool {
-	return u != nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && (u.Path == "" || u.Path == "/")
 }

@@ -1,4 +1,4 @@
-// Package browserconfig resolves profile routes for both host commands.
+// Package browserconfig resolves profile routes for the Watcher host.
 package browserconfig
 
 import (
@@ -73,10 +73,29 @@ func dedicated(raw string) (map[int64]viewer.Route, error) {
 	return routes, nil
 }
 
+// Local assigns the same validated profile keys without opening any worker ports.
+func Local() (map[int64]viewer.Route, error) {
+	return profiles(cmp.Or(os.Getenv("LUXMED_BROWSER_ACCOUNT_IDS"), os.Getenv("ADMIN_TELEGRAM_IDS")))
+}
+
 func shared(api, display, accountIDs string) (map[int64]viewer.Route, error) {
 	if viewer.WorkerEndpoint(api, "") == nil || viewer.WorkerEndpoint(display, "/vnc") == nil {
 		return nil, errors.New("invalid shared browser worker endpoints")
 	}
+	routes, err := profiles(accountIDs)
+	if err != nil {
+		return nil, err
+	}
+	for id := range routes {
+		scope := "/accounts/" + strconv.FormatInt(id, 10)
+		routes[id] = viewer.Route{
+			API: api + scope, Viewer: strings.TrimSuffix(display, "/vnc") + scope + "/vnc", Shared: true,
+		}
+	}
+	return routes, nil
+}
+
+func profiles(accountIDs string) (map[int64]viewer.Route, error) {
 	routes := make(map[int64]viewer.Route)
 	for value := range strings.SplitSeq(accountIDs, ",") {
 		value = strings.TrimSpace(value)
@@ -87,10 +106,7 @@ func shared(api, display, accountIDs string) (map[int64]viewer.Route, error) {
 		if _, duplicate := routes[id]; duplicate {
 			return nil, errors.New("duplicate shared browser account ID")
 		}
-		scope := "/accounts/" + value
-		routes[id] = viewer.Route{
-			API: api + scope, Viewer: strings.TrimSuffix(display, "/vnc") + scope + "/vnc", Shared: true,
-		}
+		routes[id] = viewer.Route{}
 	}
 	return routes, nil
 }

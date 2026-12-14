@@ -1,4 +1,17 @@
-# LuxMed browser sign-in experiment
+# LuxMed browser sign-in
+
+## Built-in login
+
+The [default watcher](../../docs/DEPLOYMENT.md) starts `login.mjs` only for
+an interactive sign-in. Go supplies an absolute `LUXMED_PROFILE_DIR`, one
+numeric `LUXMED_PROFILE_ID` and a private Unix socket path in
+`LUXMED_LOGIN_SOCKET`. The helper prints `ready`, accepts one WebSocket
+upgrade at `/vnc` with the `binary` subprotocol and opens sandboxed Chromium.
+Disconnecting saves the profile and closes the helper. Go uses that profile
+for ordinary HTTP requests. Run `node --test login.test.mjs` after installing
+dependencies to exercise this flow with a local fixture.
+
+## Desktop experiment
 
 This desktop helper checks access to the reservation page in a dedicated Chrome profile. Sign-in and MFA happen on the official LuxMed page. Chrome keeps the session in `~/.luxmed-watcher/chrome-profile`. The helper keeps Chrome’s normal sandbox and platform credential protection. It reports a status for the planner to consume in a future integration.
 
@@ -30,14 +43,14 @@ This prototype checks readiness only. The discovery of slots and the Telegram co
 
 ## Shared worker (`shared-server.mjs`)
 
-The shared worker serves every browser account of one watcher: the portal API on port 8091 and the screencast viewer on port 8092. By default the main watcher image runs it inside the watcher container, supervised by `deploy/container/entrypoint.sh`; `Dockerfile.shared` builds it as a separate container (`compose.browser.shared.yml`). See [docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md) for both setups.
+The shared worker serves every browser account of one watcher: the portal API on port 8091 and the screencast viewer on port 8092. Only the [optional external layout](../../docs/DEPLOYMENT.md#optional-external-browser) starts it as a separate container using `Dockerfile.shared` and `compose.browser.shared.yml`.
 
 `worker-config.mjs` reads its settings from the environment and fails fast (exit code 78) on invalid values:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `LUXMED_WORKER_KEY` | required | 32-byte hex bearer key shared with the watcher and gateway |
-| `LUXMED_BROWSER_LISTEN_HOST` | `0.0.0.0` (the built-in supervisor sets `127.0.0.1`) | IP address both listeners bind to; a non-loopback address needs a fixed key |
+| `LUXMED_WORKER_KEY` | required | 32-byte hex bearer key shared with the watcher |
+| `LUXMED_BROWSER_LISTEN_HOST` | `0.0.0.0` | IP address both listeners bind to; a non-loopback address needs a fixed key |
 | `LUXMED_BROWSER_API_PORT` | `8091` | Portal API port |
 | `LUXMED_BROWSER_VIEWER_PORT` | `8092` | Screencast viewer port |
 | `LUXMED_VIEWER_URL` | `http://localhost:18769` | Origin the viewer accepts WebSocket connections from |

@@ -48,7 +48,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go list -deps ./watcher ./internal/bot ./internal/miniapp ./cmd/miniapp > "$RUNNER_TEMP/adapter-deps"
+          go list -deps ./watcher ./internal/bot ./internal/miniapp > "$RUNNER_TEMP/adapter-deps"
           if grep -E '/internal/(storage|luxmed)$|/adapters/znanylekarz$|modernc.org/sqlite|github.com/lib/pq' "$RUNNER_TEMP/adapter-deps"; then exit 1; fi
           go list -f '{{range .Imports}}{{println .}}{{end}}' ./internal/bot ./internal/miniapp > "$RUNNER_TEMP/direct-imports"
           if grep -E '/internal/(engine|scheduler)$' "$RUNNER_TEMP/direct-imports"; then exit 1; fi
@@ -62,7 +62,7 @@ jobs:
         run: go build ./cmd/luxmed-watcher
 
   browser-worker:
-    name: Container supervisor
+    name: Container entrypoint
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -83,12 +83,12 @@ jobs:
           sh -n deploy/container/entrypoint.sh
           sh -n deploy/container/healthcheck.sh
           sh -n deploy/container/entrypoint_test.sh
-          sh -n deploy/container/testdata/fake-watcher.sh
+          sh -n deploy/container/test-image.sh
 
-      - name: Test container supervisor (dash)
+      - name: Test container entrypoint (dash)
         run: sh deploy/container/entrypoint_test.sh
 
-      - name: Test container supervisor (busybox)
+      - name: Test container entrypoint (busybox)
         run: |
           if command -v busybox >/dev/null; then TEST_SHELL="busybox sh" sh deploy/container/entrypoint_test.sh; fi
 
@@ -123,14 +123,11 @@ jobs:
           check compose.browser.shared.yml compose.miniapp.yml
           # The built-in browser default needs no worker key or Mini App.
           env -u LUXMED_WORKER_KEY -u LUXMED_MINIAPP_URL docker compose -f docker-compose.yml config -q
-          # The gateway must not start without a fixed worker key.
-          if env -u LUXMED_WORKER_KEY docker compose -f docker-compose.yml -f compose.miniapp.yml config -q 2>/dev/null; then
-            echo "compose.miniapp.yml accepted a missing LUXMED_WORKER_KEY" >&2
-            exit 1
-          fi
+          stack=$(env -u LUXMED_WORKER_KEY docker compose -f docker-compose.yml -f compose.miniapp.yml config --format json)
+          jq -e '(.services | keys == ["luxmed-watcher"]) and (.services["luxmed-watcher"].ports | length == 1 and .[0].target == 8080)' <<< "$stack"
 
   docker:
-    name: Docker images
+    name: Docker image
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -138,7 +135,7 @@ jobs:
 
       - uses: docker/setup-buildx-action@v3
 
-      - name: Build default image (watcher + built-in browser)
+      - name: Build Watcher with on-demand browser login
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -150,21 +147,9 @@ jobs:
           cache-from: type=gha,scope=runtime-full
           cache-to: type=gha,mode=min,scope=runtime-full
 
-      - name: Build slim image (without Chromium)
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          target: slim
-          push: false
-          load: true
-          tags: luxmed-watcher:ci-slim
-          cache-from: type=gha,scope=runtime-slim
-          cache-to: type=gha,mode=min,scope=runtime-slim
-
-      - name: Smoke test images
+      - name: Smoke test image
         run: |
           set -eu
           docker run --rm --entrypoint id luxmed-watcher:ci -u | grep -qx 10001
           docker run --rm --entrypoint sh luxmed-watcher:ci -c 'test -d "$PLAYWRIGHT_BROWSERS_PATH" && ! test -w "$PLAYWRIGHT_BROWSERS_PATH"'
           sh deploy/container/test-image.sh luxmed-watcher:ci
-          docker run --rm --entrypoint id luxmed-watcher:ci-slim -u | grep -qx 10001

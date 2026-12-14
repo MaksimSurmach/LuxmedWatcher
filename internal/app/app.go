@@ -117,12 +117,19 @@ func (a *App) Run(ctx context.Context) error {
 	if routes == nil && a.cfg.BrowserAPIURL != "" {
 		routes = make(map[int64]luxmed.BrowserRoute)
 		for id := range a.cfg.AdminTelegramIDs {
-			routes[id] = luxmed.BrowserRoute{API: a.cfg.BrowserAPIURL}
+			routes[id] = luxmed.BrowserRoute{API: a.cfg.BrowserAPIURL, Viewer: os.Getenv("LUXMED_BROWSER_VIEWER_URL")}
 		}
 	}
+	login := &loginViewer{dir: a.cfg.ProfileDir, guards: make(map[int64]*sync.Mutex)}
 	if routes != nil {
 		browsers = make(map[int64]*luxmed.Browser, len(routes))
 		for id, route := range routes {
+			if login.dir != "" {
+				guard := new(sync.Mutex)
+				login.guards[id] = guard
+				browsers[id] = luxmed.NewProfileBrowser(login.dir, id, guard)
+				continue
+			}
 			browser, err := luxmed.NewRoutedBrowser(id, route, a.cfg.BrowserViewerURL, a.cfg.BrowserWorkerKey)
 			if err != nil {
 				return err
@@ -132,8 +139,18 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	launches := viewer.Launchers(browsers)
 	var miniApp *viewer.Client
+	var wrap func(http.Handler) http.Handler
 	if a.cfg.MiniAppURL != "" {
-		miniApp, err = viewer.New(a.cfg.MiniAppAgentURL, a.cfg.MiniAppURL, a.cfg.MiniAppTicketKey)
+		cfg := miniapp.Config{Origin: a.cfg.MiniAppURL, Workers: routes, WorkerKey: a.cfg.BrowserWorkerKey,
+			ViewerOrigin: a.cfg.BrowserViewerURL, WebAuth: webauth.EnabledFromEnv()}
+		if api != nil {
+			cfg.BotID = api.Self.ID
+		}
+		var view func(http.ResponseWriter, *http.Request, int64)
+		if login.dir != "" {
+			view = login.serve
+		}
+		miniApp, wrap, err = miniapp.NewEmbedded(cfg, os.DirFS("tools/miniapp/web"), os.DirFS("tools/browser-session/node_modules/@novnc/novnc"), view)
 		if err != nil {
 			return err
 		}
@@ -232,8 +249,13 @@ func (a *App) Run(ctx context.Context) error {
 			dashboardCfg.ResolveIdentity = a.resolveWeb(db)
 		}
 		status.Set("dashboard", "ready")
-		dashboard = duringOwnership(host, miniapp.Dashboard(dashboardCfg, db, launches, miniApp, runner))
+		dashboard = duringOwnership(host, wrap(miniapp.Dashboard(dashboardCfg, db, launches, miniApp, runner)))
 	}
+	listener, err := net.Listen("tcp", a.cfg.HealthAddr)
+	if err != nil {
+		return fmt.Errorf("listen for Watcher HTTP: %w", err)
+	}
+	defer listener.Close()
 	var workers sync.WaitGroup
 	if a.cfg.ControlKey != "" {
 		if a.cfg.ControlIssuer != "" {
@@ -248,7 +270,7 @@ func (a *App) Run(ctx context.Context) error {
 		} else if browsers[a.cfg.ControlTelegramID] == nil {
 			return errors.New("control API user needs an assigned browser")
 		}
-		listener, err := net.Listen("tcp", "127.0.0.1:8094")
+		listener, err := controlListener()
 		if err != nil {
 			return fmt.Errorf("listen for private control API: %w", err)
 		}
@@ -271,7 +293,13 @@ func (a *App) Run(ctx context.Context) error {
 			}
 		})
 	}
-	workers.Go(func() { observability.RunHealth(ctx, a.cfg.HealthAddr, db.Ping, dashboard, a.logger, &status) })
+	var serveErr error
+	workers.Go(func() {
+		serveErr = observability.Serve(ctx, listener, db.Ping, dashboard, &status)
+		if serveErr != nil {
+			stop()
+		}
+	})
 	if tgBot != nil {
 		workers.Go(func() {
 			if err := tgBot.Run(ctx); err != nil {
@@ -284,7 +312,7 @@ func (a *App) Run(ctx context.Context) error {
 	err = host.Run()
 	stop()
 	workers.Wait()
-	return err
+	return errors.Join(err, serveErr)
 }
 
 func (a *App) configureReconnectJournal(db interface{ SetReconnectJournalDirectory(string) error }) error {

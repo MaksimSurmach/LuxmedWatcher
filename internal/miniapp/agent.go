@@ -25,9 +25,9 @@ import (
 )
 
 type Config struct {
-	Origin, ViewerOrigin, DashboardAPI string
-	TicketKey, WorkerKey               string
-	BotID                              int64
+	Origin, ViewerOrigin string
+	WorkerKey            string
+	BotID                int64
 	// Workers are keyed by browser profile (the Telegram ID for Telegram-only installs).
 	Workers map[int64]viewer.Route
 	// WebAuth forwards the web session cookie to the dashboard and accepts
@@ -71,6 +71,8 @@ type worker struct {
 }
 
 type app struct {
+	local         *dashboardRoutes
+	view          func(http.ResponseWriter, *http.Request, int64)
 	viewerRecheck time.Duration
 	config        Config
 	key           ed25519.PublicKey
@@ -80,30 +82,48 @@ type app struct {
 	views         map[string]*worker
 }
 
-func New(cfg Config, web, vendor fs.FS) (public, private http.Handler, err error) {
-	a, err := newApp(cfg)
+// NewEmbedded shares launch tickets and dashboard authorization in memory.
+// Wrap the result of Dashboard once, before serving. A nil view selects the
+// configured external worker routes instead of the host's built-in browser.
+func NewEmbedded(cfg Config, web, vendor fs.FS, view func(http.ResponseWriter, *http.Request, int64)) (*viewer.Client, func(http.Handler) http.Handler, error) {
+	a, err := gateway(cfg, view)
 	if err != nil {
 		return nil, nil, err
 	}
-	local := http.NewServeMux()
-	local.HandleFunc("POST /ticket/{profile}", a.issue)
-	return a.public(web, vendor), local, nil
+	client, err := viewer.New(cfg.Origin, a.launch)
+	if err != nil {
+		return nil, nil, err
+	}
+	return client, func(handler http.Handler) http.Handler {
+		local, ok := handler.(*dashboardRoutes)
+		if !ok {
+			return http.NotFoundHandler()
+		}
+		a.local = local
+		return a.public(web, vendor)
+	}, nil
 }
 
-func newApp(cfg Config) (*app, error) {
-	if !validURL(cfg.Origin, "https", "") || !validURL(cfg.ViewerOrigin, "http", "") ||
-		!validURL(cfg.DashboardAPI, "http", "") || cfg.BotID < 0 || cfg.BotID == 0 && !cfg.WebAuth || len(cfg.Workers) == 0 ||
-		((len(cfg.Workers) > 1 || cfg.TicketKey != "") && !security.ValidTicketKey(cfg.TicketKey)) {
+func gateway(cfg Config, view func(http.ResponseWriter, *http.Request, int64)) (*app, error) {
+	if !validURL(cfg.Origin, "https", "") || (view == nil && !validURL(cfg.ViewerOrigin, "http", "")) ||
+		cfg.BotID < 0 || cfg.BotID == 0 && !cfg.WebAuth || len(cfg.Workers) == 0 {
 		return nil, errors.New("invalid Mini App settings")
 	}
 	a := &app{
-		viewerRecheck: 10 * time.Second,
-		config:        cfg, key: productionKey(), workers: make(map[int64]*worker, len(cfg.Workers)), views: make(map[string]*worker),
+		viewerRecheck: 10 * time.Second, view: view,
+		config: cfg, key: productionKey(), workers: make(map[int64]*worker, len(cfg.Workers)), views: make(map[string]*worker),
 		client: &http.Client{Timeout: 18 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}},
 	}
 	for id, route := range cfg.Workers {
+		if id <= 0 {
+			return nil, errors.New("invalid browser profile")
+		}
+		if view != nil {
+			a.workers[id] = &worker{shared: true}
+			continue
+		}
 		scope := ""
 		if route.Shared {
 			scope = "/accounts/" + strconv.FormatInt(id, 10)
@@ -111,7 +131,7 @@ func newApp(cfg Config) (*app, error) {
 				return nil, errors.New("shared workers require LUXMED_WORKER_KEY")
 			}
 		}
-		if id <= 0 || !validURL(route.API, "http", scope) || !validURL(route.Viewer, "http", scope+"/vnc") {
+		if !validURL(route.API, "http", scope) || !validURL(route.Viewer, "http", scope+"/vnc") {
 			return nil, errors.New("invalid Mini App browser worker")
 		}
 		upstream, _ := url.Parse(route.Viewer)
@@ -136,33 +156,24 @@ func validURL(raw, scheme, path string) bool {
 		u.Fragment == "" && u.RawQuery == "" && !u.ForceQuery
 }
 
-func (a *app) issue(w http.ResponseWriter, r *http.Request) {
-	if a.config.TicketKey != "" {
-		key, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if subtle.ConstantTimeCompare([]byte(a.config.TicketKey), []byte(key)) != 1 {
-			reply(w, http.StatusUnauthorized, nil)
-			return
-		}
+func (a *app) launch(ctx context.Context, id int64) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
-	id, err := strconv.ParseInt(r.PathValue("profile"), 10, 64)
 	browser := a.workers[id]
-	if err != nil || browser == nil {
-		reply(w, http.StatusNotFound, nil)
-		return
+	if browser == nil {
+		return "", errors.New("unknown browser profile")
 	}
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	if browser.active {
-		a.mu.Unlock()
-		reply(w, http.StatusConflict, nil)
-		return
+		return "", errors.New("viewer already active")
 	}
 	delete(a.views, browser.view.token)
 	browser.view = ticket{}
 	browser.proof = viewerProof{}
 	browser.launch = newTicket(5 * time.Minute)
-	token := browser.launch.token
-	a.mu.Unlock()
-	reply(w, http.StatusOK, map[string]string{"ticket": token})
+	return browser.launch.token, nil
 }
 
 func (a *app) session(w http.ResponseWriter, r *http.Request) {
@@ -243,48 +254,30 @@ func (a *app) exchange(w http.ResponseWriter, id int64, launch string, proof vie
 // access trusts profile selection only after the dashboard validates the
 // same Telegram identity or the same cookie and tab binding.
 func (a *app) access(ctx context.Context, cookie string, proof viewerProof) (int64, int) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.config.DashboardAPI+dashboardPrefix+"viewer-access", nil)
-	if err != nil {
-		return 0, http.StatusServiceUnavailable
-	}
-	req.Header.Set("Origin", a.config.Origin)
+	headers := make(http.Header)
+	headers.Set("Origin", a.config.Origin)
 	if proof.telegramID != 0 {
-		req.Header.Set("X-Telegram-Init-Data", proof.initData)
-		req.Header.Set("Authorization", proof.authorization)
+		headers.Set("X-Telegram-Init-Data", proof.initData)
+		headers.Set("Authorization", proof.authorization)
 	} else {
 		if proof.binding == "" || cookie == "" {
 			return 0, http.StatusUnauthorized
 		}
-		req.Header.Set("Sec-Fetch-Site", "same-origin")
-		req.Header.Set("Cookie", cookie)
-		req.Header.Set(webBindingHeader, proof.binding)
+		headers.Set("Sec-Fetch-Site", "same-origin")
+		headers.Set("Cookie", cookie)
+		headers.Set(webBindingHeader, proof.binding)
 	}
-	res, err := a.client.Do(req)
-	if err != nil {
+	grant, status := a.local.viewerProfile((&http.Request{Header: headers}).WithContext(ctx))
+	if status != http.StatusOK {
+		return 0, status
+	}
+	if grant.Profile <= 0 {
 		return 0, http.StatusServiceUnavailable
 	}
-	defer res.Body.Close()
-	switch res.StatusCode {
-	case http.StatusNoContent:
-		// Legacy Telegram-only dashboards had no profile mapping.
-		if !a.config.WebAuth && proof.telegramID > 0 {
-			return proof.telegramID, http.StatusOK
-		}
-		return 0, http.StatusServiceUnavailable
-	case http.StatusOK:
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return 0, res.StatusCode
-	default:
-		return 0, http.StatusServiceUnavailable
-	}
-	var body struct{ Profile, Telegram int64 }
-	if err := json.NewDecoder(io.LimitReader(res.Body, 512)).Decode(&body); err != nil || body.Profile <= 0 {
-		return 0, http.StatusServiceUnavailable
-	}
-	if body.Telegram != proof.telegramID {
+	if grant.Telegram != proof.telegramID {
 		return 0, http.StatusForbidden
 	}
-	return body.Profile, http.StatusOK
+	return grant.Profile, http.StatusOK
 }
 
 // webCookieHeader keeps only the web sign-in cookies of an incoming request.
@@ -348,9 +341,25 @@ func (a *app) viewer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	r = r.WithContext(ctx)
-	go a.guardViewer(ctx, cancel, cookie, proof, browser, a.viewerRecheck)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.guardViewer(ctx, cancel, cookie, proof, browser, a.viewerRecheck)
+	}()
+	defer func() { cancel(); <-done }()
+	r = r.Clone(ctx)
+	if a.view != nil {
+		headers := make(http.Header)
+		for _, name := range []string{"Origin", "Connection", "Upgrade", "Sec-WebSocket-Key", "Sec-WebSocket-Version", "Sec-WebSocket-Extensions"} {
+			if value := r.Header.Get(name); value != "" {
+				headers.Set(name, value)
+			}
+		}
+		headers.Set("Sec-WebSocket-Protocol", "binary")
+		r.Header = headers
+		a.view(w, r, id)
+		return
+	}
 	var workerKey string
 	if browser.shared {
 		workerKey = a.config.WorkerKey
@@ -360,7 +369,6 @@ func (a *app) viewer(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusServiceUnavailable, nil)
 		return
 	}
-	r = r.Clone(r.Context())
 	r.Header.Set("Sec-WebSocket-Protocol", "binary, ticket-"+workerToken)
 	r.Header.Del("Cookie")
 	r.Header.Del("Authorization")

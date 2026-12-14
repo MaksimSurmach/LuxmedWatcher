@@ -2,9 +2,6 @@ services:
   luxmed-watcher:
     networks: [default, browser-two]
 
-  miniapp-agent:
-    networks: [default, browser-two]
-
   browser-two:
     build: ./tools/browser-session
     init: true

@@ -3,6 +3,7 @@ package bot
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -91,7 +92,7 @@ func TestAppointmentWidgetDelivery(t *testing.T) {
 			user := createUser(t, b, 101, domain.UserStatusActive)
 			b.cfg.Browsers = viewer.Profiles{101: &luxmed.Browser{}}
 			var err error
-			b.cfg.MiniApp, err = viewer.New("http://localhost", "https://app.example", "")
+			b.cfg.MiniApp, err = viewer.New("https://app.example", unusedTicket)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -323,7 +324,7 @@ func TestAppMenuUsesSavedLanguageForLabelAndLaunchURL(t *testing.T) {
 		fmt.Fprint(w, `{"ok":true,"result":true}`)
 	})
 	var err error
-	b.cfg.MiniApp, err = viewer.New("http://localhost", "https://app.example", "")
+	b.cfg.MiniApp, err = viewer.New("https://app.example", unusedTicket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +396,7 @@ func TestAppMenuRetriesTemporaryTelegramFailures(t *testing.T) {
 				}
 			})
 			var err error
-			b.cfg.MiniApp, err = viewer.New("http://localhost", "https://app.example", "")
+			b.cfg.MiniApp, err = viewer.New("https://app.example", unusedTicket)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -429,7 +430,7 @@ func TestCouponOpensSlotInMiniAppAndBooksOnPortal(t *testing.T) {
 		t.Errorf("without a Mini App link the coupon must book on the portal: %s", markup)
 	}
 	var err error
-	if b.cfg.MiniApp, err = viewer.New("http://localhost", "https://app.example", ""); err != nil {
+	if b.cfg.MiniApp, err = viewer.New("https://app.example", unusedTicket); err != nil {
 		t.Fatal(err)
 	}
 	b.cfg.MiniAppLink = "https://t.me/watcher_bot/app"
@@ -443,4 +444,7 @@ func TestCouponOpensSlotInMiniAppAndBooksOnPortal(t *testing.T) {
 			t.Errorf("missing %q in %s", want, markup)
 		}
 	}
+}
+func unusedTicket(context.Context, int64) (string, error) {
+	return "", fmt.Errorf("unexpected ticket request")
 }

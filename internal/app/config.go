@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,8 +41,7 @@ type Config struct {
 	BrowserViewerURL       string
 	MiniAppURL             string
 	MiniAppLink            string
-	MiniAppAgentURL        string
-	MiniAppTicketKey       string
+	ProfileDir             string
 	ControlKey             string
 	ControlTelegramID      int64
 	ControlIssuer          string
@@ -63,12 +63,10 @@ func LoadConfig() (Config, error) {
 		LogLevel:             parseLogLevel(envString("LOG_LEVEL", "INFO")),
 		HealthAddr:           envString("HEALTH_ADDR", ":8080"),
 		BrowserAPIURL:        strings.TrimSpace(os.Getenv("LUXMED_BROWSER_API_URL")),
-		BrowserViewerURL:     strings.TrimSpace(os.Getenv("LUXMED_VIEWER_URL")),
+		BrowserViewerURL:     envString("LUXMED_VIEWER_URL", "http://localhost:18769"),
 		BrowserWorkerKey:     strings.TrimSpace(os.Getenv("LUXMED_WORKER_KEY")),
-		MiniAppURL:           strings.TrimSpace(os.Getenv("LUXMED_MINIAPP_URL")),
+		MiniAppURL:           strings.TrimRight(strings.TrimSpace(os.Getenv("LUXMED_MINIAPP_URL")), "/"),
 		MiniAppLink:          strings.TrimRight(strings.TrimSpace(os.Getenv("LUXMED_MINIAPP_LINK")), "/"),
-		MiniAppAgentURL:      strings.TrimSpace(os.Getenv("LUXMED_MINIAPP_AGENT_URL")),
-		MiniAppTicketKey:     strings.TrimSpace(os.Getenv("LUXMED_INTERNAL_KEY")),
 		ControlKey:           strings.TrimSpace(os.Getenv("LUXMED_CONTROL_KEY")),
 	}
 	cfg.EnableRawLuxMedPayload = envBool("ENABLE_RAW_LUXMED_PAYLOAD", false)
@@ -89,18 +87,8 @@ func LoadConfig() (Config, error) {
 		}
 	}
 
-	cfg.BrowserRoutes, err = browserconfig.FromEnv()
-	if err != nil {
+	if err := cfg.configureBrowser(); err != nil {
 		return Config{}, err
-	}
-	if os.Getenv("LUXMED_BROWSER_SHARED") == "1" && !security.ValidTicketKey(cfg.BrowserWorkerKey) {
-		return Config{}, fmt.Errorf("shared workers require LUXMED_WORKER_KEY")
-	}
-	if cfg.BrowserRoutes == nil && cfg.BrowserAPIURL != "" && len(cfg.AdminTelegramIDs) != 1 {
-		return Config{}, fmt.Errorf("browser mode requires exactly one admin Telegram ID")
-	}
-	if (cfg.MiniAppURL == "") != (cfg.MiniAppAgentURL == "") || (cfg.MiniAppURL != "" && cfg.BrowserAPIURL == "" && cfg.BrowserRoutes == nil) {
-		return Config{}, fmt.Errorf("Mini App requires browser mode and both Mini App URLs")
 	}
 	// Widgets can open a Mini App only through its t.me direct link, which carries the slot as startapp.
 	if link := cfg.MiniAppLink; link != "" && (cfg.MiniAppURL == "" || !strings.HasPrefix(link, "https://t.me/") || strings.ContainsAny(link, "?#")) {
@@ -121,8 +109,8 @@ func LoadConfig() (Config, error) {
 			_, assigned := cfg.BrowserRoutes[id]
 			adminAssigned = adminAssigned || assigned
 		}
-		if cfg.MiniAppURL == "" || !adminAssigned || !security.ValidTicketKey(cfg.MiniAppTicketKey) {
-			return Config{}, fmt.Errorf("browser routes require the Mini App, an assigned browser profile and a 32-byte hex LUXMED_INTERNAL_KEY")
+		if cfg.MiniAppURL == "" || !adminAssigned {
+			return Config{}, fmt.Errorf("browser routes require the Mini App and an assigned browser profile")
 		}
 	}
 	if err := cfg.configureControl(); err != nil {
@@ -144,6 +132,50 @@ func LoadConfig() (Config, error) {
 		cfg.DefaultInterval = cfg.MinimumInterval
 	}
 	return cfg, nil
+}
+
+func (cfg *Config) configureBrowser() error {
+	mode := envString("LUXMED_BROWSER_MODE", "")
+	switch mode {
+	case "off":
+		cfg.BrowserAPIURL = ""
+		if cfg.MiniAppURL != "" {
+			return fmt.Errorf("dashboard sign-in requires browser support")
+		}
+		return nil
+	case "", "builtin", "external":
+	default:
+		return fmt.Errorf("invalid LUXMED_BROWSER_MODE")
+	}
+	routes, err := browserconfig.FromEnv()
+	if err != nil {
+		return err
+	}
+	if os.Getenv("LUXMED_BROWSER_SHARED") == "1" && !security.ValidTicketKey(cfg.BrowserWorkerKey) {
+		return fmt.Errorf("external shared workers require LUXMED_WORKER_KEY")
+	}
+	if routes != nil || cfg.BrowserAPIURL != "" {
+		if mode == "builtin" {
+			return fmt.Errorf("builtin mode cannot use external browser routes")
+		}
+		if routes == nil && len(cfg.AdminTelegramIDs) != 1 {
+			return fmt.Errorf("browser mode requires exactly one admin Telegram ID")
+		}
+		cfg.BrowserRoutes = routes
+		return nil
+	}
+	if cfg.MiniAppURL == "" {
+		return nil
+	}
+	if mode == "external" {
+		return fmt.Errorf("external browser mode requires worker endpoints")
+	}
+	cfg.ProfileDir, err = filepath.Abs(envString("LUXMED_PROFILE_DIR", "data/browser-profiles"))
+	if err != nil {
+		return err
+	}
+	cfg.BrowserRoutes, err = browserconfig.Local()
+	return err
 }
 
 // A provider subject is opaque. Never normalize it, parse it as a Telegram ID,

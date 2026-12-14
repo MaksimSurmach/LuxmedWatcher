@@ -84,6 +84,11 @@ func Dashboard(
 	return d.handler()
 }
 
+type dashboardRoutes struct {
+	http.Handler
+	viewerProfile func(*http.Request) (viewerGrant, int)
+}
+
 func (d *dashboard) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+dashboardPrefix+"auth", d.authorizeTelegram(func(w http.ResponseWriter, _ *http.Request, user domain.User) {
@@ -111,9 +116,8 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("POST "+dashboardPrefix+"account", dashboardDeadline(d.authorize(d.account)))
 	mux.HandleFunc("POST "+dashboardPrefix+"connect", d.authorize(d.selectBrowserLogin))
 	mux.HandleFunc("POST "+dashboardPrefix+"resume-viewer", d.authorize(d.resumeViewer))
-	mux.HandleFunc("POST "+dashboardPrefix+"viewer-access", d.viewerAccess)
 	d.webRoutes(mux)
-	return mux
+	return &dashboardRoutes{mux, d.viewerProfile}
 }
 
 // Leave room in the gateway's write deadline for the response.
@@ -128,9 +132,7 @@ func dashboardDeadline(next http.HandlerFunc) http.HandlerFunc {
 type dashboardAction func(http.ResponseWriter, *http.Request, domain.User)
 
 func (d *dashboard) authorize(action dashboardAction) http.HandlerFunc {
-	bearer := d.withUser(action, func(r *http.Request) (int64, bool) {
-		return d.sessions.verify(r.Header.Get("Authorization"), time.Now())
-	})
+	bearer := d.withUser(action, false)
 	web := d.authorizeWeb(action)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if d.usesWebSession(r) {
@@ -149,37 +151,46 @@ func (d *dashboard) recentTelegram(r *http.Request, user domain.User) bool {
 }
 
 func (d *dashboard) authorizeTelegram(action dashboardAction) http.HandlerFunc {
-	return d.withUser(action, func(r *http.Request) (int64, bool) {
-		return verifiedTelegramID(r.Header.Get("X-Telegram-Init-Data"), d.cfg.BotID, time.Now(), 5*time.Minute, d.key)
-	})
+	return d.withUser(action, true)
 }
 
-func (d *dashboard) withUser(action dashboardAction, identity func(*http.Request) (int64, bool)) http.HandlerFunc {
+func (d *dashboard) withUser(action dashboardAction, launch bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Origin") != d.cfg.Origin {
-			reply(w, http.StatusUnauthorized, nil)
+		user, status := d.telegramUser(r, launch)
+		if status != http.StatusOK {
+			reply(w, status, nil)
 			return
 		}
-		id, ok := identity(r)
-		if !ok {
-			reply(w, http.StatusUnauthorized, nil)
-			return
-		}
-		user, err := d.db.UserByTelegramID(r.Context(), id)
-		d.serveAssigned(w, r, action, user, err)
+		action(w, r, user)
 	}
 }
 
-func (d *dashboard) serveAssigned(w http.ResponseWriter, r *http.Request, action dashboardAction, user domain.User, err error) {
+func (d *dashboard) telegramUser(r *http.Request, launch bool) (domain.User, int) {
+	if r.Header.Get("Origin") != d.cfg.Origin {
+		return domain.User{}, http.StatusUnauthorized
+	}
+	var id int64
+	var ok bool
+	if launch {
+		id, ok = verifiedTelegramID(r.Header.Get("X-Telegram-Init-Data"), d.cfg.BotID, time.Now(), 5*time.Minute, d.key)
+	} else {
+		id, ok = d.sessions.verify(r.Header.Get("Authorization"), time.Now())
+	}
+	if !ok {
+		return domain.User{}, http.StatusUnauthorized
+	}
+	user, err := d.db.UserByTelegramID(r.Context(), id)
+	return user, d.assignedStatus(user, err)
+}
+
+func (d *dashboard) assignedStatus(user domain.User, err error) int {
 	if errors.Is(err, sql.ErrNoRows) || err == nil && (!user.IsActive() || d.browsers[d.profileKey(user)] == nil) {
-		reply(w, http.StatusForbidden, nil)
-		return
+		return http.StatusForbidden
 	}
 	if err != nil {
-		reply(w, http.StatusServiceUnavailable, nil)
-		return
+		return http.StatusServiceUnavailable
 	}
-	action(w, r, user)
+	return http.StatusOK
 }
 
 type dashboardHistory struct {

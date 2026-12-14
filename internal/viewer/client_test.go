@@ -3,18 +3,19 @@ package viewer
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-func TestLinkRequiresOneBoundedTicket(t *testing.T) {
+func TestExternalWorkerRequiresOneBoundedTicket(t *testing.T) {
 	key, ticket := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	body := `{"ticket":"` + ticket + `"}`
 	responses := map[string]string{
-		"/ticket/42": body,
-		"/ticket/43": body + "{}",
-		"/ticket/44": body + strings.Repeat(" ", 512),
-		"/ticket/45": strings.Replace(body, ticket, strings.Repeat("z", 64), 1),
+		"/viewer/42": body,
+		"/viewer/43": body + "{}",
+		"/viewer/44": body + strings.Repeat(" ", 512),
+		"/viewer/45": strings.Replace(body, ticket, strings.Repeat("z", 64), 1),
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || responses[r.URL.Path] == "" || r.Header.Get("Authorization") != "Bearer "+key {
@@ -23,15 +24,13 @@ func TestLinkRequiresOneBoundedTicket(t *testing.T) {
 		w.Write([]byte(responses[r.URL.Path]))
 	}))
 	defer server.Close()
-	client, err := New(server.URL, "https://app.example", key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if link, err := client.Link(t.Context(), 42); err != nil || link != "https://app.example/?ticket="+ticket {
-		t.Fatal("valid ticket rejected")
-	}
-	for _, id := range []int64{43, 44, 45} {
-		if link, err := client.Link(t.Context(), id); err == nil || link != "" {
+	for id := 42; id <= 45; id++ {
+		got, err := RequestTicket(t.Context(), server.Client(), server.URL+"/viewer/"+strconv.Itoa(id), key)
+		if id == 42 {
+			if err != nil || got != ticket {
+				t.Fatal("valid ticket rejected")
+			}
+		} else if err == nil || got != "" {
 			t.Error("invalid ticket accepted")
 		}
 	}

@@ -1,184 +1,133 @@
 # Deployment
 
-The default image includes the Go watcher, MCP, the web gateway and Chromium.
-Compose builds it once. Pick a layout based on which clients need access.
+One image and one Compose service cover Telegram, the web dashboard and
+the Mini App. The Go watcher runs as PID 1. It serves the UI and API,
+checks appointments, refreshes portal sessions and handles bookings over
+HTTP. Opening a sign-in viewer starts a temporary Node helper and sandboxed
+Chromium. Closing the viewer saves that profile and stops both processes.
 
-| Clients | Containers | What runs |
+## First start
+
+For an upgrade, [check the existing data](#upgrading) before starting.
+
+1. Copy `.env.example` to `.env`. Generate `APP_MASTER_KEY` with
+   `openssl rand -base64 32`. Keep the key stable and back it up separately.
+2. For Telegram set `TELEGRAM_BOT_TOKEN` and `ADMIN_TELEGRAM_IDS`.
+   For browser access configure [OIDC and identities](WEB_AUTH.md).
+3. For either UI set `LUXMED_MINIAPP_URL` to the public HTTPS origin without
+   a path. Leave it empty for a bot without the dashboard.
+4. Run `docker compose up -d --build` from the repository root.
+   Check `docker compose ps` and `curl -fsS http://127.0.0.1:8080/healthz`
+   with the default binding.
+
+## Web and Mini App
+
+Forward the HTTPS origin to the watcher, including WebSocket upgrades for
+`/vnc`. Use `/app` for the browser and `/mini` for Telegram. The same listener
+serves static files, `/api/dashboard/*`, the sign-in viewer at `/` and its
+ticket exchange at `/api/session`. No frontend build is required.
+See the [Telegram ingress example](../deploy/miniapp/README.md).
+
+| Setting | Default | Purpose |
 | --- | --- | --- |
-| Telegram bot only | 1 | Watcher and bot. The unused browser worker stays off. |
-| Web, Mini App or both | 2 | Watcher with the built-in worker, plus the same image running `miniapp` |
-| Separate browser (optional) | 3 | Watcher and gateway share the slim image. A separate worker owns its profiles. |
+| `LUXMED_MINIAPP_BIND` | `127.0.0.1` | Host address. Use a private interface for a remote reverse proxy. |
+| `LUXMED_HEALTH_PORT` | `8080` | Host port for the whole service, including health checks and UI |
+| `HEALTH_ADDR` | `:8080` | Listener in the container. Keep this value for the supplied port mapping. |
+| `LUXMED_BROWSER_ACCOUNT_IDS` | `ADMIN_TELEGRAM_IDS` | Comma-separated profile keys. Include each web profile and assigned Telegram user. Assignment alone grants no login. |
+| `LUXMED_PROFILE_DIR` | `/app/data/browser-profiles` in Docker | Private directory for browser sign-in state |
+| `LUXMED_MINIAPP_LINK` | empty | Optional Telegram direct link to open a found time |
 
-The full image bundles Node 24 and Playwright's Chromium headless shell.
-`--target slim` (release tags `*-slim`) keeps all three Go commands and UI files
-on Alpine without Node or Chromium. Both targets use `tini` and
-`luxmed-entrypoint`. The watcher runs as uid/gid 10001 and owns `/app/data`.
+The compatibility command `docker compose -f docker-compose.yml -f compose.miniapp.yml up -d --build`
+also starts one service. It requires the public origin and defaults the host
+port to `19090` unless `LUXMED_HEALTH_PORT` is set. For a prebuilt release
+with this overlay, export `LUXMED_IMAGE` as the full image reference pinned
+by digest, run `docker pull "$LUXMED_IMAGE"`, then replace `--build` with
+`--no-build`. Retain the previous digest for rollback.
 
-## Modes
+Releases publish the full image. The optional `slim` target for legacy external
+workers remains available via `docker build --target slim .`.
 
-### Bot only
+## Running from source
 
-```sh
-cp .env.example .env   # fill in APP_MASTER_KEY and Telegram settings
-docker compose up -d --build
-```
-
-With no Mini App origin, the full image starts the watcher directly.
-Explicit `LUXMED_BROWSER_MODE` settings take precedence. Set it to `builtin`
-if a custom deployment relies on the bundled worker without the gateway.
-
-### Built-in browser
-
-The entrypoint starts the worker (`node /opt/luxmed-browser/shared-server.mjs`)
-on `127.0.0.1:8091` (API) and `127.0.0.1:8092` (viewer), waits up to
-`LUXMED_BROWSER_READY_TIMEOUT` seconds for its `/healthz`, then starts the
-watcher. The worker is reachable only inside the container. Without a fixed
-`LUXMED_WORKER_KEY` the entrypoint generates a random key per container start.
-
-The watcher routes accounts to the shared worker (`LUXMED_BROWSER_SHARED=1`,
-`LUXMED_BROWSER_API_URL=http://127.0.0.1:8091`,
-`LUXMED_BROWSER_VIEWER_URL=http://127.0.0.1:8092/vnc`) automatically when
-`LUXMED_MINIAPP_URL` is set and `LUXMED_BROWSER_ROUTES` is not, because the
-watcher currently accepts shared routing only together with the Mini App. Set
-`LUXMED_BROWSER_SHARED` explicitly to override this. Browser accounts are the
-numeric profile keys in `LUXMED_BROWSER_ACCOUNT_IDS` (falls back to
-`ADMIN_TELEGRAM_IDS`).
-
-### With the Mini App / web gateway
+For built-in interactive sign-in, install Node 24 and the system libraries
+required by Chromium. Run the following in the same shell you use to launch
+Watcher from the repository root. The helper uses a temporary home directory,
+so give it an explicit path to the installed browser.
 
 ```sh
-docker compose -f docker-compose.yml -f compose.miniapp.yml up -d --build
+export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/luxmed-browsers"
+(cd tools/browser-session && npm ci --ignore-scripts && node node_modules/playwright/cli.js install --only-shell chromium)
 ```
 
-For a local build, both services use the project image. For a prebuilt
-release, set `LUXMED_IMAGE` to the complete image reference including its
-digest, pull it with `docker pull "$LUXMED_IMAGE"`, then replace `--build`
-with `--no-build`. Roll back both services using the previous digest.
-The earlier standalone `tools/miniapp/Dockerfile` is retired.
+## Upgrading
 
-Forward the HTTPS origin, including WebSocket upgrades, to port 19090 on
-loopback (gateway port 8090). Use `/app` for the browser and `/mini` for
-Telegram. Keep the dashboard API and worker ports private. The gateway runs
-as UID 65532 with a read-only filesystem, no database volume, no bot token
-and no OIDC client or session secret. It serves an allowlist from
-`/opt/miniapp`. The UI needs no build step or separate Node server.
+Use the original project name for a versioned database. Stop the old watcher
+before starting its replacement. Check the actual mounts with
+`docker inspect` and back up the database, reconnect journal, profile state,
+configuration and exact image references. Keep the matching encryption key.
+Never run two engines against the same database or poll the same bot twice.
 
-Before changing an existing deployment, check the volume names below.
-The external and built-in configurations use different volume names.
-Changing the Compose files alone does not move a database or profiles.
-Keep the previous image, volume and encryption key for rollback.
+- The built-in layout uses `luxmed-watcher-data` at `/app/data` for SQLite,
+  the journal and browser profiles. Keep this volume. For PostgreSQL retain
+  `DATABASE_URL` and back up the database separately.
+- The external shared layout uses `watcher-data` and `browser-profiles`.
+  Switching Compose files does not move data. To switch to built-in mode,
+  mount the existing watcher volume at `/app/data` and the matching profile
+  volume at `/app/data/browser-profiles`, or restore offline copies there.
+  Verify ownership by UID 10001, profile keys and permissions before starting.
+  Use an offline copy if the old worker owns the volume under a different UID.
+  Legacy dedicated Chrome profiles use a different format. Sign in again
+  with a fresh profile for each user.
+- Move dashboard and authentication settings from any old `.miniapp.env`
+  to the watcher's `.env`. Keep the old host binding and port if needed.
+  Remove `LUXMED_BOT_ID`, `LUXMED_INTERNAL_KEY` and gateway overrides.
+  For built-in mode also remove external browser routes, worker URLs,
+  shared mode and the worker key. Set `LUXMED_BROWSER_MODE=builtin`
+  or leave it unset.
+- Review `docker compose ps -a` for the intended project. Once all required
+  services and mounts are accounted for, run
+  `docker compose up -d --build --remove-orphans` to retire the former
+  `miniapp-agent` and any replaced browser service. Never add `-v` to
+  `docker compose down` when preserving data.
+- Verify the dashboard, user, searches and sign-in state. For rollback stop
+  the new service and restore the old images, configuration and matching data.
 
-The gateway (`miniapp-agent`) reaches the built-in worker at
-`http://luxmed-watcher:8091` and `http://luxmed-watcher:8092/vnc`. For that the
-watcher sets `LUXMED_BROWSER_LISTEN_HOST=0.0.0.0` inside its container; ports
-8091/8092 are never published. A non-loopback listener requires a fixed
-`LUXMED_WORKER_KEY` (32-byte hex, e.g. `openssl rand -hex 32`) shared by both
-services; the entrypoint and Compose refuse to start without it.
+### Switching from a pre-Core deployment
 
-Set a separate `LUXMED_INTERNAL_KEY` (32-byte hex) for gateway tickets.
-Set `LUXMED_BOT_ID` for Telegram and configure the bot token on the watcher.
-For web-only access, use [OIDC and a profile assignment](WEB_AUTH.md).
-Each profile must appear in `LUXMED_BROWSER_ACCOUNT_IDS` or the admin fallback.
-Keep secrets in the watcher's `.env`. Compose also reads shared routing values
-from the shell or `--env-file`.
+The startup check rejects unversioned application data. Stop the old watcher
+and keep its data, keys and images intact. Use a new Compose project name,
+an empty SQLite path or PostgreSQL schema, and fresh browser profiles.
+Reconnect accounts, recreate searches and grant any automatic booking
+consent again. Reusing an unrelated profile can expose another user's session.
 
-### External browser container
+## Optional external browser
+
+Only use a separate worker for deployments that need it. The shared worker
+uses the slim watcher image and its own Chromium or Steel backend. Set
+`LUXMED_MINIAPP_URL` and a private `LUXMED_WORKER_KEY` generated with
+`openssl rand -hex 32`. Keep ports 8091 and 8092 inside the Compose network.
 
 ```sh
 docker compose -f docker-compose.yml -f compose.miniapp.yml -f compose.browser.shared.yml up -d --build
 ```
 
-Keep `compose.browser.shared.yml` last. The watcher runs the `slim` target with
-`LUXMED_BROWSER_MODE=external` and talks to the `browser` service
-(`tools/browser-session/Dockerfile.shared`) at `http://browser:8091`. Profiles
-live in the `browser-profiles` volume, the watcher's data in `watcher-data`.
+Set `LUXMED_BROWSER_MODE=external` for explicitly configured worker endpoints.
+The [legacy dedicated VNC setup](../tools/browser-session/README.md#single-account-docker-mvp)
+uses `compose.browser.yml`. Mode `off` disables browser support and cannot
+be combined with a dashboard origin.
 
-### Legacy single-account VNC browser
+## Operations
 
-```sh
-docker compose -f compose.browser.yml up -d --build
-```
-
-Unchanged apart from the watcher using the `slim` target in external mode. To
-add the gateway, append `-f compose.miniapp.yml` and set
-`LUXMED_GATEWAY_BROWSER_SHARED=0`,
-`LUXMED_GATEWAY_BROWSER_API_URL=http://browser:8091` and
-`LUXMED_GATEWAY_BROWSER_VIEWER_URL=http://browser:8092/vnc`.
-
-### No browser
-
-`LUXMED_BROWSER_MODE=off` runs only the watcher and clears
-`LUXMED_BROWSER_SHARED`, `LUXMED_BROWSER_API_URL` and
-`LUXMED_BROWSER_VIEWER_URL`.
-
-## Commands
-
-The default command is `luxmed-watcher`; arguments starting with `-` are passed
-to it. Any other command runs directly without the browser, for example
-`docker compose run --rm luxmed-watcher luxmed-mcp`.
-
-## Environment
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `LUXMED_BROWSER_MODE` | `builtin` with full + Mini App, otherwise `external` | `builtin`, `external` or `off` |
-| `LUXMED_BROWSER_SHARED` | `1` with the Mini App, otherwise unset | Route accounts to the shared worker |
-| `LUXMED_BROWSER_ACCOUNT_IDS` | `ADMIN_TELEGRAM_IDS` | Numeric browser profile keys served by the worker |
-| `LUXMED_WORKER_KEY` | random per container (loopback only) | 32-byte hex worker bearer key; required for non-loopback listeners and the gateway |
-| `LUXMED_BROWSER_LISTEN_HOST` | `127.0.0.1` (`0.0.0.0` in `compose.miniapp.yml`) | Worker listen address |
-| `LUXMED_BROWSER_API_PORT` / `LUXMED_BROWSER_VIEWER_PORT` | `8091` / `8092` | Worker ports |
-| `LUXMED_BROWSER_API_URL` / `LUXMED_BROWSER_VIEWER_URL` | loopback worker URLs when shared | Watcher's worker endpoints |
-| `LUXMED_VIEWER_URL` | `http://localhost:18769` | Viewer origin accepted by the worker |
-| `LUXMED_PROFILE_DIR` | `/app/data/browser-profiles` | Browser profiles, created with mode 700 |
-| `LUXMED_BROWSER_READY_TIMEOUT` | `60` | Seconds to wait for the worker before failing |
-| `LUXMED_STOP_GRACE_SECONDS` | `30` | Seconds between SIGTERM and SIGKILL for the children |
-| `LUXMED_ALLOW_ROOT` | `0` | Set `1` to allow running the watcher as uid 0 |
-| `HEALTH_ADDR` | `:8080` | Watcher health listener, also used by the healthcheck |
-| `LUXMED_GATEWAY_BROWSER_SHARED` / `_API_URL` / `_VIEWER_URL` | `1` / `http://luxmed-watcher:8091` / `http://luxmed-watcher:8092/vnc` | Gateway worker endpoints (`compose.miniapp.yml`) |
-| `LUXMED_HEALTH_PORT` | `8080` | Host port for the health endpoint (bound to 127.0.0.1) |
-
-The worker process does not receive `TELEGRAM_BOT_TOKEN`, `APP_MASTER_KEY`,
-`DATABASE_URL`, `LUXMED_INTERNAL_KEY`, `LUXMED_CONTROL_KEY`,
-`LUXMED_WEB_OIDC_CLIENT_SECRET` or `LUXMED_WEB_SESSION_KEY`.
-
-## Volumes and profile persistence
-
-Everything persistent lives in `/app/data` (`luxmed-watcher-data` volume): the
-SQLite database (unless `DATABASE_URL` is set) and the browser profiles in
-`/app/data/browser-profiles`. Back up the whole volume; deleting the profiles
-directory signs every account out of LuxMed. The Chromium binaries live
-read-only in `/ms-playwright` inside the image and are not persisted.
-
-## Security
-
-- Non-root uid 10001; the entrypoint refuses uid 0 unless `LUXMED_ALLOW_ROOT=1`.
-- Chromium keeps its sandbox: Compose applies `no-new-privileges`, Playwright's
-  seccomp profile (`deploy/homelab/chromium-seccomp.json`), drops all
-  capabilities and adds only `SYS_CHROOT`. `shm_size: 512mb` avoids renderer crashes.
-- The worker listens on loopback unless the gateway needs it, and is never
-  published. Only the health port is published, on `127.0.0.1`.
-- Profiles are created with mode 700 under a 077 umask.
-
-## Health and shutdown
-
-`luxmed-healthcheck` (Docker `HEALTHCHECK` and Compose `healthcheck`) checks the
-watcher's `/healthz` on the `HEALTH_ADDR` port and, in builtin mode, the
-worker's `/healthz`. The gateway probe requests `/app`. It uses curl, wget or Node, whichever exists.
-
-SIGTERM/SIGINT stop both processes; if either exits, the entrypoint stops the
-other (SIGTERM, then SIGKILL after `LUXMED_STOP_GRACE_SECONDS`) and exits with
-the first process's status. The worker saves open profiles within 25 seconds;
-Compose's `stop_grace_period: 35s` leaves room for it.
-
-## Switching from a pre-Core deployment
-
-Stop the old watcher and retain its volume, encryption key and exact image for
-rollback. Start v0 under a new Compose project name with an empty data volume
-and, for PostgreSQL, a new empty schema. Use the same project name for subsequent
-starts of v0. Ensure mounted directories are writable by UID 10001. Reconnect
-accounts, recreate searches and grant any automatic booking consent again.
-The startup check refuses unversioned application data. Copying an old browser
-profile to an unrelated account can expose that account's session.
-
-See the [web setup](WEB_AUTH.md) for standalone OIDC access and
-[Core](CORE.md) for ownership recovery after an unexpected stop.
+- `GET /healthz` checks database availability. `GET /healthz/adapters`
+  reports adapter states. Restrict operational endpoints at the reverse proxy.
+  A healthy database does not prove a live LuxMed session.
+- The same Go process handles public routes and owns account data.
+  Limit host access to the trusted proxy. Compose keeps the Chromium sandbox
+  enabled with a seccomp profile, `no-new-privileges` and only `SYS_CHROOT`.
+  Profile directories require mode 700 and state files mode 600.
+- The temporary viewer communicates over a private Unix socket. It starts
+  Chromium only after WebSocket upgrade. Ten minutes without input ends the
+  session. The optional [Control API](../deploy/miniapp/README.md#private-api-and-claude-code)
+  uses a separate private Unix socket.
+- Stop with `docker compose stop` and allow time for any open profile to save.
+  See [Core](CORE.md) for owner recovery after an unexpected stop.
