@@ -75,15 +75,6 @@ jobs:
         with:
           node-version: 24
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-
-      - name: Exercise dashboard against the Go server with local providers
-        run: |
-          (cd tools/browser-session && npm ci --ignore-scripts && npx playwright install --with-deps chromium --only-shell)
-          WATCHER_BROWSER_TEST=1 go test -count=1 -run TestWebOwnerBooksThenLinksAndRevokesTelegram ./internal/miniapp
-
       - name: Test preview sessions
         run: python3 -m unittest discover -s tools/miniapp/preview
 
@@ -162,3 +153,19 @@ jobs:
           docker run --rm --entrypoint id luxmed-watcher:ci -u | grep -qx 10001
           docker run --rm --entrypoint sh luxmed-watcher:ci -c 'test -d "$PLAYWRIGHT_BROWSERS_PATH" && ! test -w "$PLAYWRIGHT_BROWSERS_PATH"'
           sh deploy/container/test-image.sh luxmed-watcher:ci
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Exercise the Go dashboard in the image's Chromium sandbox
+        run: |
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/miniapp.test" ./internal/miniapp
+          docker run --rm --network none --security-opt no-new-privileges:true \
+            --security-opt seccomp=./deploy/homelab/chromium-seccomp.json \
+            --cap-drop ALL --cap-add SYS_CHROOT --shm-size 512m \
+            -v "$RUNNER_TEMP/miniapp.test:/tmp/miniapp.test:ro" \
+            -v "$PWD/tools/miniapp/go-dashboard.mjs:/app/tools/miniapp/go-dashboard.mjs:ro" \
+            -w /app/internal/miniapp -e WATCHER_BROWSER_TEST=1 \
+            --entrypoint /tmp/miniapp.test luxmed-watcher:ci \
+            -test.run '^TestWebOwnerBooksThenLinksAndRevokesTelegram$' -test.v

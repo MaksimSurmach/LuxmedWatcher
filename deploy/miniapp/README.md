@@ -2,8 +2,8 @@
 
 The bot sends a Mini App button in a private chat. Watcher validates fresh
 Telegram launch data and checks the user's status and assigned profile on
-every request. Only the authenticated app receives a single-use viewer ticket.
-It expires after 45 seconds. Chat links contain no ticket. An idle viewer
+every request. The authenticated app exchanges a single-use launch ticket
+(valid for five minutes) for a WebSocket ticket (valid for 45 seconds). Chat links contain no ticket. An idle viewer
 closes after ten minutes and requires an explicit retry.
 One Go container serves both the Mini App and the web dashboard. Chromium
 runs only during interactive sign-in.
@@ -33,7 +33,7 @@ add these values to `.env`.
 docker compose up -d --build
 ```
 
-Traefik forwards the whole origin to `10.250.183.2:19090`, including
+Traefik forwards the UI and API routes to `10.250.183.2:19090`, including
 WebSocket upgrades for `/vnc`. Watcher obtains the bot ID from Telegram.
 
 For a new Telegram user, ask them to send `/id` in a private chat.
