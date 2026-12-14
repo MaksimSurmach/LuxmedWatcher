@@ -13,18 +13,21 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/watcher"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
 )
 
 // Only public imports are needed to implement a portal with partial results
 // and distinguish uncertain confirmations from requests that were never sent.
 type externalPortal struct {
 	fakePortal
-	covered time.Time
-	failure error
-	receipt string
+	covered    time.Time
+	failure    error
+	receipt    string
+	lastSearch model.Watch
 }
 
-func (p *externalPortal) SearchAppointments(context.Context, model.Watch) (portal.SearchResult, error) {
+func (p *externalPortal) SearchAppointments(_ context.Context, w model.Watch) (portal.SearchResult, error) {
+	p.lastSearch = w
 	return portal.SearchResult{
 		Checked: true, CompleteDays: []time.Time{p.covered}, Appointments: []model.Appointment{p.slot},
 	}, fmt.Errorf("incomplete search: %w", portal.ErrPartialResults)
@@ -63,7 +66,7 @@ func TestExternalPortalCoverageAndBooking(t *testing.T) {
 			must(err)
 			today, _ := model.SearchDateBounds(time.Now())
 			p := &externalPortal{covered: today.AddDate(0, 0, 1), receipt: tc.receipt, failure: tc.failure}
-			p.slot = model.Appointment{DateTime: p.covered.Add(10 * time.Hour), Fingerprint: "new", BookingDetails: []byte("{}")}
+			p.slot = model.Appointment{DateTime: p.covered.Add(10 * time.Hour), Fingerprint: "new", DoctorID: 5, FacilityID: 7, BookingDetails: []byte("{}")}
 			e, err := watcher.Open(ctx, db, watcher.Config{MasterKey: make([]byte, 32), MinimumInterval: time.Minute, Factory: func(bool) portal.Client { return p }})
 			must(err)
 			defer e.Close()
@@ -90,6 +93,11 @@ func TestExternalPortalCoverageAndBooking(t *testing.T) {
 			}
 			slot := page.Slots[0].ID
 			visit, err := s.BookSlot(ctx, slot)
+			q := p.lastSearch
+			if !watches.ValidFilters(q, time.Minute, today) || q.DoctorMode != model.DoctorModeExact ||
+				q.FacilityMode != model.FacilityModeSelected || q.DateFrom == nil || !q.DateFrom.Equal(*q.DateTo) {
+				t.Fatal("manual recheck did not select one day, doctor and facility consistently")
+			}
 			if tc.safeRetry {
 				if !errors.Is(err, portal.ErrBookingNotSent) {
 					t.Fatalf("expected a safe rejection: %v", err)

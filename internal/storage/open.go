@@ -170,6 +170,9 @@ func (db *DB) Migrate(ctx context.Context) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM luxmed_procedures WHERE is_recent = TRUE`); err != nil {
 		return fmt.Errorf("remove private procedures from shared cache: %w", err)
 	}
+	if err := quarantineUnreadableWatches(ctx, tx); err != nil {
+		return fmt.Errorf("pause searches with unreadable filters: %w", err)
+	}
 	return tx.Commit()
 }
 

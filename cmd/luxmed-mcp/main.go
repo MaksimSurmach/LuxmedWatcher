@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	defaultURL = "http://127.0.0.1:8094"
+	defaultURL = "http://localhost" // HTTP Host only. The default transport dials a Unix socket.
 	maxReq     = 32 << 10
 	maxResp    = 4 << 20
 )
@@ -69,9 +69,19 @@ func newCore(rawURL, key string) (*core, error) {
 	if !security.ValidTicketKey(key) {
 		return nil, errors.New("LUXMED_CONTROL_KEY must be exactly 64 hex characters")
 	}
+	transport := &http.Transport{} // Never send the control key through an environment proxy.
+	if rawURL == "" {
+		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			name, err := security.ControlSocket()
+			if err != nil {
+				return nil, err
+			}
+			return (&net.Dialer{}).DialContext(ctx, "unix", name)
+		}
+	}
 	return &core{base, key, &http.Client{
 		Timeout:       20 * time.Second,
-		Transport:     &http.Transport{}, // no proxy
+		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
 }

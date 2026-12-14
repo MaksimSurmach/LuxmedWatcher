@@ -1512,9 +1512,6 @@ func TestChromeReconnectPreservesPendingWatchConfirmation(t *testing.T) {
 			if !signedIn.Load() {
 				w.WriteHeader(http.StatusUnauthorized)
 			}
-		case "/ticket/42":
-			signedIn.Store(true)
-			fmt.Fprintf(w, `{"ticket":%q}`, strings.Repeat("a", 64))
 		default:
 			t.Errorf("unexpected browser request: %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -1529,7 +1526,7 @@ func TestChromeReconnectPreservesPendingWatchConfirmation(t *testing.T) {
 	}
 	workers := map[int64]*luxmed.Browser{user.TelegramUserID: browser}
 	b.cfg.Browsers = views.Launchers(workers)
-	b.cfg.MiniApp, err = views.New(worker.URL, "https://app.example", "")
+	b.cfg.MiniApp, err = views.New("https://app.example", unusedTicket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1561,6 +1558,7 @@ func TestChromeReconnectPreservesPendingWatchConfirmation(t *testing.T) {
 	}
 	action := credentialAction("chrome", current.CredentialRevisions())
 	b.handleAction(ctx, user.TelegramUserID, action, b.selectChrome(t.Context(), user.TelegramUserID, action))
+	signedIn.Store(true) // The Mini App completes the interactive sign-in.
 	b.handleAction(ctx, user.TelegramUserID, "confirm:draft", nil)
 	saved, err := b.db.WatchesByUser(ctx, user.ID)
 	if err != nil || len(saved) != 1 || saved[0].CityID != watch.CityID ||
@@ -2044,4 +2042,23 @@ func (b *Bot) SetRunner(r *scheduler.Runner) {
 		return
 	}
 	b.runner = r
+}
+
+func TestActiveChatWithoutProfileGetsGuidanceOnly(t *testing.T) {
+	messages := make(chan string, 3)
+	b := testBotWithTelegram(t, func(w http.ResponseWriter, r *http.Request) {
+		messages <- r.FormValue("text")
+		fmt.Fprint(w, `{"ok":true,"result":{"message_id":77}}`)
+	})
+	u := createUser(t, b, 303, domain.UserStatusActive)
+	b.cfg.Browsers = views.Profiles{101: &luxmed.Browser{}}
+	loginMessage(b, t.Context(), u, "/start", 1)
+	loginMessage(b, t.Context(), u, "plain text", 2)
+	if len(messages) != 1 || !strings.Contains(<-messages, "/id") || b.permittedChat(t.Context(), 303) {
+		t.Fatal("expected assignment instructions without profile access")
+	}
+	profiles, err := b.testDB().ActiveTelegramProfiles(t.Context())
+	if err != nil || len(profiles) != 1 || profiles[0] != u.ProfileKey {
+		t.Fatal("cannot detect missing assignment", err)
+	}
 }

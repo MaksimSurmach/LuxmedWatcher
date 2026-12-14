@@ -12,6 +12,22 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/watcher/store"
 )
 
+// waitAccount waits for an in-flight operation without retrying any portal request.
+func (r *Runner) waitAccount(ctx context.Context, userID int64) *accountCheck {
+	for ctx.Err() == nil {
+		state, done := r.acquireAccount(userID, false)
+		if state != nil {
+			return state
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return nil
+		}
+	}
+	return nil
+}
+
 // WithLuxMedClient runs a catalog operation under the same account ownership and
 // upstream backoff as scheduled searches. The client is only valid in operation.
 func (r *Runner) WithLuxMedClient(
@@ -19,7 +35,9 @@ func (r *Runner) WithLuxMedClient(
 	user domain.User,
 	operation func(portal.Client) error,
 ) error {
-	state, _ := r.acquireAccount(user.ID, false)
+	wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+	state := r.waitAccount(wait, user.ID)
+	cancel()
 	if state == nil {
 		return portal.ErrBrowserBusy
 	}

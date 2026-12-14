@@ -11,6 +11,25 @@ const keyCodes = {
 };
 const modifierBits = { Alt: 1, Control: 2, Meta: 4, Shift: 8 };
 
+export function watchViewer(socket) {
+  const timeout = setTimeout(() => socket.close(4001, 'idle'), 10 * 60_000);
+  socket.on('message', () => timeout.refresh());
+  // A sleeping Telegram client may leave a half-open TCP connection.
+  let alive = true;
+  socket.on('pong', () => { alive = true; });
+  const heartbeat = setInterval(() => {
+    if (!alive) return socket.terminate();
+    alive = false;
+    socket.ping();
+  }, 12_000);
+  socket.once('error', () => socket.terminate());
+  return new Promise(resolve => socket.once('close', (code, reason) => {
+    clearTimeout(timeout);
+    clearInterval(heartbeat);
+    resolve(code === 1000 && reason.toString() === 'finished');
+  }));
+}
+
 export async function startScreencast(page, socket) {
   // The portal redirect can swap Chromium's document target after DOMContentLoaded.
   // Rebind to the same page so the portal keeps its login form.

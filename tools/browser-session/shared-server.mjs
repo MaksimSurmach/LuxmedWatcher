@@ -4,7 +4,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { allowedPortalResources, isBookingRequest, readBookingBody } from './portal-api.mjs';
 import { requestPortalResource } from './direct-session.mjs';
 import { checkPortal, observeSession, portalOrigin } from './session.mjs';
-import { startScreencast } from './screencast-server.mjs';
+import { startScreencast, watchViewer } from './screencast-server.mjs';
 import { loadWorkerConfig } from './worker-config.mjs';
 
 const idleTime = { chromium: 15 * 60_000, steel: 15_000 };
@@ -137,18 +137,7 @@ web.on('upgrade', (req, socket, head) => {
 
 async function view(id, entry, socket) {
   entry.viewer = socket;
-  const timeout = setTimeout(() => socket.close(1012), 10 * 60_000);
-  socket.on('message', () => timeout.refresh());
-  // A sleeping Telegram client may leave a half-open TCP connection.
-  let alive = true;
-  socket.on('pong', () => { alive = true; });
-  const heartbeat = setInterval(() => {
-    if (!alive) return socket.terminate();
-    alive = false;
-    socket.ping();
-  }, 12_000);
-  const disconnected = new Promise(resolve => socket.once('close', (code, reason) => resolve(code === 1000 && reason.toString() === 'finished')));
-  socket.once('error', () => socket.terminate());
+  const disconnected = watchViewer(socket);
   const resumed = entry.parked;
   clearTimeout(entry.parkTimer);
   entry.parked = null;
@@ -170,8 +159,6 @@ async function view(id, entry, socket) {
     socket.close(error?.code === 'BROWSER_BUSY' ? 1013 : 1011);
     await disconnected;
   } finally {
-    clearTimeout(timeout);
-    clearInterval(heartbeat);
     await cleanup?.().catch(() => {});
     if (handle && !stopping && !finished && cleanup && mode === 'chromium') {
       entry.parked = handle;

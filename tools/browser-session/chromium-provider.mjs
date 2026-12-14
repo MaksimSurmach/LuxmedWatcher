@@ -8,6 +8,9 @@ async function launchChromium(executablePath) {
   const options = {
     executablePath,
     chromiumSandbox: true,
+    // Both hosts drain the profile before closing Chromium.
+    handleSIGINT: false,
+    handleSIGTERM: false,
     headless: true,
     ignoreDefaultArgs: ['--password-store=basic', '--use-mock-keychain'],
     timeout: 15_000,

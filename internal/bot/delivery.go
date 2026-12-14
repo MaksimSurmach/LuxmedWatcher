@@ -73,8 +73,7 @@ func (c *reconnectHTTP) widgetFailure(err error) error {
 		result = delivery.Result{Outcome: delivery.ProvenUnsent, RetryAfter: max(6*time.Hour, delay)}
 	case code >= 400 && code < 500 && code != http.StatusRequestTimeout:
 		result.Outcome = delivery.Rejected
-	case c.failedBeforeConnection && c.connectionAttempted:
-		// A custom transport that emitted no trace may already have sent it.
+	case c.failedBeforeConnection:
 		result.Outcome = delivery.ProvenUnsent
 	}
 	return &widgetFailure{result}

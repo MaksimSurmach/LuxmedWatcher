@@ -259,9 +259,11 @@ func TestOutboxWithdrawnAndReappeared(t *testing.T) {
 		user, _, update := outboxFixture(t, ctx, db, false)
 		now := update.StartedAt.Add(time.Second)
 		c := nextDelivery(t, ctx, db, "other", now, true)
+		// SQLite compares timestamps at millisecond precision. Place the empty
+		// poll strictly after last_seen_at, even on a fast in-memory backend.
 		missing := update
 		missing.Appointments = nil
-		missing.StartedAt = time.Now()
+		missing.StartedAt = now
 		if _, err := db.SaveSearchHistory(ctx, user, missing); err != nil {
 			t.Fatal(err)
 		}
@@ -279,7 +281,7 @@ func TestOutboxWithdrawnAndReappeared(t *testing.T) {
 		if err := db.FinishDelivery(ctx, fresh, delivery.Result{Outcome: delivery.Accepted}, now); err != nil {
 			t.Fatal(err)
 		}
-		missing.StartedAt = time.Now()
+		missing.StartedAt = now
 		if _, err := db.SaveSearchHistory(ctx, user, missing); err != nil {
 			t.Fatal(err)
 		}
@@ -288,7 +290,7 @@ func TestOutboxWithdrawnAndReappeared(t *testing.T) {
 			t.Fatal(err)
 		}
 		nextDelivery(t, ctx, db, "other", now, false)
-		missing.StartedAt = time.Now()
+		missing.StartedAt = now
 		missing.RenotifyAt = now.Add(time.Hour)
 		if _, err := db.SaveSearchHistory(ctx, user, missing); err != nil {
 			t.Fatal(err)

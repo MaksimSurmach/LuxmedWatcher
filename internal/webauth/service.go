@@ -326,7 +326,7 @@ func (s *Service) Callback(w http.ResponseWriter, r *http.Request) {
 	var st loginState
 	q := r.URL.Query()
 	if !s.states.open(stateCookie, cookie.Value, &st) || st.State == "" ||
-		s.now().Unix() > st.Expires ||
+		s.now().Unix() >= st.Expires ||
 		subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(st.State)) != 1 {
 		fail(w, http.StatusBadRequest)
 		return

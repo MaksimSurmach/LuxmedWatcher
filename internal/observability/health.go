@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
+	"net"
 	"net/http"
 	"time"
 )
@@ -28,23 +28,22 @@ func healthHandler(ping func(context.Context) error, dashboard http.Handler, ada
 		}{Adapters: adapters.snapshot()})
 	})
 	if dashboard != nil {
-		mux.Handle("/api/dashboard/", dashboard)
+		mux.Handle("/", dashboard)
 	}
 	return mux
 }
 
-func RunHealth(ctx context.Context, addr string, ping func(context.Context) error, dashboard http.Handler, logger *slog.Logger, adapters *Adapters) {
+// Serve owns the only public listener. All application routes share its lifetime.
+func Serve(ctx context.Context, listener net.Listener, ping func(context.Context) error, dashboard http.Handler, adapters *Adapters) error {
 	server := &http.Server{
-		Addr: addr, Handler: healthHandler(ping, dashboard, adapters), ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout: 10 * time.Second, WriteTimeout: 20 * time.Second, MaxHeaderBytes: 32 << 10,
+		Handler: healthHandler(ping, dashboard, adapters), ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout: 10 * time.Second, WriteTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10,
+		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
-	go func() {
-		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_ = server.Shutdown(shutdown)
-	}()
-	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		logger.Warn("health server stopped", "err", err)
+	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
+	defer stop()
+	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+		return err
 	}
+	return nil
 }

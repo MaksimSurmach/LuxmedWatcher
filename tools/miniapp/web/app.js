@@ -12,7 +12,6 @@ const bridge = window.frameElement?.loginSession;
 const webSession = bridge?.web === true;
 const initData = webSession ? '' : bridge?.initData || telegram?.initData || '';
 const locationURL = new URL(location.href);
-let ticket = locationURL.searchParams.get('ticket') || new URLSearchParams(initData).get('start_param');
 const returnToApp = locationURL.searchParams.get('return') === 'app';
 if (locationURL.searchParams.has('ticket')) {
   locationURL.searchParams.delete('ticket');
@@ -111,20 +110,15 @@ async function standaloneAPI(action, data = {}) {
 async function launchTicket() {
   if (bridge) return bridge.issueTicket();
   if (!standaloneToken) ({ token: standaloneToken } = await standaloneAPI('auth'));
-  if (ticket) {
-    const first = ticket;
-    ticket = null;
-    return first;
-  }
-  const { url } = await standaloneAPI('resume-viewer');
-  return new URL(url).searchParams.get('ticket');
+  const { ticket } = await standaloneAPI('resume-viewer');
+  return ticket;
 }
 
 function init() {
   setLanguage(initialLanguage(telegram, locationURL.searchParams.get('lang')));
   renderLanguage();
   element('close').hidden = !bridge && !returnToApp && !(initData && typeof telegram?.close === 'function');
-  if ((!initData && !webSession) || (!bridge && !ticket)) return problem('missing');
+  if (!initData && !webSession) return problem('missing');
   if (!window.isSecureContext) return problem('failed');
   void start();
 }
@@ -178,7 +172,12 @@ async function start() {
       if (!bridge && telegram?.isVersionAtLeast?.('7.7')) telegram.disableVerticalSwipes();
       if (matchMedia('(pointer: fine)').matches) viewer.focus({ preventScroll: true });
     });
-    viewer.addEventListener('disconnect', fail);
+    viewer.addEventListener('disconnect', event => {
+      if (opening !== attempt) return;
+      if (!event.detail?.idle) return fail();
+      problem('idle');
+      element('retry').hidden = false;
+    });
   } catch (error) {
     if (opening !== attempt) return;
     if (error.key === 'error.access_denied' || error.message === '403') return problem('access_denied');
@@ -188,7 +187,7 @@ async function start() {
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (!closed && !document.hidden && (waitingToReconnect || !element('retry').hidden)) void start();
+  if (!closed && !document.hidden && waitingToReconnect) void start();
 });
 element('retry').onclick = () => { retries = 0; void start(); };
 

@@ -69,12 +69,32 @@ async function setup(t, { locale = 'en', telegram = false, start = '', service =
 for (const locale of locales) test('Schedule fits compact and wide layouts in ' + locale, async t => {
   const { page, open } = await setup(t, { locale, service: 'Konsultacja kardiologiczna z badaniem echokardiograficznym' });
   await open();
-  for (const width of [360, 390, 759, 760, 761, 768, 929, 930, 931, 1149, 1150, 1151, 1440]) {
+  for (const width of [320, 360, 390, 759, 760, 761, 768, 929, 930, 931, 1149, 1150, 1151, 1440]) {
     await page.setViewportSize({ width, height: 844 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'overflow at ' + width);
     assert.equal(await page.locator('[data-watch-select]').isVisible(), width <= 930);
+    if (width <= 390) {
+      const picker = page.locator('[data-watch-select]');
+      const title = await page.locator('#watch-title').boundingBox();
+      const bounds = await picker.boundingBox();
+      assert.ok(bounds.height >= 44 && bounds.y <= title.y && bounds.y + bounds.height >= title.y + title.height,
+        'the service heading is the selector at ' + width);
+      assert.equal(await page.locator('.filter').evaluateAll(filters => filters.every(filter => {
+        const label = filter.querySelector('span');
+        return label.textContent === filter.querySelector('select').selectedOptions[0].textContent &&
+          label.scrollWidth <= label.clientWidth && label.scrollHeight <= label.clientHeight;
+      })), true, 'clipped filter at ' + width);
+    }
     const box = await page.locator('[data-slot="1"]').boundingBox();
     assert.ok(box.width >= 44 && box.height >= 44, 'small time button at ' + width);
+    const pause = await page.locator('[data-pause]').boundingBox();
+    const settings = await page.locator('[data-settings]').boundingBox();
+    assert.ok(pause && pause.height >= 44 && settings.width >= 44 && settings.height >= 44, 'small search command at ' + width);
+    if (width <= 760) {
+      const heading = await page.locator('.watch-heading').boundingBox();
+      assert.ok(pause.y >= heading.y + heading.height, 'pause collides with the service name at ' + width);
+      assert.equal(await page.locator('.page-meta .wide').isVisible(), false, 'unlabelled snapshot time at ' + width);
+    }
   }
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
   const button = page.locator('[data-slot="1"]');
@@ -108,6 +128,15 @@ test('Same-day continuation, next days and back keep the original selection', as
   await page.locator('[data-page=prev]').click();
   await page.locator('[data-slot="1"]').waitFor();
   assert.equal(await page.locator('[data-slot]').count(), 2);
+});
+
+test('A denied continuation clears previously rendered appointments', async t => {
+  const { page, handlers, open } = await setup(t);
+  handlers.schedule = ({ After }) => After ? 403 : schedule([appointment], { More: true, Next: next });
+  await open();
+  await page.locator('[data-page=day]').click();
+  await page.locator('[data-retry]').first().waitFor();
+  assert.equal(await page.locator('[data-slot]').count(), 0);
 });
 
 test('A stale cursor restarts with the current filters. Switching searches clears them', async t => {
@@ -181,6 +210,17 @@ test('A later filter wins even if the previous response arrives last', async t =
   assert.equal(await page.locator('[data-slot="2"]').count(), 0);
 });
 
+test('A failed filter never presents the previous results under the new selection', async t => {
+  const { page, open, handlers } = await setup(t, { telegram: true });
+  await open();
+  handlers.schedule = () => 503;
+  await page.locator('[data-filter=period]').selectOption('eve');
+  await page.locator('[data-retry]').first().waitFor();
+  assert.equal(await page.locator('[data-slot]').count(), 0);
+  assert.equal(await page.locator('[data-matched]').textContent(), '');
+  assert.equal(await page.locator('[data-filter=period]').inputValue(), 'eve');
+});
+
 test('Failed refresh keeps the last snapshot but blocks booking until recovery', async t => {
   const { page, handlers, open } = await setup(t);
   await open();
@@ -192,6 +232,22 @@ test('Failed refresh keeps the last snapshot but blocks booking until recovery',
   await page.locator('[data-retry]').first().click();
   await page.locator('[data-slot="2"]:enabled').waitFor();
   assert.equal(await page.locator('[data-slot="1"]').count(), 0);
+});
+
+test('A successful pause followed by a failed snapshot disables the previous times and commands', async t => {
+  const { page, handlers, open } = await setup(t);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open();
+  handlers.status = () => 204;
+  handlers.load = () => 503;
+  await Promise.all([
+    page.waitForResponse(r => r.url().endsWith('/load')),
+    page.locator('[data-pause]').click(),
+  ]);
+  await page.locator('[data-retry]').first().waitFor();
+  assert.equal(await page.locator('[data-slot="1"]').isDisabled(), true);
+  assert.equal(await page.locator('[data-pause]').isDisabled(), true);
+  assert.equal(await page.locator('[data-settings]').isDisabled(), true);
 });
 
 test('A stale pause reloads the watch, never retries the mutation', async t => {
@@ -207,8 +263,69 @@ test('A stale pause reloads the watch, never retries the mutation', async t => {
   assert.equal(calls.filter(c => c.action === 'load').length, 2);
 });
 
+test('Switching searches during the read after a pause still applies the paused state', async t => {
+  const { page, handlers, open, calls } = await setup(t);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const original = handlers.load;
+  let paused = false;
+  let blocked = false;
+  const started = Promise.withResolvers();
+  const hold = Promise.withResolvers();
+  handlers.status = () => { paused = true; return 204; };
+  handlers.load = () => {
+    const state = original();
+    if (!paused) return state;
+    state.Watches[0].Status = 'paused';
+    if (blocked) return state;
+    blocked = true;
+    started.resolve();
+    return hold.promise;
+  };
+  handlers.schedule = ({ WatchID }) => WatchID === 5 ? schedule([], { SelectedWatchID: 5, Days: [], Doctors: [], Facilities: [] }) : schedule();
+  await open();
+  await page.locator('[data-pause]').click();
+  await started.promise;
+  await page.locator('[data-watch-id="5"]').click();
+  await page.locator('[data-watch-id="4"] b[data-state="paused"]').waitFor();
+  hold.resolve(original());
+  assert.equal(calls.filter(c => c.action === 'status').length, 1);
+  assert.equal(calls.filter(c => c.action === 'load').length, 3);
+  assert.deepEqual(calls.filter(c => c.action === 'schedule').at(-1).payload, { WatchID: 5 });
+});
+
+test('Auto-booking consent names the exact search conditions', async t => {
+  const { page, open, calls } = await setup(t);
+  await open();
+  await page.locator('[data-settings]').click();
+  await page.locator('.watch-sheet [data-autobook]').click();
+  const dialog = page.locator('#booking[open]');
+  await dialog.waitFor();
+  const shown = await dialog.innerText();
+  assert.match(shown, /Echo/);
+  assert.match(shown, /Warszawa · .*14/);
+  assert.equal(calls.some(c => c.action === 'autobook'), false);
+  assert.equal(await dialog.locator('.sheet-facts dd').count(), 2);
+  await page.keyboard.press('Escape');
+  await page.locator('[data-slot="1"]').click();
+  await dialog.locator('.booking-facts').waitFor();
+  assert.match(await dialog.innerText(), /08:15/);
+});
+
+test('A lost booking response reads the committed status exactly once without a second submission', async t => {
+  const { page, handlers, open, calls } = await setup(t);
+  handlers.book = () => 503;
+  handlers['booking-status'] = () => ({ ID: 82, Status: 'confirmed', Reminders: false });
+  await open();
+  await page.locator('[data-slot="1"]').click();
+  await page.locator('#booking-open').click();
+  await page.locator('#booking-note[data-kind="confirmed"]').waitFor();
+  assert.deepEqual(calls.filter(c => c.action.startsWith('book')).map(c => [c.action, c.payload]),
+    [['book', { ID: 1 }], ['booking-status', { ID: 1 }]]);
+});
+
 for (const result of ['unknown', 'taken', 'pending', 503]) test('Double booking click and outcome ' + result, async t => {
   const { page, handlers, open, calls } = await setup(t);
+  handlers['booking-status'] = () => 404;
   handlers.book = () => typeof result === 'number' ? result : { Status: result };
   await open();
   await page.locator('[data-slot="1"]').click();
@@ -489,4 +606,41 @@ test('Standalone viewer restores the choice before boot and follows another tab'
   await viewer.locator('html[data-theme=light]').waitFor({ timeout: 3000 });
   await viewer.evaluate(() => localStorage.clear());
   await page.locator('.appearance input[value=auto]:checked').waitFor();
+});
+
+test('Unreadable search filters allow deletion only', async t => {
+  const { page, handlers } = await setup(t);
+  const state = handlers.load();
+  Object.assign(state.Watches[0], { Status: 'paused', LastError: 'invalid_filters' });
+  handlers.load = () => state;
+  handlers.schedule = () => schedule([], { TotalUnique: 0, Days: [] });
+  await page.goto('https://watcher.test/app');
+  await page.getByText(/saved filters cannot be read/).first().waitFor();
+  assert.equal(await page.locator('[data-pause]').isDisabled(), true);
+  assert.equal(await page.locator('[data-resume]').count(), 0);
+  await page.locator('[data-settings]').click();
+  await page.locator('.watch-sheet [data-delete]').waitFor();
+  assert.equal(await page.locator('.watch-sheet button').count(), 2);
+});
+
+test('Idle Telegram viewer requires a click before creating another session', async t => {
+  const { page, handlers, calls } = await dashboardPage(t, 'en', true);
+  await page.route('**/vendor/core/**', route => route.fulfill({ contentType: 'text/javascript',
+    body: 'export default {}; export function initLogging() {}' }));
+  handlers['resume-viewer'] = () => ({ ticket: 'f'.repeat(64) });
+  await page.route('**/api/session', route => route.fulfill({ json: { transport: 'cdp', viewerToken: 'fixture' } }));
+  let connections = 0;
+  await page.routeWebSocket('**/vnc', socket => {
+    connections++;
+    socket.close({ code: 4001, reason: 'idle' });
+  });
+  await page.clock.install();
+  await page.goto('https://watcher.test/');
+  await page.locator('#retry').waitFor();
+  await page.clock.fastForward(120_000);
+  assert.equal(connections, 1);
+  assert.equal(calls.filter(c => c.action === 'resume-viewer').length, 1);
+  await page.locator('#retry').click();
+  await page.locator('#retry').waitFor();
+  assert.equal(connections, 2);
 });

@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -38,6 +40,10 @@ import (
 type webFlowPortal struct {
 	portal.Client
 	bookings atomic.Int32
+}
+
+func (p *webFlowPortal) GetCities(context.Context) ([]model.City, error) {
+	return []model.City{{ID: 1, Name: "Warszawa"}}, nil
 }
 
 func (p *webFlowPortal) Authenticate(ctx context.Context, c portal.Credentials) error {
@@ -110,12 +116,11 @@ func TestWebOwnerBooksThenLinksAndRevokesTelegram(t *testing.T) {
 			Engine: e, IsPrimary: db.IsPrimaryIdentity, ResolveIdentity: db.ResolveIdentity,
 			ProfileKey: func(u model.User) int64 { return u.ProfileKey }},
 	}
-	api := httptest.NewServer(d.handler())
-	defer api.Close()
-	app, err := newApp(Config{Origin: origin, ViewerOrigin: "http://localhost:18769", BotID: botID, DashboardAPI: api.URL, WebAuth: true,
-		Workers: map[int64]luxmed.BrowserRoute{profile: {API: api.URL, Viewer: api.URL + "/vnc"}}})
+	_, wrap, err := NewEmbedded(Config{Origin: origin, BotID: botID, WebAuth: true,
+		Workers: map[int64]viewer.Route{profile: {}}}, os.DirFS("../../tools/miniapp/web"), fstest.MapFS{},
+		func(http.ResponseWriter, *http.Request, int64) { t.Error("unexpected viewer") })
 	must(err)
-	gateway := httptest.NewServer(app.public(fstest.MapFS{}, fstest.MapFS{}))
+	gateway := httptest.NewServer(wrap(d.handler()))
 	defer gateway.Close()
 	sessionCookie := loginThroughGateway(gateway.URL)
 	var login struct {
@@ -215,8 +220,20 @@ func TestWebOwnerBooksThenLinksAndRevokesTelegram(t *testing.T) {
 		schedule.Slots[0].ID != history.Slots[0].ID || schedule.Slots[0].Rating == nil || *schedule.Slots[0].Rating != *detail.Rating {
 		t.Fatal("schedule disagrees with legacy history or consented slot details")
 	}
+	if os.Getenv("WATCHER_BROWSER_TEST") == "1" {
+		// Browser sees the configured HTTPS origin. All requests stay on this test server.
+		cmd := exec.CommandContext(ctx, "node", "../../tools/miniapp/go-dashboard.mjs", gateway.URL, origin)
+		cmd.Stdin = bytes.NewBufferString(sessionCookie.String())
+		cmd.Stderr = os.Stderr
+		must(cmd.Run())
+	}
 	var visit model.Booking
 	web("book", map[string]int64{"ID": history.Slots[0].ID}, &visit)
+	var recovered model.Booking
+	web("booking-status", map[string]int64{"ID": history.Slots[0].ID}, &recovered)
+	if recovered.ID != visit.ID || recovered.Status != "confirmed" {
+		t.Fatal("failed to reconcile committed visit")
+	}
 	if visit.Status != "confirmed" || visit.WatchID != watch.ID || visit.ID <= 0 {
 		t.Fatal("missing confirmed booking")
 	}

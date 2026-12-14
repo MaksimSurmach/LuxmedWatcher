@@ -182,7 +182,7 @@ func luxMedReconnectVerification(ctx context.Context, reader interface {
 	err := reader.QueryRowContext(ctx, `
 		SELECT `+reconnectEpisodeSQL+`,
 		    `+hasAccountTermsRequirement("$1")+` OR `+hasWatchSignInError("$2", "$3")+`,
-		    EXISTS (SELECT 1 FROM watches WHERE user_id=$1 AND status IN ($2, $3))
+		    EXISTS (SELECT 1 FROM watches WHERE user_id=$1 AND status IN ($2, $3) AND `+watchFiltersUsable+`)
 	`, userID, domain.WatchStatusActive, domain.WatchStatusPaused).Scan(
 		&verification.EpisodeID, &verification.RequiresTerms, &verification.HasSavedWatches,
 	)

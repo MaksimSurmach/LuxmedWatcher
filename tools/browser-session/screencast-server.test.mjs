@@ -6,7 +6,20 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { WebSocket } from 'ws';
 import { createChromiumProvider } from './chromium-provider.mjs';
-import { startScreencast } from './screencast-server.mjs';
+import { startScreencast, watchViewer } from './screencast-server.mjs';
+
+test('Idle expiry sends an explicit terminal close, never a network failure', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const socket = new EventEmitter();
+  socket.close = (code, reason) => {
+    assert.equal(code, 4001);
+    assert.equal(reason, 'idle');
+    socket.emit('close', code, Buffer.from(reason));
+  };
+  const disconnected = watchViewer(socket);
+  t.mock.timers.tick(600_000);
+  assert.equal(await disconnected, false);
+});
 
 test('CDP relays a JPEG and only the target page receives input', { timeout: 180_000 }, async () => {
   const profileDir = await mkdtemp(join(tmpdir(), 'luxmed-cdp-'));

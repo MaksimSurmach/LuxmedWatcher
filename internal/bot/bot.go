@@ -323,7 +323,14 @@ func (b *Bot) handleUpdate(ctx context.Context, update tgbotapi.Update) {
 	}
 	message := update.Message
 	telegramID := message.From.ID
-	if b.linkCommand(ctx, message) || !b.permittedChat(ctx, telegramID) {
+	if b.linkCommand(ctx, message) {
+		return
+	}
+	if !b.permittedChat(ctx, telegramID) {
+		if message.IsCommand() {
+			locale := i18n.Normalize(message.From.LanguageCode, b.cfg.DefaultLocale)
+			_, _ = b.api.Send(tgbotapi.NewMessage(telegramID, b.catalog.T(locale, "flow.profile.required")))
+		}
 		return
 	}
 	defer b.deliverDeleteWarnings(telegramID, b.readyDeleteWarning(telegramID))
@@ -542,8 +549,12 @@ func (b *Bot) handleText(ctx context.Context, user domain.User, text string) {
 }
 
 func (b *Bot) handleCallback(ctx context.Context, cb *tgbotapi.CallbackQuery) {
-	if cb.Message == nil || !privateChat(cb.Message.Chat, cb.From) ||
-		!b.permittedChat(ctx, cb.From.ID) {
+	if cb.Message == nil || !privateChat(cb.Message.Chat, cb.From) {
+		return
+	}
+	if !b.permittedChat(ctx, cb.From.ID) {
+		locale := i18n.Normalize(cb.From.LanguageCode, b.cfg.DefaultLocale)
+		_, _ = b.api.Request(tgbotapi.NewCallback(cb.ID, b.catalog.T(locale, "flow.profile.required")))
 		return
 	}
 	defer b.deliverDeleteWarnings(cb.From.ID, b.readyDeleteWarning(cb.From.ID))
@@ -1671,6 +1682,9 @@ func (b *Bot) handleWatchAction(ctx context.Context, user domain.User, data stri
 		return
 	}
 	watch, err := b.db.Watch(ctx, id)
+	if errors.Is(err, model.ErrWatchFilters) && (parts[1] == "delete" || confirmation) {
+		err = nil // Display-only record. Owner and version are still checked below.
+	}
 	if err != nil || watch.UserID != user.ID || watch.Status == domain.WatchStatusDeleted {
 		b.send(user, b.catalog.T(user.Locale, "errors.no_watches"), mainKeyboard(b.catalog, user.Locale))
 		return
@@ -1819,6 +1833,12 @@ func (b *Bot) showWatch(ctx context.Context, user domain.User, watch domain.Watc
 }
 
 func (b *Bot) renderWatch(ctx context.Context, user domain.User, watch domain.Watch, rating *domain.DoctorRating) {
+	if watch.LastError == model.WatchErrorInvalidFilters {
+		b.send(user, procedures.WatchTitle(watch)+"\n"+b.catalog.T(user.Locale, "watch.invalid_filters"),
+			tgbotapi.NewInlineKeyboardMarkup(tgbotapi.NewInlineKeyboardRow(
+				tgbotapi.NewInlineKeyboardButtonData(b.catalog.T(user.Locale, "button.delete"), fmt.Sprintf("watch:delete:%d", watch.ID)))))
+		return
+	}
 	count, err := b.db.CountHistoryForWatch(ctx, watch.ID)
 	if err != nil {
 		b.send(user, b.catalog.T(user.Locale, "errors.generic"), mainKeyboard(b.catalog, user.Locale))
@@ -1921,6 +1941,9 @@ func (b *Bot) createInvite(ctx context.Context, user domain.User, args string) {
 		return
 	}
 	text := b.catalog.T(user.Locale, "flow.invite.code", code)
+	if b.cfg.Browsers != nil {
+		text += "\n" + b.catalog.T(user.Locale, "flow.invite.profile")
+	}
 	if username := b.username; username != "" {
 		text += "\nhttps://t.me/" + username + "?start=" + code
 	}

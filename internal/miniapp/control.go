@@ -32,10 +32,21 @@ func Control(cfg DashboardConfig, db ControlStore, browsers viewer.Profiles, tel
 				return
 			}
 			user, err := resolve(r.Context())
-			d.serveAssigned(w, r, action, user, err)
+			if status := d.assignedStatus(user, err); status != http.StatusOK {
+				reply(w, status, nil)
+				return
+			}
+			action(w, r, user)
 		})
 	}
-	handle("GET /v1/workspace", d.load)
+	handle("GET /v1/workspace", func(w http.ResponseWriter, r *http.Request, user domain.User) {
+		searches, err := db.WatchesByUser(r.Context(), user.ID)
+		if err != nil {
+			reply(w, http.StatusServiceUnavailable, nil)
+			return
+		}
+		reply(w, http.StatusOK, d.workspace(user, searches))
+	})
 	handle("GET /v1/cities", d.cities)
 	handle("POST /v1/procedures", d.procedures)
 	handle("POST /v1/providers", d.providers)

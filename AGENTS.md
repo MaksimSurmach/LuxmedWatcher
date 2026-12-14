@@ -19,7 +19,7 @@ client without Telegram, a web server or a particular database driver.
 | `adapters/sqlite`, `adapters/postgres`, `internal/storage` | Driver entry points, shared SQL, schema, fencing, transactions | Keep SQL and dialect differences together |
 | `internal/bot`, `internal/miniapp`, `internal/webauth`, `internal/viewer`, `tools/miniapp/web` | Telegram, dashboard, private Control, OIDC, views and transport state | Authenticate and translate at the edge |
 | `adapters/webhook`, `internal/bot/delivery.go` | Signing, formatting and network delivery | Each route handles its own receipts and failures |
-| `deploy/container`, root Dockerfile and Compose files | Supervisor, health, browser packaging, mounts | The default image carries both processes |
+| `deploy/container`, root Dockerfile and Compose files | Health, browser packaging, mounts | Go runs as PID 1 and starts Chromium only for interactive sign-in |
 
 Use `watcher/model` for new public values. `internal/domain` contains compatibility
 aliases. Keep exported signatures usable outside this module. The first-party
@@ -96,7 +96,8 @@ docker build -t watcher-local .
 
 Use `watcher/storetest` for backend conformance. Exercise cross-user access,
 duplicate clicks, stale versions, restart and cancellation. For browser changes
-verify Chromium opens, profiles stay isolated and SIGTERM stops both processes.
+verify Chromium opens only on viewer upgrade, profiles stay isolated and SIGTERM
+saves the open profile and stops the helper and browser.
 See [Core](docs/CORE.md), [deployment](docs/DEPLOYMENT.md) and [web login](docs/WEB_AUTH.md).
 
 For parallel work, agree on the contract and file owners first. Use separate

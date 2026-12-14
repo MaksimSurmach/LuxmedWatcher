@@ -1,20 +1,20 @@
-# Default deployment: one container runs the watcher and its built-in headless
-# Chromium worker. The worker listens on loopback inside the container only.
-# See docs/DEPLOYMENT.md for the external-browser and Mini App variants.
+# One public listener for health, API, dashboard and Mini App.
 services:
   luxmed-watcher:
     build:
       context: .
     restart: unless-stopped
-    # LUXMED_BROWSER_MODE (builtin by default), LUXMED_BROWSER_ACCOUNT_IDS and the
+    # LUXMED_BROWSER_MODE, LUXMED_BROWSER_ACCOUNT_IDS and the
     # watcher settings come from .env; see .env.example and docs/DEPLOYMENT.md.
     env_file:
       - path: .env
         required: false
+    environment:
+      HEALTH_ADDR: ":8080"
     volumes:
       - luxmed-watcher-data:/app/data
     ports:
-      - "127.0.0.1:${LUXMED_HEALTH_PORT:-8080}:8080"
+      - "${LUXMED_MINIAPP_BIND:-127.0.0.1}:${LUXMED_HEALTH_PORT:-8080}:8080"
     security_opt:
       - no-new-privileges:true
       - seccomp=./deploy/homelab/chromium-seccomp.json

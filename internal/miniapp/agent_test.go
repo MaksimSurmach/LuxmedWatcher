@@ -9,8 +9,10 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -18,6 +20,7 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
+	"github.com/maksimsurmach/luxmed-watcher/internal/webauth"
 )
 
 func TestLinkedTelegramViewerUsesOwnerProfileUntilRevocation(t *testing.T) {
@@ -38,8 +41,6 @@ func TestLinkedTelegramViewerUsesOwnerProfileUntilRevocation(t *testing.T) {
 		cfg:      DashboardConfig{Origin: origin, BotID: botID, ProfileKey: func(u domain.User) int64 { return u.ProfileKey }},
 		browsers: viewer.Profiles{80: &luxmed.Browser{}, 81: &luxmed.Browser{}},
 	}
-	core := httptest.NewServer(d.handler())
-	defer core.Close()
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for _, name := range []string{"Authorization", "Cookie", "X-Telegram-Init-Data", webBindingHeader} {
 			if r.Header.Get(name) != "" {
@@ -64,13 +65,14 @@ func TestLinkedTelegramViewerUsesOwnerProfileUntilRevocation(t *testing.T) {
 	}))
 	defer worker.Close()
 	route := luxmed.BrowserRoute{API: worker.URL, Viewer: worker.URL + "/vnc"}
-	a, err := newApp(Config{
-		Origin: origin, ViewerOrigin: "http://localhost:18769", BotID: botID, DashboardAPI: core.URL, WebAuth: true,
-		Workers: map[int64]luxmed.BrowserRoute{80: route, 81: route}, TicketKey: strings.Repeat("3", 64),
-	})
+	a, err := gateway(Config{
+		Origin: origin, ViewerOrigin: "http://localhost:18769", BotID: botID, WebAuth: true,
+		Workers: map[int64]luxmed.BrowserRoute{80: route, 81: route},
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.local = d.handler()
 	a.key = pub
 	a.viewerRecheck = 20 * time.Millisecond
 	gateway := httptest.NewServer(a.public(fstest.MapFS{}, fstest.MapFS{}))
@@ -152,28 +154,112 @@ func TestLinkedTelegramViewerUsesOwnerProfileUntilRevocation(t *testing.T) {
 
 func TestMixedGatewayRequiresExplicitTelegramProfile(t *testing.T) {
 	for _, tc := range []struct {
-		name, body string
-		want       int
+		name  string
+		grant viewerGrant
+		want  int
 	}{
-		{"legacy", "", http.StatusServiceUnavailable},
-		{"missing profile", `{"telegram":12}`, http.StatusServiceUnavailable},
-		{"web only", `{"profile":80}`, http.StatusForbidden},
-		{"different login", `{"profile":80,"telegram":13}`, http.StatusForbidden},
+		{"missing profile", viewerGrant{Telegram: 12}, http.StatusServiceUnavailable},
+		{"web only", viewerGrant{Profile: 80}, http.StatusForbidden},
+		{"different login", viewerGrant{Profile: 80, Telegram: 13}, http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if tc.body == "" {
-					w.WriteHeader(http.StatusNoContent)
-					return
-				}
-				fmt.Fprint(w, tc.body)
-			}))
-			defer core.Close()
-			a := &app{client: core.Client(), config: Config{DashboardAPI: core.URL, WebAuth: true}}
+			a := &app{local: &DashboardRoutes{viewerProfile: func(*http.Request) (viewerGrant, int) {
+				return tc.grant, http.StatusOK
+			}}}
 			profile, status := a.access(t.Context(), "", viewerProof{telegramID: 12, initData: "signed"})
 			if profile != 0 || status != tc.want {
 				t.Fatalf("profile %d, status %d", profile, status)
 			}
 		})
 	}
+}
+
+func TestEmbeddedViewer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const origin = "https://app.example"
+		const profile = 89
+		var revoked atomic.Bool
+		d := &dashboard{
+			cfg: DashboardConfig{
+				Origin: origin, WebAuth: fakeWeb{},
+				ProfileKey: func(u domain.User) int64 { return u.ProfileKey },
+				ResolveIdentity: func(_ context.Context, issuer, subject string) (domain.User, error) {
+					if issuer != webIssuer || subject != "owner" || revoked.Load() {
+						return domain.User{}, ErrUnknownIdentity
+					}
+					return domain.User{ID: 5, ProfileKey: profile, Role: domain.UserRoleUser, Status: domain.UserStatusActive}, nil
+				},
+			},
+			browsers: viewer.Profiles{profile: &luxmed.Browser{}},
+		}
+		view := func(w http.ResponseWriter, r *http.Request, id int64) {
+			if id != profile || r.Header.Get("Sec-WebSocket-Protocol") != "binary" || r.Header.Get("Origin") != origin {
+				t.Fatal("wrong viewer profile or protocol")
+			}
+			for _, name := range []string{"Cookie", "Authorization", webBindingHeader, "X-Telegram-Init-Data", "X-Other"} {
+				if r.Header.Get(name) != "" {
+					t.Errorf("unexpected viewer header %s", name)
+				}
+			}
+			revoked.Store(true)
+			select {
+			case <-r.Context().Done():
+				w.WriteHeader(http.StatusSwitchingProtocols)
+			case <-time.After(15 * time.Second):
+				t.Fatal("viewer remained active after revocation")
+			}
+		}
+		client, wrap, err := NewEmbedded(Config{
+			Origin: origin, WebAuth: true, Workers: map[int64]viewer.Route{profile: {}, 90: {}},
+		}, fstest.MapFS{}, fstest.MapFS{}, view)
+		if err != nil {
+			t.Fatal(err)
+		}
+		handler := wrap(d.handler())
+		send := func(req *http.Request, subject string, status int) *httptest.ResponseRecorder {
+			t.Helper()
+			req.Header.Set("Origin", origin)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Cookie", "unrelated=secret; "+webauth.SessionCookie+"="+subject)
+			res := httptest.NewRecorder()
+			handler.ServeHTTP(res, req)
+			if res.Code != status {
+				t.Fatalf("%s status=%d, want %d", req.URL.Path, res.Code, status)
+			}
+			return res
+		}
+		for _, path := range []string{"/ticket/89", "/v1/workspace", dashboardPrefix + "viewer-access"} {
+			send(httptest.NewRequest("POST", path, nil), "owner", http.StatusNotFound)
+		}
+		login := send(httptest.NewRequest("POST", dashboardPrefix+"web/session", nil), "owner", http.StatusOK)
+		var session struct{ Binding string }
+		if json.Unmarshal(login.Body.Bytes(), &session) != nil || len(session.Binding) != 64 {
+			t.Fatal("missing web binding")
+		}
+		ticket, err := client.Ticket(t.Context(), profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exchange := func(subject string, status int) string {
+			req := httptest.NewRequest("POST", "/api/session", strings.NewReader(`{"ticket":"`+ticket+`"}`))
+			req.Header.Set(webBindingHeader, session.Binding)
+			res := send(req, subject, status)
+			var result struct{ ViewerToken, Transport string }
+			if status == http.StatusOK && (json.Unmarshal(res.Body.Bytes(), &result) != nil || result.Transport != "cdp" || len(result.ViewerToken) != 64) {
+				t.Fatal("missing single-use CDP token")
+			}
+			return result.ViewerToken
+		}
+		exchange("other", http.StatusUnauthorized)
+		token := exchange("owner", http.StatusOK)
+		exchange("owner", http.StatusUnauthorized)
+		ws := httptest.NewRequest("GET", "/vnc", nil)
+		ws.Header.Set("Upgrade", "websocket")
+		ws.Header.Set("Sec-WebSocket-Protocol", "binary, viewer-"+token)
+		for _, name := range []string{"Authorization", webBindingHeader, "X-Telegram-Init-Data", "X-Other"} {
+			ws.Header.Set(name, "private")
+		}
+		send(ws, "owner", http.StatusSwitchingProtocols)
+		send(ws, "owner", http.StatusForbidden)
+	})
 }

@@ -1,19 +1,20 @@
 package app
 
 import (
-	"cmp"
 	"encoding/base64"
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/maksimsurmach/luxmed-watcher/internal/app/browserconfig"
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
-	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
+	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 )
 
 type Config struct {
@@ -35,13 +36,12 @@ type Config struct {
 	EnableRawLuxMedPayload bool
 	HealthAddr             string
 	BrowserAPIURL          string
-	BrowserRoutes          map[int64]luxmed.BrowserRoute
+	BrowserRoutes          map[int64]viewer.Route
 	BrowserWorkerKey       string
 	BrowserViewerURL       string
 	MiniAppURL             string
 	MiniAppLink            string
-	MiniAppAgentURL        string
-	MiniAppTicketKey       string
+	ProfileDir             string
 	ControlKey             string
 	ControlTelegramID      int64
 	ControlIssuer          string
@@ -55,7 +55,6 @@ func LoadConfig() (Config, error) {
 		DatabaseURL:          strings.TrimSpace(os.Getenv("DATABASE_URL")),
 		ReconnectJournalDir:  strings.TrimSpace(os.Getenv("RECONNECT_JOURNAL_DIR")),
 		DefaultLocale:        envString("DEFAULT_LOCALE", "ru"),
-		AdminTelegramIDs:     parseIDSet(os.Getenv("ADMIN_TELEGRAM_IDS")),
 		MinimumInterval:      envDuration("MIN_CHECK_INTERVAL", 2*time.Minute),
 		DefaultInterval:      envDuration("DEFAULT_CHECK_INTERVAL", 10*time.Minute),
 		NotificationCooldown: envDuration("NOTIFICATION_COOLDOWN", 6*time.Hour),
@@ -63,12 +62,10 @@ func LoadConfig() (Config, error) {
 		LogLevel:             parseLogLevel(envString("LOG_LEVEL", "INFO")),
 		HealthAddr:           envString("HEALTH_ADDR", ":8080"),
 		BrowserAPIURL:        strings.TrimSpace(os.Getenv("LUXMED_BROWSER_API_URL")),
-		BrowserViewerURL:     strings.TrimSpace(os.Getenv("LUXMED_VIEWER_URL")),
+		BrowserViewerURL:     envString("LUXMED_VIEWER_URL", "http://localhost:18769"),
 		BrowserWorkerKey:     strings.TrimSpace(os.Getenv("LUXMED_WORKER_KEY")),
-		MiniAppURL:           strings.TrimSpace(os.Getenv("LUXMED_MINIAPP_URL")),
+		MiniAppURL:           strings.TrimRight(strings.TrimSpace(os.Getenv("LUXMED_MINIAPP_URL")), "/"),
 		MiniAppLink:          strings.TrimRight(strings.TrimSpace(os.Getenv("LUXMED_MINIAPP_LINK")), "/"),
-		MiniAppAgentURL:      strings.TrimSpace(os.Getenv("LUXMED_MINIAPP_AGENT_URL")),
-		MiniAppTicketKey:     strings.TrimSpace(os.Getenv("LUXMED_INTERNAL_KEY")),
 		ControlKey:           strings.TrimSpace(os.Getenv("LUXMED_CONTROL_KEY")),
 	}
 	cfg.EnableRawLuxMedPayload = envBool("ENABLE_RAW_LUXMED_PAYLOAD", false)
@@ -78,6 +75,10 @@ func LoadConfig() (Config, error) {
 		return Config{}, err
 	}
 	cfg.MasterKey = key
+	cfg.AdminTelegramIDs, err = browserconfig.ParseIDs("ADMIN_TELEGRAM_IDS", os.Getenv("ADMIN_TELEGRAM_IDS"))
+	if err != nil {
+		return Config{}, err
+	}
 	cfg.Bindings, err = parseBindings(os.Getenv("WATCHER_IDENTITIES"))
 	if err != nil {
 		return Config{}, err
@@ -89,25 +90,8 @@ func LoadConfig() (Config, error) {
 		}
 	}
 
-	cfg.BrowserRoutes, err = luxmed.ParseBrowserRoutes(os.Getenv("LUXMED_BROWSER_ROUTES"))
-	if err != nil {
+	if err := cfg.configureBrowser(); err != nil {
 		return Config{}, err
-	}
-	if os.Getenv("LUXMED_BROWSER_SHARED") == "1" {
-		if cfg.BrowserRoutes != nil || !security.ValidTicketKey(cfg.BrowserWorkerKey) {
-			return Config{}, fmt.Errorf("shared workers require LUXMED_WORKER_KEY and account IDs")
-		}
-		cfg.BrowserRoutes, err = luxmed.SharedBrowserRoutes(cfg.BrowserAPIURL, os.Getenv("LUXMED_BROWSER_VIEWER_URL"),
-			cmp.Or(os.Getenv("LUXMED_BROWSER_ACCOUNT_IDS"), os.Getenv("ADMIN_TELEGRAM_IDS")))
-		if err != nil {
-			return Config{}, err
-		}
-	}
-	if cfg.BrowserRoutes == nil && cfg.BrowserAPIURL != "" && len(cfg.AdminTelegramIDs) != 1 {
-		return Config{}, fmt.Errorf("browser mode requires exactly one admin Telegram ID")
-	}
-	if (cfg.MiniAppURL == "") != (cfg.MiniAppAgentURL == "") || (cfg.MiniAppURL != "" && cfg.BrowserAPIURL == "" && cfg.BrowserRoutes == nil) {
-		return Config{}, fmt.Errorf("Mini App requires browser mode and both Mini App URLs")
 	}
 	// Widgets can open a Mini App only through its t.me direct link, which carries the slot as startapp.
 	if link := cfg.MiniAppLink; link != "" && (cfg.MiniAppURL == "" || !strings.HasPrefix(link, "https://t.me/") || strings.ContainsAny(link, "?#")) {
@@ -128,8 +112,8 @@ func LoadConfig() (Config, error) {
 			_, assigned := cfg.BrowserRoutes[id]
 			adminAssigned = adminAssigned || assigned
 		}
-		if cfg.MiniAppURL == "" || !adminAssigned || !security.ValidTicketKey(cfg.MiniAppTicketKey) {
-			return Config{}, fmt.Errorf("browser routes require the Mini App, an assigned browser profile and a 32-byte hex LUXMED_INTERNAL_KEY")
+		if cfg.MiniAppURL == "" || !adminAssigned {
+			return Config{}, fmt.Errorf("browser routes require the Mini App and an assigned browser profile")
 		}
 	}
 	if err := cfg.configureControl(); err != nil {
@@ -151,6 +135,53 @@ func LoadConfig() (Config, error) {
 		cfg.DefaultInterval = cfg.MinimumInterval
 	}
 	return cfg, nil
+}
+
+func (cfg *Config) configureBrowser() error {
+	mode := envString("LUXMED_BROWSER_MODE", "")
+	switch mode {
+	case "off":
+		cfg.BrowserAPIURL = ""
+		if cfg.MiniAppURL != "" {
+			return fmt.Errorf("dashboard sign-in requires browser support")
+		}
+		return nil
+	case "", "builtin", "external":
+	default:
+		return fmt.Errorf("invalid LUXMED_BROWSER_MODE")
+	}
+	routes, err := browserconfig.FromEnv()
+	if err != nil {
+		return err
+	}
+	if os.Getenv("LUXMED_BROWSER_SHARED") == "1" && !security.ValidTicketKey(cfg.BrowserWorkerKey) {
+		return fmt.Errorf("external shared workers require LUXMED_WORKER_KEY")
+	}
+	if routes != nil || cfg.BrowserAPIURL != "" {
+		if mode == "builtin" {
+			return fmt.Errorf("builtin mode cannot use external browser routes")
+		}
+		if routes == nil && len(cfg.AdminTelegramIDs) != 1 {
+			return fmt.Errorf("browser mode requires exactly one admin Telegram ID")
+		}
+		cfg.BrowserRoutes = routes
+		return nil
+	}
+	if cfg.MiniAppURL == "" {
+		if mode == "builtin" {
+			return fmt.Errorf("builtin interactive login requires LUXMED_MINIAPP_URL")
+		}
+		return nil
+	}
+	if mode == "external" {
+		return fmt.Errorf("external browser mode requires worker endpoints")
+	}
+	cfg.ProfileDir, err = filepath.Abs(envString("LUXMED_PROFILE_DIR", "data/browser-profiles"))
+	if err != nil {
+		return err
+	}
+	cfg.BrowserRoutes, err = browserconfig.Local()
+	return err
 }
 
 // A provider subject is opaque. Never normalize it, parse it as a Telegram ID,
@@ -239,21 +270,6 @@ func envDuration(key string, fallback time.Duration) time.Duration {
 		return fallback
 	}
 	return time.Duration(seconds) * time.Second
-}
-
-func parseIDSet(raw string) map[int64]bool {
-	ids := make(map[int64]bool)
-	for _, part := range strings.Split(raw, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		id, err := strconv.ParseInt(part, 10, 64)
-		if err == nil {
-			ids[id] = true
-		}
-	}
-	return ids
 }
 
 func parseMasterKey(raw string) ([]byte, error) {

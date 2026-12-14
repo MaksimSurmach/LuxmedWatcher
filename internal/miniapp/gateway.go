@@ -2,15 +2,16 @@ package miniapp
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"html/template"
 	"io/fs"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
 )
@@ -27,95 +28,92 @@ func (a *app) public(web, vendor fs.FS) http.Handler {
 		"fonts/azeret-mono-latin.woff2", "fonts/azeret-mono-latin-ext.woff2", "fonts/OFL.txt",
 	} {
 		mux.HandleFunc("GET /"+file, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-cache")
 			http.ServeFileFS(w, r, web, file)
 		})
 	}
-	mux.HandleFunc("GET /i18n.js", serveDictionaries)
-	mux.HandleFunc("GET /i18n/{locale}", func(w http.ResponseWriter, r *http.Request) {
-		locale := r.PathValue("locale")
-		if !slices.Contains(i18n.SupportedLocales, locale) {
-			http.NotFound(w, r)
-			return
-		}
-		data, err := i18n.Web(locale)
-		if err != nil {
-			reply(w, http.StatusServiceUnavailable, nil)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Write(data)
-	})
+	registerDictionaries(mux)
+	vendorFiles := http.StripPrefix("/vendor/", http.FileServerFS(vendor))
 	for _, folder := range []string{"core", "vendor"} {
-		mux.Handle("GET /vendor/"+folder+"/", http.StripPrefix("/vendor/", http.FileServerFS(vendor)))
+		mux.Handle("GET /vendor/"+folder+"/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-cache")
+			vendorFiles.ServeHTTP(w, r)
+		}))
 	}
-	upstream, _ := url.Parse(a.config.DashboardAPI)
-	dashboardAPI := &httputil.ReverseProxy{
-		Rewrite: func(request *httputil.ProxyRequest) {
-			request.SetURL(upstream)
-			request.Out.Header.Del("Cookie")
-			if a.config.WebAuth {
-				if cookie := webCookieHeader(request.In); cookie != "" {
-					request.Out.Header.Set("Cookie", cookie)
-				}
-			}
-		},
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
-			reply(w, http.StatusServiceUnavailable, nil)
-		},
-	}
-	mux.Handle("POST "+dashboardPrefix, dashboardAPI)
-	if a.config.WebAuth {
-		mux.Handle("GET "+dashboardPrefix+"web/login", dashboardAPI)
-		mux.Handle("GET "+dashboardPrefix+"web/callback", dashboardAPI)
+	if a.local != nil {
+		mux.Handle("POST "+dashboardPrefix, a.local)
+		if a.config.WebAuth {
+			mux.Handle("GET "+dashboardPrefix+"web/login", a.local)
+			mux.Handle("GET "+dashboardPrefix+"web/callback", a.local)
+		}
 	}
 	mux.HandleFunc("POST /api/session", a.session)
 	mux.HandleFunc("GET /vnc", a.viewer)
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		socketOrigin := "wss:" + strings.TrimPrefix(a.config.Origin, "https:")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self' "+socketOrigin+"; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; frame-src 'self'; frame-ancestors 'self' https://web.telegram.org")
+		if r.Header.Get("Cookie") != "" {
+			r = r.Clone(r.Context())
+			cookie := webCookieHeader(r)
+			r.Header.Del("Cookie")
+			if a.config.WebAuth && cookie != "" {
+				r.Header.Set("Cookie", cookie)
+			}
+		}
 		mux.ServeHTTP(w, r)
 	})
 }
 
-func serveDictionaries(w http.ResponseWriter, _ *http.Request) {
+// These dictionaries are embedded in the binary. Build the JS module once.
+func serveDictionary(w http.ResponseWriter, r *http.Request, data []byte) {
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("ETag", fmt.Sprintf(`"%x"`, sha256.Sum256(data)))
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
+}
+
+func registerDictionaries(mux *http.ServeMux) {
 	dictionaries := make(map[string]json.RawMessage, len(i18n.SupportedLocales))
 	for _, locale := range i18n.SupportedLocales {
 		data, err := i18n.Web(locale)
-		if err != nil {
-			reply(w, http.StatusServiceUnavailable, nil)
-			return
+		if err == nil {
+			dictionaries[locale] = data
 		}
-		dictionaries[locale] = data
+		mux.HandleFunc("GET /i18n/"+locale, func(w http.ResponseWriter, r *http.Request) {
+			if err != nil {
+				reply(w, http.StatusServiceUnavailable, nil)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			serveDictionary(w, r, data)
+		})
 	}
 	var source bytes.Buffer
 	source.WriteString("export default ")
-	if err := json.NewEncoder(&source).Encode(dictionaries); err != nil {
-		reply(w, http.StatusServiceUnavailable, nil)
-		return
-	}
-	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-	w.Write(source.Bytes())
+	err := json.NewEncoder(&source).Encode(dictionaries)
+	mux.HandleFunc("GET /i18n.js", func(w http.ResponseWriter, r *http.Request) {
+		if err != nil || len(dictionaries) != len(i18n.SupportedLocales) {
+			reply(w, http.StatusServiceUnavailable, nil)
+			return
+		}
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		serveDictionary(w, r, source.Bytes())
+	})
 }
 
 func localizedPage(web fs.FS, file string) http.HandlerFunc {
-	page, parseErr := template.ParseFS(web, file)
-	return func(w http.ResponseWriter, r *http.Request) {
-		if parseErr != nil {
-			http.NotFound(w, r)
-			return
-		}
-		locale := pageLocale(r)
+	page, err := template.ParseFS(web, file)
+	if err != nil {
+		return http.NotFound
+	}
+	pages := make(map[string][]byte, len(i18n.SupportedLocales))
+	for _, locale := range i18n.SupportedLocales {
 		data, err := i18n.Web(locale)
 		var labels map[string]string
 		if err != nil || json.Unmarshal(data, &labels) != nil {
-			reply(w, http.StatusServiceUnavailable, nil)
-			return
+			continue
 		}
 		var html bytes.Buffer
 		if err := page.Execute(&html, struct {
@@ -125,12 +123,18 @@ func localizedPage(web fs.FS, file string) http.HandlerFunc {
 			JavaScript:  labels["common.javascript_required"],
 			Loading:     labels["dashboard.loading"],
 			Unavailable: labels["error.unavailable"],
-		}); err != nil {
+		}); err == nil {
+			pages[locale] = html.Bytes()
+		}
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		page, ok := pages[pageLocale(r)]
+		if !ok {
 			reply(w, http.StatusServiceUnavailable, nil)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write(html.Bytes())
+		w.Write(page)
 	}
 }
 

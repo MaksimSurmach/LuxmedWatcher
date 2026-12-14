@@ -287,6 +287,7 @@ func TestDueHistoryAndAccount(t *testing.T) {
 		}
 		watch.ConfigVersion = 1
 		watch.Name = "Updated watch"
+		watch.DoctorMode, watch.DoctorID = domain.DoctorModeExact, new(7)
 		watch.UserID++
 		if err := db.UpdateWatch(ctx, watch); !errors.Is(err, sql.ErrNoRows) {
 			t.Fatalf("update another user's watch: %v", err)
@@ -295,7 +296,7 @@ func TestDueHistoryAndAccount(t *testing.T) {
 		must(db.UpdateWatch(ctx, watch))
 		updated, err := db.Watch(ctx, watch.ID)
 		must(err)
-		if updated.Name != watch.Name || updated.LastCheckedAt != nil {
+		if updated.Name != watch.Name || updated.LastCheckedAt != nil || updated.DoctorID == nil || *updated.DoctorID != 7 {
 			t.Fatalf("watch not updated: %+v", updated)
 		}
 

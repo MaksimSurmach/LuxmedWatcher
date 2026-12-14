@@ -102,12 +102,15 @@ type reconnectHTTP struct {
 	tgbotapi.HTTPClient
 	ctx                    context.Context
 	failedBeforeConnection bool
-	connectionAttempted    bool
 	status                 int
 	retryAfter             time.Duration
 }
 
 func (c *reconnectHTTP) Do(req *http.Request) (*http.Response, error) {
+	if err := c.ctx.Err(); err != nil {
+		c.failedBeforeConnection = true
+		return nil, err
+	}
 	var started, connected atomic.Bool
 	ctx := httptrace.WithClientTrace(c.ctx, &httptrace.ClientTrace{
 		GetConn: func(string) { started.Store(true) },
@@ -124,8 +127,8 @@ func (c *reconnectHTTP) Do(req *http.Request) (*http.Response, error) {
 			}
 		}
 	}
-	c.connectionAttempted = started.Load()
-	c.failedBeforeConnection = err != nil && !connected.Load()
+	// A transport that emits no trace may already have sent the request.
+	c.failedBeforeConnection = err != nil && started.Load() && !connected.Load()
 	return res, err
 }
 
@@ -178,7 +181,7 @@ func (b *Bot) showAccount(ctx context.Context, user domain.User) {
 	}
 	b.clearCredentialFlow(user.TelegramUserID)
 	if b.cfg.MiniApp != nil {
-		b.showMiniApp(ctx, user)
+		b.sendMiniApp(user, "flow.browser.open", "button.sign_in", b.cfg.MiniApp.Origin()+"/?lang="+i18n.Normalize(user.Locale, "pl"))
 		return
 	}
 	link, err := browser.ViewerLink(ctx, i18n.Normalize(user.Locale, b.cfg.DefaultLocale))
@@ -198,17 +201,6 @@ func (b *Bot) showAccount(ctx context.Context, user domain.User) {
 	}
 	button := tgbotapi.NewInlineKeyboardButtonURL(b.catalog.T(user.Locale, "button.sign_in"), link)
 	b.send(user, b.catalog.T(user.Locale, "flow.browser.open"), tgbotapi.NewInlineKeyboardMarkup(tgbotapi.NewInlineKeyboardRow(button)))
-}
-
-func (b *Bot) showMiniApp(ctx context.Context, user domain.User) {
-	link, err := b.cfg.MiniApp.Link(ctx, user.ProfileKey)
-	if err != nil {
-		b.logger.Warn("Mini App unavailable", "err", err)
-		b.send(user, b.catalog.T(user.Locale, "errors.luxmed_unavailable"), nil)
-		b.showConnect(ctx, user)
-		return
-	}
-	b.sendMiniApp(user, "flow.browser.open", "button.sign_in", link+"&lang="+i18n.Normalize(user.Locale, "pl"))
 }
 
 // The pinned Bot API client predates the web_app field.

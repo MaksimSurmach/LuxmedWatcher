@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"reflect"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
@@ -31,11 +30,10 @@ var ErrUnknownIdentity = errors.New("unknown web identity")
 // webCookies are the only cookies the gateway forwards to the dashboard API.
 var webCookies = []string{webauth.SessionCookie, "__Host-luxmed_oidc"}
 
-type webRequestKey struct{}
 type webIdentityKey struct{}
 
 func isWebRequest(r *http.Request) bool {
-	web, _ := r.Context().Value(webRequestKey{}).(bool)
+	_, web := r.Context().Value(webIdentityKey{}).(webauth.Identity)
 	return web
 }
 
@@ -106,35 +104,53 @@ func (d *dashboard) authorizeWeb(action dashboardAction) http.HandlerFunc {
 	return d.webHandler(webRequest, action)
 }
 
+type webLogin struct {
+	user     domain.User
+	identity webauth.Identity
+	binding  string
+}
+
+func (d *dashboard) resolveWeb(r *http.Request, mode webMode) (webLogin, int) {
+	if !d.usesWebSession(r) || !sameOrigin(r, d.cfg.Origin) {
+		return webLogin{}, http.StatusUnauthorized
+	}
+	cookie, err := r.Cookie(webauth.SessionCookie)
+	if err != nil || cookie.Value == "" {
+		return webLogin{}, http.StatusUnauthorized
+	}
+	identity, ok := d.cfg.WebAuth.Identity(r)
+	if !ok {
+		return webLogin{}, http.StatusUnauthorized
+	}
+	user, err := d.cfg.ResolveIdentity(r.Context(), identity.Issuer, identity.Subject)
+	if err != nil && !errors.Is(err, ErrUnknownIdentity) && !errors.Is(err, sql.ErrNoRows) {
+		return webLogin{}, http.StatusServiceUnavailable
+	}
+	var userID, profile int64
+	if err == nil && user.IsActive() {
+		userID, profile = user.ID, d.profileKey(user)
+	}
+	binding := webBinding(cookie.Value, userID, profile)
+	proof := r.Header.Get(webBindingHeader)
+	if (mode != webBootstrap || proof != "") && !hmac.Equal([]byte(proof), []byte(binding)) {
+		return webLogin{}, http.StatusUnauthorized
+	}
+	login := webLogin{user, identity, binding}
+	if mode != webLogout && (userID <= 0 || profile <= 0 || d.browsers[profile] == nil) {
+		return login, http.StatusForbidden
+	}
+	return login, http.StatusOK
+}
+
 func (d *dashboard) webHandler(mode webMode, action dashboardAction) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !d.usesWebSession(r) || !sameOrigin(r, d.cfg.Origin) {
-			reply(w, http.StatusUnauthorized, nil)
-			return
-		}
-		cookie, err := r.Cookie(webauth.SessionCookie)
-		if err != nil || cookie.Value == "" {
-			reply(w, http.StatusUnauthorized, nil)
-			return
-		}
-		identity, ok := d.cfg.WebAuth.Identity(r)
-		if !ok {
-			reply(w, http.StatusUnauthorized, nil)
-			return
-		}
-		user, err := d.cfg.ResolveIdentity(r.Context(), identity.Issuer, identity.Subject)
-		if err != nil && !errors.Is(err, ErrUnknownIdentity) && !errors.Is(err, sql.ErrNoRows) {
-			reply(w, http.StatusServiceUnavailable, nil)
-			return
-		}
-		var userID, profile int64
-		if err == nil && user.IsActive() {
-			userID, profile = user.ID, d.profileKey(user)
-		}
-		binding := webBinding(cookie.Value, userID, profile)
-		proof := r.Header.Get(webBindingHeader)
-		if (mode != webBootstrap || proof != "") && !hmac.Equal([]byte(proof), []byte(binding)) {
-			reply(w, http.StatusUnauthorized, nil)
+		login, status := d.resolveWeb(r, mode)
+		if status != http.StatusOK {
+			if mode == webBootstrap && status == http.StatusForbidden {
+				reply(w, status, map[string]string{"binding": login.binding})
+			} else {
+				reply(w, status, nil)
+			}
 			return
 		}
 		// Even an unmapped subject must be able to end this login.
@@ -142,20 +158,12 @@ func (d *dashboard) webHandler(mode webMode, action dashboardAction) http.Handle
 			d.cfg.WebAuth.Logout(w, r)
 			return
 		}
-		if userID <= 0 || profile <= 0 || d.browsers[profile] == nil {
-			if mode == webBootstrap {
-				reply(w, http.StatusForbidden, map[string]string{"binding": binding})
-			} else {
-				reply(w, http.StatusForbidden, nil)
-			}
-			return
-		}
 		if mode == webBootstrap {
-			reply(w, http.StatusOK, map[string]any{"authenticated": true, "telegram": false, "locale": user.Locale, "binding": binding})
+			reply(w, http.StatusOK, map[string]any{"authenticated": true, "telegram": false, "locale": login.user.Locale, "binding": login.binding})
 			return
 		}
-		ctx := context.WithValue(r.Context(), webIdentityKey{}, identity)
-		action(w, r.WithContext(context.WithValue(ctx, webRequestKey{}, true)), user)
+		ctx := context.WithValue(r.Context(), webIdentityKey{}, login.identity)
+		action(w, r.WithContext(ctx), login.user)
 	}
 }
 
@@ -165,38 +173,23 @@ func (d *dashboard) usesWebSession(r *http.Request) bool {
 	return d.webEnabled() && r.Header.Get("Authorization") == "" && r.Header.Get("X-Telegram-Init-Data") == ""
 }
 
-// viewerAccess resolves the browser on every exchange and access check.
-// A linked Telegram login shares the owner's profile, independent of chat ID.
-func (d *dashboard) viewerAccess(w http.ResponseWriter, r *http.Request) {
-	if d.usesWebSession(r) {
-		d.authorizeWeb(func(w http.ResponseWriter, _ *http.Request, user domain.User) {
-			reply(w, http.StatusOK, map[string]int64{"profile": d.profileKey(user)})
-		})(w, r)
-		return
-	}
-	access := func(w http.ResponseWriter, r *http.Request, user domain.User) {
-		if !d.recentTelegram(r, user) {
-			reply(w, http.StatusUnauthorized, nil)
-			return
-		}
-		reply(w, http.StatusOK, map[string]int64{"profile": d.profileKey(user), "telegram": user.TelegramUserID})
-	}
-	if r.Header.Get("Authorization") == "" {
-		d.authorizeTelegram(access)(w, r)
-		return
-	}
-	d.authorize(access)(w, r)
-}
+type viewerGrant struct{ Profile, Telegram int64 }
 
-// webViewerLink keeps the launch ticket out of URLs for web sessions.
-func webViewerLink(link, locale string) (map[string]string, error) {
-	parsed, err := url.Parse(link)
-	if err != nil {
-		return nil, err
+// A linked Telegram login shares the owner's profile, independent of chat ID.
+func (d *dashboard) viewerProfile(r *http.Request) (viewerGrant, int) {
+	if d.usesWebSession(r) {
+		login, status := d.resolveWeb(r, webRequest)
+		if status != http.StatusOK {
+			return viewerGrant{}, status
+		}
+		return viewerGrant{Profile: d.profileKey(login.user)}, status
 	}
-	ticket := parsed.Query().Get("ticket")
-	if len(ticket) != 64 {
-		return nil, errors.New("invalid viewer ticket")
+	user, status := d.telegramUser(r, r.Header.Get("Authorization") == "")
+	if status != http.StatusOK {
+		return viewerGrant{}, status
 	}
-	return map[string]string{"ticket": ticket, "url": "/?embedded=1&lang=" + url.QueryEscape(locale)}, nil
+	if !d.recentTelegram(r, user) {
+		return viewerGrant{}, http.StatusUnauthorized
+	}
+	return viewerGrant{Profile: d.profileKey(user), Telegram: user.TelegramUserID}, http.StatusOK
 }

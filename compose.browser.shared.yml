@@ -31,9 +31,6 @@ services:
     depends_on:
       - browser
 
-  miniapp-agent:
-    environment: *browser-routes
-
   browser:
     build:
       context: ./tools/browser-session

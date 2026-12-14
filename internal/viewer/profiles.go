@@ -1,6 +1,10 @@
 package viewer
 
-import "context"
+import (
+	"context"
+	"net/url"
+	"strings"
+)
 
 // Launcher gives a presentation adapter only the ability to request a
 // short-lived viewer link. Portal credentials and booking stay in the engine.
@@ -27,4 +31,15 @@ func Launchers[T Launcher](workers map[int64]T) Profiles {
 		result[id] = worker
 	}
 	return result
+}
+
+// WorkerEndpoint accepts private HTTP endpoints with the exact profile path.
+func WorkerEndpoint(raw, path string) *url.URL {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || u.Hostname() == "" || u.User != nil ||
+		u.Path != path || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		u.Port() == "" || strings.HasSuffix(u.Hostname(), ".") {
+		return nil
+	}
+	return u
 }

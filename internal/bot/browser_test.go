@@ -244,6 +244,7 @@ func TestNotifyLuxMedReconnectRetriesOnlyKnownUnsentRequests(t *testing.T) {
 		name      string
 		canceled  bool
 		connected bool
+		noTrace   bool
 		failure   error
 		retry     bool
 	}{
@@ -251,6 +252,7 @@ func TestNotifyLuxMedReconnectRetriesOnlyKnownUnsentRequests(t *testing.T) {
 		{name: "connection refused", failure: &net.OpError{Op: "dial", Err: errors.New("connection refused")}, retry: true},
 		{name: "canceled before connection", failure: context.Canceled, retry: true},
 		{name: "canceled after connection", connected: true, failure: context.Canceled},
+		{name: "untraced transport", noTrace: true, failure: errors.New("response lost")},
 		{name: "connection lost after send", connected: true, failure: &net.OpError{Op: "read", Err: errors.New("connection reset")}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -260,8 +262,11 @@ func TestNotifyLuxMedReconnectRetriesOnlyKnownUnsentRequests(t *testing.T) {
 				if test.canceled {
 					t.Error("attempted to send with an already canceled context")
 				}
-				if trace := httptrace.ContextClientTrace(req.Context()); trace != nil && test.connected {
-					trace.GotConn(httptrace.GotConnInfo{})
+				if trace := httptrace.ContextClientTrace(req.Context()); trace != nil && !test.noTrace {
+					trace.GetConn("fixture")
+					if test.connected {
+						trace.GotConn(httptrace.GotConnInfo{})
+					}
 				}
 				return nil, test.failure
 			})}
@@ -311,5 +316,16 @@ func TestNotifyLuxMedReconnectRetriesTLSHandshakeTimeout(t *testing.T) {
 	rejected, ok := errors.AsType[*scheduler.ReconnectDeliveryRejected](err)
 	if !ok || !rejected.BeforeSend {
 		t.Fatalf("TLS timeout must be retryable before send: %v", err)
+	}
+}
+
+func TestReconnectCancelledBeforeTransport(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	c := reconnectHTTP{HTTPClient: &http.Client{Transport: &http.Transport{}}, ctx: ctx}
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:1/", nil)
+	req.RequestURI = ""
+	if _, err := c.Do(req); !errors.Is(err, context.Canceled) || !c.failedBeforeConnection {
+		t.Fatalf("cancelled before send: %v, known unsent %v", err, c.failedBeforeConnection)
 	}
 }

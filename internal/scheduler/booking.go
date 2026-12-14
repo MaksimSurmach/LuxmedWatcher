@@ -16,18 +16,9 @@ import (
 var errAutoBooked = errors.New("watch completed by automatic booking")
 
 func (r *Runner) BookSlot(ctx context.Context, user domain.User, slotID int64) (domain.Booking, bool, error) {
-	var state *accountCheck
-	for {
-		var done <-chan struct{}
-		state, done = r.acquireAccount(user.ID, false)
-		if state != nil {
-			break
-		}
-		select {
-		case <-done:
-		case <-ctx.Done():
-			return domain.Booking{}, false, portal.ErrBrowserBusy
-		}
+	state := r.waitAccount(ctx, user.ID)
+	if state == nil {
+		return domain.Booking{}, false, portal.ErrBrowserBusy
 	}
 	defer r.releaseAccount(state)
 	previous, err := r.db.BookingBySlot(ctx, user.ID, slotID)
@@ -69,11 +60,13 @@ func (r *Runner) BookSlot(ctx context.Context, user domain.User, slotID int64) (
 	// Confirm the original slot against a fresh response for its date and clinic.
 	day := slot.DateTime.In(model.Location())
 	search := watch
-	search.DateFrom, search.DateTo = &day, &day
+	search.DateFrom, search.DateTo, search.NextDays = &day, &day, 0
 	if slot.FacilityID > 0 {
+		search.FacilityMode = domain.FacilityModeSelected
 		search.FacilityIDs = []int{slot.FacilityID}
 	}
 	if slot.DoctorID > 0 {
+		search.DoctorMode = domain.DoctorModeExact
 		search.DoctorID = &slot.DoctorID
 	}
 	searchedAt := time.Now()

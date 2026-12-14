@@ -52,9 +52,9 @@
 
 ### Границы модулей
 
-Один HTTPS-адрес. Сохранить `GET /app` для браузера, добавить `GET /mini` для запуска Telegram. Оба пути обслуживает существующий [Go-шлюз](../../internal/miniapp/gateway.go) на публичном слушателе `:8090`. Приватный `:8093`, корень `/` для viewer, `/api/session` и `/vnc` сохраняют назначение. Сначала обеспечить старые Telegram-запуски через `/app`, затем менять кнопки бота. Сохранить OIDC callback на `/app`.
+Один HTTPS-адрес. [Go-приложение](../../internal/app/app.go) обслуживает `GET /app` для браузера, `GET /mini` для Telegram, `/api/dashboard/*` и `/healthz` через общий порт `:8080`. Старые запуски Telegram через `/app` поддерживаются. OIDC возвращает пользователя на `/api/dashboard/web/callback`, затем на `/app`.
 
-[Текущий процесс](../../cmd/miniapp/main.go) уже читает `os.DirFS("/app/web")`. [Образ](../../tools/miniapp/Dockerfile) копирует статику. Продолжить выдачу по явному списку файлов, обновить CSP только при доказанной необходимости. HTML, CSS, ES-модули и нативные dialog/select/button. Без отдельного сервера фронтенда, сборщика и CDN. Node остаётся в существующих задачах noVNC, Chromium и тестов.
+[Образ](../../Dockerfile) содержит статику. [Обработчик](../../internal/miniapp/gateway.go) выдаёт HTML, CSS и ES-модули по явному списку. Встроенный просмотрщик использует `/`, `/api/session` и `/vnc`. При интерактивном входе Go запускает временный процесс Node и Chromium через приватный Unix-сокет. Обычные проверки выполняет Go. [Настройка](../DEPLOYMENT.md).
 
 Предлагаемая структура внутри `tools/miniapp/web/` при постепенном переносе из `dashboard.js`:
 
@@ -131,7 +131,7 @@ node --test tools/miniapp/channels.test.mjs tools/miniapp/schedule.test.mjs
 sh deploy/container/entrypoint_test.sh
 docker compose config -q
 docker build -t watcher-local .
-docker build -f tools/miniapp/Dockerfile -t watcher-miniapp-local .
+sh deploy/container/test-image.sh watcher-local
 ```
 
 До переключения проверить, что старые клиенты по-прежнему читают `history`, Control не получил доступ к расписанию и новая выдача не требует смены схемы либо сброса базы. При расхождении этих условий оставить прежние маршруты активными и зафиксировать причину.

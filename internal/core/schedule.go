@@ -159,7 +159,7 @@ func BuildSchedule(index []model.AppointmentHistory, owned []model.Watch, f Sche
 	}
 	s.ConfigVersion = versions[s.SelectedWatchID]
 
-	var selected []model.AppointmentHistory
+	selected := make([]model.AppointmentHistory, 0, counts[s.SelectedWatchID])
 	for _, h := range index {
 		if h.WatchID == s.SelectedWatchID {
 			selected = append(selected, h)
@@ -169,8 +169,9 @@ func BuildSchedule(index []model.AppointmentHistory, owned []model.Watch, f Sche
 
 	doctors, facilities := map[int]bool{}, map[int]bool{}
 	s.visible = make(map[int64]*model.AppointmentHistory)
-	var matched []model.AppointmentHistory
-	for i, h := range selected {
+	// Options need every row. Now compact the snapshot in place for paging.
+	matched := selected[:0]
+	for _, h := range selected {
 		if !f.matchesBeforeDay(h) {
 			continue
 		}
@@ -180,8 +181,8 @@ func BuildSchedule(index []model.AppointmentHistory, owned []model.Watch, f Sche
 		}
 		s.Days[len(s.Days)-1].Count++
 		if f.Day == "" || f.Day == day {
-			s.visible[h.ID] = &selected[i]
 			matched = append(matched, h)
+			s.visible[h.ID] = &matched[len(matched)-1]
 			doctors[h.DoctorID], facilities[h.FacilityID] = true, true
 		}
 	}

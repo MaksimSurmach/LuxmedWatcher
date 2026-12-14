@@ -27,6 +27,16 @@ func readBookingInput(w http.ResponseWriter, r *http.Request) (bookingInput, boo
 	return input, true
 }
 
+// Only read the committed attempt. Losing an HTTP response must not resubmit it.
+func (d *dashboard) bookingStatus(w http.ResponseWriter, r *http.Request, user domain.User) {
+	input, ok := readBookingInput(w, r)
+	if !ok {
+		return
+	}
+	visit, err := d.personal.BookingBySlot(r.Context(), user.ID, input.ID)
+	dashboardResult(w, visit, err)
+}
+
 func (d *dashboard) book(w http.ResponseWriter, r *http.Request, user domain.User) {
 	input, ok := readBookingInput(w, r)
 	if !ok {

@@ -130,6 +130,12 @@ func testControlScope(t *testing.T, bySubject bool) {
 	if !strings.Contains(view, "owner-watch") || strings.Contains(view, "other-watch") {
 		t.Fatal("workspace scope is incorrect")
 	}
+	for _, field := range []string{"Bookings", "HasCredentials", "CredentialRevision", "Ratings", "ReconnectEpisodeID", "AvailableSlots"} {
+		if strings.Contains(view, `"`+field+`":`) {
+			t.Errorf("configuration workspace exposed %s", field)
+		}
+	}
+	req("POST", "/v1/preferences", key, `{"Locale":"uk","CityID":1,"Ratings":{"Enabled":true,"ZnanyLekarz":true}}`, http.StatusForbidden)
 	req("POST", "/v1/preferences", key, `{"Locale":"uk","CityID":1}`, http.StatusNoContent)
 	req("POST", "/v1/searches", key, `{"CityID":1,"ServiceID":2,"NextDays":7,"CheckMinutes":1}`, http.StatusBadRequest)
 	req("POST", "/v1/searches", key, `{"CityID":1,"ServiceID":2,"NextDays":7,"CheckMinutes":5}`, http.StatusNoContent)

@@ -10,26 +10,20 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
 )
 
-// The private control API and Mini App share a workspace and catalog. Only
-// the interactive Mini App needs slot, reminder and sign-in operations.
-type workspace interface {
+// ControlStore restricts the configuration API to searches and preferences.
+type ControlStore interface {
+	store.ProcedureCatalog
+	watches.Store
 	UserByTelegramID(context.Context, int64) (model.User, error)
-	WatchesWithReconnectState(context.Context, int64) ([]model.Watch, store.LuxMedAccessSnapshot, error)
-	AvailableHistoryCount(ctx context.Context, userID int64, asOf time.Time) (int, error)
-	UserBookings(ctx context.Context, userID int64, asOf time.Time) ([]model.Booking, error)
+	WatchesByUser(context.Context, int64) ([]model.Watch, error)
 	SavePreferences(ctx context.Context, userID int64, locale string, city model.City, ratings model.RatingChanges) error
 }
 
-// ControlStore supports the restricted search configuration routes. The
-// watches service enforces limited access to search mutations.
-type ControlStore interface {
-	workspace
-	store.ProcedureCatalog
-	watches.Store
-}
-
 type dashboardActions interface {
-	WatchesByUser(context.Context, int64) ([]model.Watch, error)
+	WatchesWithReconnectState(context.Context, int64) ([]model.Watch, store.LuxMedAccessSnapshot, error)
+	AvailableHistoryCount(ctx context.Context, userID int64, asOf time.Time) (int, error)
+	BookingBySlot(ctx context.Context, userID, slotID int64) (model.Booking, error)
+	UserBookings(ctx context.Context, userID int64, asOf time.Time) ([]model.Booking, error)
 	AvailableHistoryIndex(ctx context.Context, userID int64, asOf time.Time) ([]model.AvailableSlot, error)
 	HistoryByIDs(ctx context.Context, userID int64, asOf time.Time, ids []int64) ([]model.AppointmentHistory, error)
 	// ScheduleIndex lists the owner's visible, unbooked slots per watch for one screen.

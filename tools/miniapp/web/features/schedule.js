@@ -108,7 +108,7 @@ export function selectWatch(id) {
  */
 export function mountSchedule(root, ctx) {
   const icon = ctx.icon;
-  const filter = (name, label) => `<label class="filter"><span class="sr-only">${text(label)}</span><select data-filter="${name}"></select></label>`;
+  const filter = (name, label) => `<label class="filter"><span aria-hidden="true"></span><select aria-label="${text(label)}" data-filter="${name}"></select></label>`;
   root.innerHTML = `<div class="schedule-page">
     <header class="page-head">
       <div class="page-intro"><h1 class="page-title">${text('schedule.title')}</h1><p class="page-meta" data-context></p></div>
@@ -116,7 +116,6 @@ export function mountSchedule(root, ctx) {
     </header>
     <div class="alerts" data-alerts></div>
     <div class="schedule-empty" data-empty hidden></div>
-    <label class="service-picker" data-picker><span>${text('schedule.service')}</span><select data-watch-select></select></label>
     <div class="schedule-layout" data-layout>
       <aside class="services" aria-labelledby="services-title">
         <h2 class="services-title" id="services-title"></h2>
@@ -124,10 +123,13 @@ export function mountSchedule(root, ctx) {
       </aside>
       <section class="watch-panel" aria-labelledby="watch-title">
         <div class="watch-head">
-          <div class="watch-heading"><h2 id="watch-title"></h2><p class="watch-detail" data-watch-detail></p><p class="state" data-watch-state></p></div>
+          <div class="watch-heading">
+            <div class="service-picker"><h2 id="watch-title"></h2><select aria-label="${text('schedule.service')}" data-watch-select></select></div>
+            <p class="watch-detail" data-watch-detail></p><p class="state" data-watch-state></p>
+          </div>
           <div class="watch-actions">
             <button type="button" class="secondary pause" data-pause></button>
-            <button type="button" class="icon-button" data-settings aria-haspopup="dialog" aria-label="${text('schedule.search_settings')}" title="${text('schedule.search_settings')}">${icon('sliders')}</button>
+            <button type="button" class="icon-button" data-settings aria-haspopup="dialog" aria-label="${text('schedule.search_settings')}" title="${text('schedule.search_settings')}">${icon('more')}</button>
           </div>
         </div>
         <div class="filters" role="group" aria-label="${text('schedule.filters')}">
@@ -143,7 +145,7 @@ export function mountSchedule(root, ctx) {
   </div>`;
   const $ = (selector) => root.querySelector(selector);
   const parts = {
-    context: $('[data-context]'), alerts: $('[data-alerts]'), empty: $('[data-empty]'), picker: $('[data-picker]'),
+    context: $('[data-context]'), alerts: $('[data-alerts]'), empty: $('[data-empty]'),
     layout: $('[data-layout]'), servicesTitle: $('#services-title'), watchList: $('[data-watch-list]'),
     watchSelect: $('[data-watch-select]'), title: $('#watch-title'), detail: $('[data-watch-detail]'),
     state: $('[data-watch-state]'), pause: $('[data-pause]'), settings: $('[data-settings]'),
@@ -166,6 +168,9 @@ export function mountSchedule(root, ctx) {
   let linkedMissing = false;
   let busy = false;
   let queued = false;
+  // A requested state read stays owed until one is applied by a live request,
+  // so a newer selection cannot skip the read a command asked for.
+  let syncOwed = false;
   let generation = 0;
   let abort;
 
@@ -183,7 +188,7 @@ export function mountSchedule(root, ctx) {
     busy = true;
     parts.schedule.setAttribute('aria-busy', 'true');
     if (!background) {
-      parts.schedule.inert = true;
+      parts.schedule.inert = parts.notices.inert = true;
       parts.layout.dataset.loading = '';
     }
     return { request: ++generation, signal: abort.signal };
@@ -192,17 +197,35 @@ export function mountSchedule(root, ctx) {
   function finish(request) {
     if (!live(request)) return;
     busy = false;
-    parts.schedule.inert = false;
+    parts.schedule.inert = parts.notices.inert = false;
     parts.schedule.removeAttribute('aria-busy');
     delete parts.layout.dataset.loading;
     if (queued) refresh(true);
   }
 
+  function showFailure(error) {
+    if (error.status === 401 || error.status === 403 || !current()) {
+      data = null;
+      chunks = [];
+      updates = false;
+    }
+    failure = error;
+    stale = Boolean(data);
+    render();
+  }
+
   async function load(background = false, sync = false) {
     const { request, signal } = begin(background);
+    syncOwed ||= sync;
+    sync = syncOwed;
+    if (sync && !background) parts.pause.disabled = parts.settings.disabled = true;
     const keep = background && current() && (chunks.length > 1 || screens.length > 1);
     try {
-      if (sync) await ctx.syncState(signal);
+      if (sync) {
+        await ctx.syncState(signal);
+        if (!live(request)) return;
+        syncOwed = false;
+      }
       if (!live(request)) return;
       const page = await ctx.api('schedule', requestBody(selection), { signal });
       if (!live(request)) return;
@@ -240,13 +263,7 @@ export function mountSchedule(root, ctx) {
         ctx.flash(ctx.errorText(error));
         return void load();
       }
-      if (error.status === 401 || error.status === 403 || !current()) {
-        data = null;
-        chunks = [];
-      }
-      failure = error;
-      stale = Boolean(data);
-      render();
+      showFailure(error);
     } finally {
       finish(request);
     }
@@ -293,9 +310,7 @@ export function mountSchedule(root, ctx) {
         ctx.flash(t('schedule.expired'));
         return void load(false, true);
       }
-      stale = true;
-      failure = error;
-      render();
+      showFailure(error);
     } finally {
       finish(request);
     }
@@ -318,14 +333,11 @@ export function mountSchedule(root, ctx) {
   function choose(changes) {
     const previous = selection.WatchID;
     selection = { ...selection, ...changes };
-    if (previous !== selection.WatchID) {
-      // The next service must never inherit the previous service's buttons.
-      data = null;
-      chunks = [];
-      failure = null;
-      updates = stale = linkedMissing = false;
-      render();
-    }
+    // A failed request can only keep a snapshot for the same filters.
+    data = failure = null;
+    chunks = [];
+    updates = stale = linkedMissing = false;
+    if (previous !== selection.WatchID) render();
     void load();
   }
 
@@ -337,9 +349,10 @@ export function mountSchedule(root, ctx) {
     if (cities.size === 1) items.push(escape([...cities][0]));
     if (data) {
       items.push(escape(count('schedule.places', data.TotalUnique)));
-      items.push(`<span class="wide">${text('schedule.updated', { time: moment(data.AsOf) })}</span><span class="narrow">${escape(moment(data.AsOf))}</span>`);
     }
-    return items.length ? `${cities.size === 1 ? icon('pin') : ''}<span>${items.join(' · ')}</span>` : '';
+    // The snapshot time is labelled on wide screens only; phones show the last successful check per search.
+    const updated = data ? `<span class="wide"> · ${text('schedule.updated', { time: moment(data.AsOf) })}</span>` : '';
+    return items.length ? `${cities.size === 1 ? icon('pin') : ''}<span>${items.join(' · ')}${updated}</span>` : '';
   }
 
   function stateMarkup(watch) {
@@ -368,20 +381,22 @@ export function mountSchedule(root, ctx) {
   }
 
   function renderPanel(watch, titles) {
-    parts.title.textContent = watch ? titles.get(watch.ID).title : '';
+    parts.title.textContent = watch ? titles.get(watch.ID).title : t('schedule.service');
     parts.detail.textContent = watch ? titles.get(watch.ID).detail ?? '' : '';
     parts.detail.hidden = !parts.detail.textContent;
     setHTML(parts.state, watch ? stateMarkup(watch) : '');
     const active = watch?.Status === 'active';
     setHTML(parts.pause, `${icon(active ? 'pause' : 'play')}<span>${text(active ? 'watches.pause' : 'schedule.resume')}</span>`);
     parts.pause.dataset.status = active ? 'paused' : 'active';
-    parts.pause.disabled = parts.settings.disabled = !watch || !current() || stale;
+    parts.settings.disabled = !watch || !current() || stale;
+    parts.pause.disabled = parts.settings.disabled || watch.LastError === 'invalid_filters';
   }
 
   function options(select, items, value) {
     const html = items.map(([id, label]) => `<option value="${escape(id)}">${escape(label)}</option>`).join('');
     setHTML(select, html);
     select.value = value;
+    select.previousElementSibling.textContent = select.selectedOptions[0]?.textContent ?? '';
   }
 
   function renderFilters() {
@@ -421,7 +436,8 @@ export function mountSchedule(root, ctx) {
     if (linkedMissing) items.push(notice('warn', t('history.unavailable')));
     if (watch) {
       const kind = watchState(watch, state().AccountStatus);
-      if (kind === 'paused' && current() && !stale) items.push(notice('info', t('schedule.paused'), `<button type="button" class="primary" data-resume>${text('schedule.resume')}</button>`));
+      if (watch.LastError === 'invalid_filters') items.push(notice('warn', t('watch.invalid_filters')));
+      else if (kind === 'paused' && current() && !stale) items.push(notice('info', t('schedule.paused'), `<button type="button" class="primary" data-resume>${text('schedule.resume')}</button>`));
       if (kind === 'partial') items.push(notice('warn', `${t('watches.check_partial')} ${successLine(watch)}`));
       if (kind === 'error') items.push(notice('warn', `${t(watch.LastError === 'luxmed_unavailable' ? 'error.luxmed_unavailable' : 'watches.check_error')} ${successLine(watch)}`));
     }
@@ -504,7 +520,7 @@ export function mountSchedule(root, ctx) {
       <button type="button" class="primary" data-sign-in>${text('account.sign_in')}</button></div>` : '');
     const none = !items.length && (current() || !selection.WatchID);
     parts.empty.hidden = !none;
-    parts.layout.hidden = parts.picker.hidden = none;
+    parts.layout.hidden = none;
     if (none) {
       setHTML(parts.empty, `<div class="empty card"><h2>${text('watches.empty')}</h2><p>${text('watches.empty_hint')}</p>
         <button type="button" class="primary" data-new>${icon('plus')}${text('watches.new')}</button>
@@ -533,6 +549,7 @@ export function mountSchedule(root, ctx) {
     const name = target.dataset.filter;
     if (!name) return;
     const label = target.selectedOptions[0]?.textContent;
+    target.previousElementSibling.textContent = label;
     const id = target.value === '' ? undefined : Number(target.value);
     if (name === 'doctor') choose({ DoctorID: id, doctorName: label });
     if (name === 'facility') choose({ FacilityID: id, facilityName: label });
@@ -603,7 +620,7 @@ export function mountSchedule(root, ctx) {
 
   return {
     refresh,
-    reload: () => load(),
+    reload: () => load(false, true),
     destroy() {
       generation++;
       abort?.abort();

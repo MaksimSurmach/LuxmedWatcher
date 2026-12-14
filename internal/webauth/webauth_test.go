@@ -436,7 +436,7 @@ func TestExpiredStateCookie(t *testing.T) {
 	f := newFakeIdP(t)
 	s := f.service(t, nil)
 	state, cookie := f.login(t, s)
-	f.clock.Advance(11 * time.Minute)
+	f.clock.Advance(stateLifetime)
 	if res := callback(s, okQuery(state), cookie); res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("status %d", res.StatusCode)
 	}

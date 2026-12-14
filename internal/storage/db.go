@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -61,7 +62,7 @@ func (db *DB) CreateInvite(ctx context.Context, code string, createdBy int64, ma
 	_, err := db.sql.ExecContext(ctx, `
 		INSERT INTO invite_codes (code_hash, created_by_user_id, max_uses, used_count, expires_at, created_at)
 		VALUES ($1, $2, $3, 0, $4, $5)
-	`, HashInviteCode(code), createdBy, maxUses, nullableTime(expiresAt), time.Now().UTC())
+	`, HashInviteCode(code), createdBy, maxUses, expiresAt, time.Now().UTC())
 	return err
 }
 
@@ -175,7 +176,7 @@ func upsertLuxMedAccount(ctx context.Context, exec sqlExecutor, account domain.L
 			last_login_at=excluded.last_login_at,
 			last_login_error=excluded.last_login_error,
 			status=excluded.status
-	`, account.UserID, account.Login, account.EncryptedPassword, account.EncryptedSessionData, nullableTime(account.SessionExpiresAt), nullableTime(account.LastLoginAt), account.LastLoginError, account.Status, account.UseSavedLogin)
+	`, account.UserID, account.Login, account.EncryptedPassword, account.EncryptedSessionData, account.SessionExpiresAt, account.LastLoginAt, account.LastLoginError, account.Status, account.UseSavedLogin)
 	return err
 }
 
@@ -202,14 +203,7 @@ func (db *DB) LoginAccount(ctx context.Context, userID int64, browserConfigured 
 		FROM luxmed_accounts WHERE user_id=$1 AND (NOT $2 OR use_saved_login)
 	`, userID, browserConfigured)
 	var account domain.LuxMedAccount
-	var sessionExpiresAt, lastLoginAt sql.NullTime
-	err := row.Scan(&account.ID, &account.UserID, &account.Login, &account.EncryptedPassword, &account.EncryptedSessionData, &sessionExpiresAt, &lastLoginAt, &account.LastLoginError, &account.Status, &account.UseSavedLogin)
-	if sessionExpiresAt.Valid {
-		account.SessionExpiresAt = &sessionExpiresAt.Time
-	}
-	if lastLoginAt.Valid {
-		account.LastLoginAt = &lastLoginAt.Time
-	}
+	err := row.Scan(&account.ID, &account.UserID, &account.Login, &account.EncryptedPassword, &account.EncryptedSessionData, &account.SessionExpiresAt, &account.LastLoginAt, &account.LastLoginError, &account.Status, &account.UseSavedLogin)
 	return account, err
 }
 
@@ -237,7 +231,7 @@ func updateLuxMedAccountAuth(ctx context.Context, exec interface {
 	res, err := exec.ExecContext(ctx, `
 		UPDATE luxmed_accounts SET last_login_at=$1, last_login_error=$2, status=$3
 		WHERE user_id=$4 AND login=$5 AND encrypted_password=$6
-	`, nullableTime(account.LastLoginAt), account.LastLoginError, account.Status, account.UserID, account.Login, account.EncryptedPassword)
+	`, account.LastLoginAt, account.LastLoginError, account.Status, account.UserID, account.Login, account.EncryptedPassword)
 	return requireOneRow(res, err)
 }
 
@@ -360,8 +354,8 @@ func watchParameters(watch domain.Watch) []any {
 	facilityNames, _ := json.Marshal(watch.FacilityNames)
 	timeWindows, _ := json.Marshal(watch.TimeWindows)
 	return []any{watch.Name, watch.CityID, watch.CityName, watch.ServiceID, watch.ServiceName,
-		nullableInt(watch.DoctorID), watch.DoctorName, watch.DoctorMode, watch.FacilityMode, string(facilityIDs), string(facilityNames),
-		nullableTime(watch.DateFrom), nullableTime(watch.DateTo), watch.NextDays, string(timeWindows), watch.CheckIntervalSeconds}
+		watch.DoctorID, watch.DoctorName, watch.DoctorMode, watch.FacilityMode, string(facilityIDs), string(facilityNames),
+		watch.DateFrom, watch.DateTo, watch.NextDays, string(timeWindows), watch.CheckIntervalSeconds}
 }
 
 func (db *DB) WatchesByUser(ctx context.Context, userID int64) ([]domain.Watch, error) {
@@ -378,14 +372,14 @@ func watchesByUser(ctx context.Context, db watchQueryer, userID int64) ([]domain
 		return nil, err
 	}
 	defer rows.Close()
-	return scanWatches(rows)
+	return scanWatches(rows, 0, true)
 }
 
 func (db *DB) ActiveBrowserWatchProfileKeys(ctx context.Context) ([]int64, error) {
 	rows, err := db.sql.QueryContext(ctx, `
 		SELECT b.profile_key FROM users u JOIN browser_bindings b ON b.user_id=u.id
 		WHERE u.status=$1 AND u.role <> ''
-			AND EXISTS (SELECT 1 FROM watches w WHERE w.user_id=u.id AND w.status=$2)
+			AND EXISTS (SELECT 1 FROM watches w WHERE w.user_id=u.id AND w.status=$2 AND w.`+watchFiltersUsable+`)
 			AND NOT EXISTS (SELECT 1 FROM luxmed_accounts a WHERE a.user_id=u.id AND a.use_saved_login)
 		ORDER BY b.profile_key`, domain.UserStatusActive, domain.WatchStatusActive)
 	if err != nil {
@@ -418,7 +412,7 @@ func (db *DB) ReconnectWatchUsers(ctx context.Context, browserIDs []int64) ([]do
 	}
 	rows, err := db.sql.QueryContext(ctx, userSelect+`
 		WHERE u.status=$1 AND u.role <> ''
-			AND EXISTS (SELECT 1 FROM watches w WHERE w.user_id=u.id AND w.status IN ($2,$3))
+			AND EXISTS (SELECT 1 FROM watches w WHERE w.user_id=u.id AND w.status IN ($2,$3) AND w.`+watchFiltersUsable+`)
 			AND (EXISTS (SELECT 1 FROM luxmed_reconnect r WHERE r.user_id=u.id)
 				OR ((`+credentials+`)
 					AND (`+hasAccountTermsRequirement("u.id")+`
@@ -451,17 +445,12 @@ func (db *DB) DueWatches(ctx context.Context, limit int) ([]domain.Watch, error)
 		AND user_id IN (SELECT id FROM users WHERE status=$3)
 		AND ` + db.currentSearchWindow("$4", "$5") + `
 		ORDER BY COALESCE(last_checked_at, created_at), id`
-	args := []any{domain.WatchStatusActive, now.UTC(), domain.UserStatusActive, first.UTC(), end.UTC()}
-	if limit > 0 {
-		query += ` LIMIT $6`
-		args = append(args, limit)
-	}
-	rows, err := db.sql.QueryContext(ctx, query, args...)
+	rows, err := db.sql.QueryContext(ctx, query, domain.WatchStatusActive, now.UTC(), domain.UserStatusActive, first.UTC(), end.UTC())
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanWatches(rows)
+	return scanWatches(rows, limit, false)
 }
 
 func (db *DB) dateTimeSQL(value string) string {
@@ -476,11 +465,19 @@ func (db *DB) dateTimeSQL(value string) string {
 
 func (db *DB) Watch(ctx context.Context, id int64) (domain.Watch, error) {
 	row := db.sql.QueryRowContext(ctx, watchSelect()+` WHERE id=$1`, id)
-	return scanWatch(row)
+	watch, err := scanWatch(row)
+	if errors.Is(err, errStoredFilters) {
+		return watch, errors.Join(err, sql.ErrNoRows)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.Watch{}, errors.Join(model.ErrWatchNotFound, err)
+	}
+	return watch, err
 }
 
 func (db *DB) SetWatchStatus(ctx context.Context, id int64, status domain.WatchStatus) error {
-	_, err := db.sql.ExecContext(ctx, `UPDATE watches SET status=$1, updated_at=$2, config_version=config_version+1 WHERE id=$3`, status, time.Now().UTC(), id)
+	_, err := db.sql.ExecContext(ctx, `UPDATE watches SET status=$1, updated_at=$2, config_version=config_version+1
+		WHERE id=$3 AND ($1 <> 'active' OR `+watchFiltersUsable+`)`, status, time.Now().UTC(), id)
 	return err
 }
 
@@ -516,6 +513,7 @@ func (db *DB) ChangeWatchStatus(ctx context.Context, owner domain.User, id, vers
 func setUserWatchStatus(ctx context.Context, tx *sql.Tx, userID, id, version int64, status domain.WatchStatus) error {
 	res, err := tx.ExecContext(ctx, `
 		UPDATE watches SET status=$1, updated_at=$2, config_version=config_version+1 WHERE id=$3 AND user_id=$4 AND status <> $5 AND status <> $1 AND (config_version=$6 OR $6=0)
+			AND ($1 <> 'active' OR `+watchFiltersUsable+`)
 	`, status, time.Now().UTC(), id, userID, domain.WatchStatusDeleted, version)
 	if err != nil {
 		return err
@@ -1319,12 +1317,7 @@ type scanner interface {
 
 func scanUser(row scanner) (domain.User, error) {
 	var u domain.User
-	var preferredCityID sql.NullInt64
-	err := row.Scan(&u.ID, &u.TelegramUserID, &u.TelegramChatID, &u.Username, &u.DisplayName, &u.Locale, &preferredCityID, &u.PreferredCityName, &u.Status, &u.Role, &u.CreatedAt, &u.UpdatedAt, &u.LastSeenAt, &u.CredentialRevision, &u.CredentialSaveRevision, &u.Ratings.Enabled, &u.Ratings.ZnanyLekarz, &u.ProfileKey)
-	if preferredCityID.Valid {
-		id := int(preferredCityID.Int64)
-		u.PreferredCityID = &id
-	}
+	err := row.Scan(&u.ID, &u.TelegramUserID, &u.TelegramChatID, &u.Username, &u.DisplayName, &u.Locale, &u.PreferredCityID, &u.PreferredCityName, &u.Status, &u.Role, &u.CreatedAt, &u.UpdatedAt, &u.LastSeenAt, &u.CredentialRevision, &u.CredentialSaveRevision, &u.Ratings.Enabled, &u.Ratings.ZnanyLekarz, &u.ProfileKey)
 	return u, err
 }
 
@@ -1334,10 +1327,26 @@ func watchSelect() string {
 		check_interval_seconds, last_checked_at, last_success_at, last_error, created_at, updated_at, auto_book, config_version FROM watches`
 }
 
-func scanWatches(rows *sql.Rows) ([]domain.Watch, error) {
+var errStoredFilters = model.ErrWatchFilters
+
+// watchFiltersUsable excludes searches quarantined by quarantineUnreadableWatches.
+const watchFiltersUsable = `last_error <> '` + model.WatchErrorInvalidFilters + `'`
+
+// scanWatches skips rows with unreadable filters. An owner listing instead
+// receives a display-only placeholder so the search can be found and deleted.
+func scanWatches(rows *sql.Rows, limit int, owned bool) ([]domain.Watch, error) {
 	var watches []domain.Watch
-	for rows.Next() {
+	// Apply the limit after skipping corrupt rows so a broken watch cannot starve the queue.
+	for (limit <= 0 || len(watches) < limit) && rows.Next() {
 		watch, err := scanWatch(rows)
+		if errors.Is(err, errStoredFilters) {
+			if owned {
+				watches = append(watches, watch)
+			} else {
+				slog.Warn("Skipping watch with unreadable filters", "watch_id", watch.ID)
+			}
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1346,37 +1355,81 @@ func scanWatches(rows *sql.Rows) ([]domain.Watch, error) {
 	return watches, rows.Err()
 }
 
+// scanWatch returns errStoredFilters with a placeholder that carries only
+// identity and display fields: paused, disarmed and without any search filter.
 func scanWatch(row scanner) (domain.Watch, error) {
 	var watch domain.Watch
-	var doctorID sql.NullInt64
 	var facilityIDs, facilityNames, timeWindows string
-	var dateFrom, dateTo, lastChecked, lastSuccess sql.NullTime
 	err := row.Scan(&watch.ID, &watch.UserID, &watch.Name, &watch.Status, &watch.CityID, &watch.CityName, &watch.ServiceID, &watch.ServiceName,
-		&doctorID, &watch.DoctorName, &watch.DoctorMode, &watch.FacilityMode, &facilityIDs, &facilityNames, &dateFrom, &dateTo, &watch.NextDays,
-		&timeWindows, &watch.CheckIntervalSeconds, &lastChecked, &lastSuccess, &watch.LastError, &watch.CreatedAt, &watch.UpdatedAt, &watch.AutoBook, &watch.ConfigVersion)
+		&watch.DoctorID, &watch.DoctorName, &watch.DoctorMode, &watch.FacilityMode, &facilityIDs, &facilityNames, &watch.DateFrom, &watch.DateTo, &watch.NextDays,
+		&timeWindows, &watch.CheckIntervalSeconds, &watch.LastCheckedAt, &watch.LastSuccessAt, &watch.LastError, &watch.CreatedAt, &watch.UpdatedAt, &watch.AutoBook, &watch.ConfigVersion)
 	if err != nil {
 		return domain.Watch{}, err
 	}
-	if doctorID.Valid {
-		id := int(doctorID.Int64)
-		watch.DoctorID = &id
+	// A partial decode could broaden a search with automatic booking enabled.
+	if decodeWatchFilters(&watch, facilityIDs, facilityNames, timeWindows) != nil {
+		status := domain.WatchStatusPaused
+		if watch.Status == domain.WatchStatusDeleted {
+			status = watch.Status
+		}
+		return domain.Watch{
+			ID: watch.ID, UserID: watch.UserID, Name: watch.Name, Status: status,
+			CityName: watch.CityName, ServiceName: watch.ServiceName, DoctorName: watch.DoctorName,
+			LastError: model.WatchErrorInvalidFilters, CreatedAt: watch.CreatedAt, UpdatedAt: watch.UpdatedAt,
+			ConfigVersion: watch.ConfigVersion,
+		}, errStoredFilters
 	}
-	if dateFrom.Valid {
-		watch.DateFrom = &dateFrom.Time
-	}
-	if dateTo.Valid {
-		watch.DateTo = &dateTo.Time
-	}
-	if lastChecked.Valid {
-		watch.LastCheckedAt = &lastChecked.Time
-	}
-	if lastSuccess.Valid {
-		watch.LastSuccessAt = &lastSuccess.Time
-	}
-	_ = json.Unmarshal([]byte(facilityIDs), &watch.FacilityIDs)
-	_ = json.Unmarshal([]byte(facilityNames), &watch.FacilityNames)
-	_ = json.Unmarshal([]byte(timeWindows), &watch.TimeWindows)
 	return watch, nil
+}
+
+func decodeWatchFilters(watch *domain.Watch, facilityIDs, facilityNames, timeWindows string) error {
+	return errors.Join(json.Unmarshal([]byte(facilityIDs), &watch.FacilityIDs),
+		json.Unmarshal([]byte(facilityNames), &watch.FacilityNames),
+		json.Unmarshal([]byte(timeWindows), &watch.TimeWindows))
+}
+
+// quarantineUnreadableWatches runs once while the owning instance opens the
+// database, never in a read path. It pauses and disarms searches whose filters
+// cannot be decoded, keeps the stored text unchanged so nothing is broadened,
+// and invalidates their results. Only the owner's delete or an edit that
+// rewrites the filters clears the marker.
+func quarantineUnreadableWatches(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT id, facility_ids, facility_names, time_windows FROM watches
+		WHERE status <> $1 AND (status <> $2 OR auto_book OR last_error <> $3)`,
+		domain.WatchStatusDeleted, domain.WatchStatusPaused, model.WatchErrorInvalidFilters)
+	if err != nil {
+		return err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		var facilityIDs, facilityNames, timeWindows string
+		if err := rows.Scan(&id, &facilityIDs, &facilityNames, &timeWindows); err != nil {
+			rows.Close()
+			return err
+		}
+		if decodeWatchFilters(&domain.Watch{}, facilityIDs, facilityNames, timeWindows) != nil {
+			ids = append(ids, id)
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `UPDATE watches SET status=$1, auto_book=FALSE, last_error=$2,
+			last_checked_at=NULL, updated_at=$3, config_version=config_version+1 WHERE id=$4`,
+			domain.WatchStatusPaused, model.WatchErrorInvalidFilters, now, id); err != nil {
+			return err
+		}
+		if err := invalidateWatchAvailability(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+	if len(ids) > 0 {
+		slog.Warn("Paused searches with unreadable filters", "count", len(ids))
+	}
+	return nil
 }
 
 const historyColumns = `id, watch_id, external_id, fingerprint, date_time, service_id, service_name, doctor_id, doctor_name,
@@ -1388,25 +1441,7 @@ func historySelect() string {
 
 func scanHistory(row scanner) (domain.AppointmentHistory, error) {
 	var h domain.AppointmentHistory
-	var lastNotified sql.NullTime
 	err := row.Scan(&h.ID, &h.WatchID, &h.ExternalID, &h.Fingerprint, &h.DateTime, &h.ServiceID, &h.ServiceName, &h.DoctorID, &h.DoctorName,
-		&h.FacilityID, &h.FacilityName, &h.Address, &h.CityID, &h.CityName, &h.BookingURL, &h.FirstSeenAt, &h.LastSeenAt, &lastNotified, &h.SeenCount, &h.Status, &h.RawPayload)
-	if lastNotified.Valid {
-		h.LastNotifiedAt = &lastNotified.Time
-	}
+		&h.FacilityID, &h.FacilityName, &h.Address, &h.CityID, &h.CityName, &h.BookingURL, &h.FirstSeenAt, &h.LastSeenAt, &h.LastNotifiedAt, &h.SeenCount, &h.Status, &h.RawPayload)
 	return h, err
-}
-
-func nullableTime(value *time.Time) any {
-	if value == nil {
-		return nil
-	}
-	return *value
-}
-
-func nullableInt(value *int) any {
-	if value == nil {
-		return nil
-	}
-	return *value
 }
