@@ -27,6 +27,8 @@ func TestSMTPRequiresFinalAcknowledgement(t *testing.T) {
 		{"550 unknown mailbox", "", delivery.Rejected},
 		{"250 recipient", "", delivery.Unknown},
 		{"250 recipient", "250 ok", delivery.Accepted},
+		{"250 recipient", "451 temporary failure", delivery.ProvenUnsent},
+		{"250 recipient", "550 permanent failure", delivery.Rejected},
 	} {
 		l, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {

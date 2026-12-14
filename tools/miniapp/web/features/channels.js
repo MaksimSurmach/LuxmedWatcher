@@ -24,6 +24,11 @@ async function browserSubscription(key) {
   return { endpoint, keys };
 }
 
+async function currentBrowserSubscription() {
+  const registration = await navigator.serviceWorker.getRegistration('/watcher-push.js');
+  return registration?.pushManager.getSubscription();
+}
+
 const deviceKey = 'watcher.push.destination';
 
 export function mountNotifications(routes, data, request, error) {
@@ -39,6 +44,7 @@ export function mountNotifications(routes, data, request, error) {
       finally { button.disabled = false; }
     };
     routes.prepend(button);
+    return button;
   }
 
   const destinations = data.destinations ?? [];
@@ -49,14 +55,23 @@ export function mountNotifications(routes, data, request, error) {
 
   let device;
   try { device = Number(localStorage.getItem(deviceKey)); } catch {}
-  if (data.pushKey && !destinations.some(d => d.channel === 'webpush' && d.id === device)) {
+  if (data.pushKey) {
     if (window.isSecureContext && 'Notification' in window && 'PushManager' in window && navigator.serviceWorker) {
-      add(t('channels.push'), async () => {
+      const enable = add(t('channels.push'), async () => {
         const subscription = await browserSubscription(data.pushKey);
         await request('connect-notification', { channel: 'webpush', subscription }, ({ id }) => {
           try { localStorage.setItem(deviceKey, String(id)); } catch {}
         });
       });
+      // Browser storage can outlive a subscription. Check without asking
+      // permission and only update the button from this render.
+      if (destinations.some(d => d.channel === 'webpush' && d.id === device)) {
+        enable.hidden = true;
+        currentBrowserSubscription().catch(() => null).then(sub => {
+          if (sub) enable.remove();
+          else enable.hidden = false;
+        });
+      }
     } else {
       const note = document.createElement('p');
       note.className = 'muted';
@@ -70,8 +85,7 @@ export function mountNotifications(routes, data, request, error) {
     button.onclick = () => request('disconnect-notification', { id }, async () => {
       if (id !== device) return;
       try {
-        const registration = await navigator.serviceWorker.getRegistration('/watcher-push.js');
-        const sub = await registration?.pushManager.getSubscription();
+        const sub = await currentBrowserSubscription();
         await sub?.unsubscribe();
       } catch {
         error.textContent = t('channels.push_cleanup');

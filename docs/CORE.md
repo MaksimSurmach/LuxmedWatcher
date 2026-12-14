@@ -75,10 +75,16 @@ return engine.Run()
   Use `errors.Is` with `watches.ErrRateLimited`, `watches.ErrInactive` and
   `portal.ErrNoAccount` to distinguish failed checks.
   The dashboard returns 428 for missing versions and 412 for stale ones.
-  Its short manual check reports availability. Scheduled checks handle automatic
-  booking for armed searches. Control/MCP cannot arm or resume automatic booking.
+  All manual checks report availability only, regardless of timeout. Only a
+  complete scheduled check can book automatically. For an armed search, the
+  manual result goes directly to the caller. The timestamp and error stay with
+  the last scheduled attempt, except when sign-in recovery is required. Account
+  cooldowns still apply. Control/MCP cannot arm or resume automatic booking. Clients accepting partial input must call
+  `watches.CheckEdit` before replacing filters to guard against missing doctor lists.
 - **Results.** `ListSlots` takes a Warsaw date and a stable cursor. `ForDelivery`
-  scopes it to one original notification event. `AvailableSlots` and
+  scopes it to one original notification event. Set `SlotQuery.SkipRatings` for
+  address-only views. The same visibility rule excludes booked slots and
+  pending or uncertain bookings across clients. `AvailableSlots` and
   `SlotDetails` return display fields. HideSlot,
   BookSlot, Bookings and SetReminders act only on the resolved owner. The database
   arbitrates concurrent claims by user and fingerprint. An uncertain confirmation

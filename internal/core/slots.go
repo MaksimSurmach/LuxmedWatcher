@@ -103,6 +103,7 @@ func (s *Session) SlotDetails(ctx context.Context, id int64) (Slot, error) {
 type SlotQuery struct {
 	Date, Cursor string
 	Limit        int
+	SkipRatings  bool // Address-only views do not need a public profile lookup.
 }
 
 // SlotList has an empty NextCursor at the end of the current inventory.
@@ -162,7 +163,9 @@ func (s *Session) listSlots(ctx context.Context, eventID int64, q SlotQuery) (Sl
 		last := rows[len(rows)-1]
 		page.NextCursor = last.DateTime.UTC().Format(time.RFC3339Nano) + "_" + strconv.FormatInt(last.ID, 10)
 	}
-	s.h.Ratings.Enrich(ctx, user, rows)
+	if !q.SkipRatings {
+		s.h.Ratings.Enrich(ctx, user, rows)
+	}
 	for _, row := range rows {
 		page.Slots = append(page.Slots, DisplaySlot(row))
 	}

@@ -15,14 +15,22 @@ import (
 	webpush "github.com/marknefedov/go-webpush/v2"
 )
 
+// Subscription carries the browser credentials for one send. OnGone, if set,
+// must only expire this snapshot, even if the device has since reconnected.
+type Subscription struct {
+	Raw    string
+	OnGone func(context.Context)
+}
+
 type Sender struct {
 	client       *webpush.Client
 	keys         *webpush.VAPIDKeys
 	subject      string
-	subscription func(context.Context, delivery.Destination) (string, error)
+	subscription func(context.Context, delivery.Destination) (Subscription, error)
 }
 
-func New(pem []byte, contact string, lookup func(context.Context, delivery.Destination) (string, error)) (*Sender, error) {
+// New resolves a fresh subscription for each authorized send.
+func New(pem []byte, contact string, lookup func(context.Context, delivery.Destination) (Subscription, error)) (*Sender, error) {
 	address, err := mail.ParseAddress(contact)
 	if err != nil || address.Address != contact || lookup == nil {
 		return nil, errors.New("invalid Web Push contact or subscription resolver")
@@ -65,14 +73,14 @@ func Endpoint(raw string) (string, error) {
 }
 
 func (s *Sender) Deliver(ctx context.Context, d delivery.Destination, _ delivery.Message) delivery.Result {
-	raw, err := s.subscription(ctx, d)
+	snapshot, err := s.subscription(ctx, d)
 	if err != nil {
 		if errors.Is(err, delivery.ErrInvalidDestination) {
 			return delivery.Result{Outcome: delivery.Rejected}
 		}
 		return delivery.Result{Outcome: delivery.ProvenUnsent, RetryAfter: time.Minute}
 	}
-	sub, err := parse(raw)
+	sub, err := parse(snapshot.Raw)
 	if err != nil {
 		return delivery.Result{Outcome: delivery.Rejected}
 	}
@@ -84,6 +92,9 @@ func (s *Sender) Deliver(ctx context.Context, d delivery.Destination, _ delivery
 		return delivery.Result{Outcome: delivery.Accepted}
 	}
 	if failure, ok := errors.AsType[*webpush.PushServiceError](err); ok {
+		if failure.StatusCode == http.StatusGone && snapshot.OnGone != nil {
+			snapshot.OnGone(ctx)
+		}
 		if failure.StatusCode == http.StatusTooManyRequests {
 			return delivery.Result{Outcome: delivery.ProvenUnsent, RetryAfter: max(time.Minute, time.Until(failure.RetryAfter))}
 		}

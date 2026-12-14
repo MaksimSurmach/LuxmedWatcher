@@ -49,7 +49,8 @@ watcherctl channels connect email
 watcherctl channels list
 ```
 
-- [Doctor rules](PLACES.md) work in the same JSON filter. New and edited searches always start with automatic booking off.
+- [Doctor rules](PLACES.md) work in the same JSON filter. An edit of a search with doctor lists must include `DoctorRules`. Use `"DoctorRules":{}` to clear them deliberately. New and edited searches always start with automatic booking off.
+- `watches check ID` refreshes results without booking a visit, even with automatic booking enabled. The normal account cooldown applies. List commands return JSON arrays, including `[]` for an empty list.
 - `book SLOT_ID --confirm` submits a **real** booking. `watches autobook ID VERSION on --consent` allows future automatic bookings. Use `off` instead of `on --consent` to revoke. After a lost response check the patient portal before taking further action.
 - `channels set DESTINATION_ID KIND on|off` changes one subscription. `channels disconnect DESTINATION_ID` revokes a configured destination or browser. Web Push registration requires the browser's permission dialog.
 - Commands print JSON data or OK on success. A failure goes to stderr with a nonzero exit code. Re-read state on a version conflict.

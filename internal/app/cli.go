@@ -156,7 +156,7 @@ func (s cliServer) run(ctx context.Context, req cliRequest) (any, error) {
 		id := webauth.Identity{Issuer: cliIssuer, Subject: cliSubject}
 		switch a[1] {
 		case "available":
-			return s.notifications.Available(id), nil
+			return listResult(s.notifications.Available(id), nil)
 		case "connect", "disconnect":
 			if len(a) != 3 {
 				return nil, cliError("use channels connect NAME or channels disconnect ID")
@@ -178,6 +178,14 @@ func (s cliServer) run(ctx context.Context, req cliRequest) (any, error) {
 	return personal(ctx, sess, a, req.Body)
 }
 
+// A read returning zero rows is still a JSON list, never a command acknowledgement.
+func listResult[T any](items []T, err error) ([]T, error) {
+	if items == nil {
+		items = []T{}
+	}
+	return items, err
+}
+
 func personal(ctx context.Context, s *core.Session, a []string, body json.RawMessage) (any, error) {
 	sub := ""
 	if len(a) > 1 {
@@ -185,35 +193,47 @@ func personal(ctx context.Context, s *core.Session, a []string, body json.RawMes
 	}
 	switch a[0] + " " + sub {
 	case "watches list":
-		return s.Watches(ctx)
+		return listResult(s.Watches(ctx))
 	case "watches show":
 		n, err := ids(a[2:], 1)
 		if err != nil {
 			return nil, err
 		}
 		return s.Watch(ctx, n[0])
-	case "watches create":
-		if len(a) != 2 {
-			return nil, cliError("use watches create with JSON on stdin")
+	case "watches create", "watches edit":
+		var input struct {
+			model.Watch
+			DoctorRules *model.DoctorRules
 		}
-		var w model.Watch
-		if err := decodeBody(body, &w); err != nil {
+		if err := decodeBody(body, &input); err != nil {
 			return nil, err
 		}
-		// New searches start without automatic booking; ownership comes from the session.
-		w.ID, w.UserID, w.ConfigVersion, w.AutoBook, w.Status = 0, 0, 0, false, ""
-		id, err := s.CreateWatch(ctx, w)
-		return map[string]int64{"id": id}, err
-	case "watches edit":
+		w := input.Watch
+		if w.AutoBook {
+			return nil, cliError("save filters with AutoBook off, then use watches autobook ID VERSION on --consent")
+		}
+		if input.DoctorRules != nil {
+			w.DoctorRules = *input.DoctorRules
+		}
+		if sub == "create" {
+			if len(a) != 2 {
+				return nil, cliError("use watches create with JSON on stdin")
+			}
+			id, err := s.CreateWatch(ctx, w)
+			return map[string]int64{"id": id}, err
+		}
 		n, err := ids(a[2:], 2)
 		if err != nil {
 			return nil, err
 		}
-		var w model.Watch
-		if err := decodeBody(body, &w); err != nil {
+		w.ID, w.ConfigVersion = n[0], n[1]
+		previous, err := s.Watch(ctx, w.ID)
+		if err != nil {
 			return nil, err
 		}
-		w.ID, w.ConfigVersion, w.UserID, w.AutoBook = n[0], n[1], 0, false
+		if err := watches.CheckEdit(previous, w.ConfigVersion, input.DoctorRules); err != nil {
+			return nil, err
+		}
 		return nil, s.UpdateFilters(ctx, w)
 	case "watches pause", "watches resume", "watches delete":
 		n, err := ids(a[2:], 2)
@@ -267,7 +287,7 @@ func personal(ctx context.Context, s *core.Session, a []string, body json.RawMes
 		}
 		return nil, s.Disconnect(ctx)
 	case "channels list":
-		return s.Destinations(ctx)
+		return listResult(s.Destinations(ctx))
 	case "channels set":
 		// channels set DESTINATION KIND on|off
 		if len(a) != 5 {
@@ -283,9 +303,9 @@ func personal(ctx context.Context, s *core.Session, a []string, body json.RawMes
 		}
 		return nil, s.SetSubscription(ctx, n[0], a[3], on)
 	case "directory cities":
-		return s.Cities(ctx)
+		return listResult(s.Cities(ctx))
 	case "directory services":
-		return s.Services(ctx)
+		return listResult(s.Services(ctx))
 	case "directory providers":
 		n, err := ids(a[2:], 2)
 		if err != nil {
@@ -337,7 +357,7 @@ func personal(ctx context.Context, s *core.Session, a []string, body json.RawMes
 		}
 		return map[string]any{"booking": b, "already_recorded": existing}, err
 	case "bookings":
-		return s.Bookings(ctx)
+		return listResult(s.Bookings(ctx))
 	case "reminders":
 		if len(a) != 3 {
 			return nil, cliError("usage: reminders BOOKING on|off")
@@ -406,9 +426,9 @@ func operatorError(err error) error {
 // publicError never forwards upstream text: only known sentinels pass.
 var cliPublicErrors = []error{
 	watches.ErrForbidden, watches.ErrInvalid, watches.ErrNotFound, watches.ErrStale,
-	watches.ErrVersionRequired, watches.ErrRateLimited, watches.ErrInactive, watches.ErrNoProbe,
+	watches.ErrVersionRequired, watches.ErrDoctorRulesRequired, watches.ErrRateLimited, watches.ErrInactive, watches.ErrNoProbe,
 	portal.ErrNoAccount, portal.ErrAuthentication, portal.ErrUnavailable, portal.ErrBrowserBusy,
-	portal.ErrUnsupported, portal.ErrSlotTaken, portal.ErrBookingInPortal, portal.ErrBookingNotSent,
+	portal.ErrPartialResults, portal.ErrUnsupported, portal.ErrSlotTaken, portal.ErrBookingInPortal, portal.ErrBookingNotSent,
 	portal.ErrBookingUnknown, delivery.ErrInvalidKind, delivery.ErrInvalidDestination,
 	core.ErrSlotNotFound, context.Canceled, context.DeadlineExceeded,
 }

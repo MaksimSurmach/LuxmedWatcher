@@ -221,6 +221,10 @@ func localBinding() Binding {
 	return Binding{Issuer: webauth.LocalIssuer, Subject: webauth.LocalSubject, Profile: localProfile}
 }
 
+func (cfg Config) webConfigured() bool {
+	return cfg.InterfaceModes["web"] != "disabled" && (cfg.LocalLogin || webauth.EnabledFromEnv())
+}
+
 func (cfg *Config) configureInterfaces() error {
 	for _, b := range cfg.Bindings {
 		if b.Issuer == webauth.LocalIssuer || b.Profile == localProfile {
@@ -239,7 +243,17 @@ func (cfg *Config) configureInterfaces() error {
 			return fmt.Errorf("%s must be on, off or disabled", env)
 		}
 	}
-	cfg.Origin = strings.TrimRight(envString("WATCHER_WEB_ORIGIN", cfg.MiniAppURL), "/")
+	// A deployment lock cannot be lifted at runtime. Ignore settings
+	// belonging to that adapter, including stale login configuration.
+	if cfg.InterfaceModes["mini"] == "disabled" {
+		cfg.MiniAppURL, cfg.MiniAppLink = "", ""
+	}
+	cfg.Origin = cfg.MiniAppURL
+	if cfg.InterfaceModes["web"] != "disabled" {
+		cfg.Origin = strings.TrimRight(envString("WATCHER_WEB_ORIGIN", cfg.MiniAppURL), "/")
+	} else if cfg.MiniAppURL == "" {
+		return nil
+	}
 	if cfg.MiniAppURL != "" && cfg.MiniAppURL != cfg.Origin {
 		return fmt.Errorf("WATCHER_WEB_ORIGIN and LUXMED_MINIAPP_URL must use one origin")
 	}

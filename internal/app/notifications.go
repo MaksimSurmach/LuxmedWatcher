@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 
@@ -27,6 +28,7 @@ type notificationStore interface {
 	ReconcileNotificationTargets(context.Context, map[[2]string]bool, map[string]bool) error
 	RegisterBrowserPush(ctx context.Context, userID int64, issuer, subject, address, sealed string) (int64, error)
 	BrowserPush(context.Context, delivery.Destination) (string, error)
+	ExpireBrowserPush(context.Context, delivery.Destination, string) error
 	DisconnectNotification(ctx context.Context, userID, id int64) error
 }
 
@@ -113,23 +115,28 @@ func registerNotifications(db notificationStore, cryptor *security.Cryptor, send
 		if err != nil {
 			return cfg, errors.New("cannot read WATCHER_PUSH_KEY_FILE")
 		}
-		sender, err := push.New(pem, contact, func(ctx context.Context, d delivery.Destination) (string, error) {
+		sender, err := push.New(pem, contact, func(ctx context.Context, d delivery.Destination) (push.Subscription, error) {
 			sealed, err := db.BrowserPush(ctx, d)
 			if errors.Is(err, sql.ErrNoRows) {
-				return "", delivery.ErrInvalidDestination
+				return push.Subscription{}, delivery.ErrInvalidDestination
 			}
 			if err != nil {
-				return "", err
+				return push.Subscription{}, err
 			}
 			raw, err := cryptor.Decrypt(sealed)
 			if err != nil {
-				return "", err
+				slog.ErrorContext(ctx, "Cannot decrypt Web Push subscription. Check the master key. Encrypted subscription retained.")
+				return push.Subscription{}, delivery.ErrInvalidDestination
 			}
 			endpoint, err := push.Endpoint(raw)
 			if err != nil || recipientRef(endpoint) != d.Address {
-				return "", delivery.ErrInvalidDestination
+				return push.Subscription{}, delivery.ErrInvalidDestination
 			}
-			return raw, nil
+			return push.Subscription{Raw: raw, OnGone: func(ctx context.Context) {
+				if err := db.ExpireBrowserPush(ctx, d, sealed); err != nil {
+					slog.ErrorContext(ctx, "Could not retire an expired Web Push subscription")
+				}
+			}}, nil
 		})
 		if err != nil {
 			return cfg, err

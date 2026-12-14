@@ -43,6 +43,7 @@ type DashboardConfig struct {
 	Ratings          *ratings.Service
 	Origin           string
 	BotID            int64
+	TelegramEnabled  func() bool // Bot polling is independent of Mini App authentication.
 	MinimumInterval  time.Duration
 	DefaultInterval  time.Duration
 	SyncAppMenu      func(context.Context, int64)
@@ -663,7 +664,7 @@ func dashboardResult(w http.ResponseWriter, value any, err error) {
 		reply(w, http.StatusBadRequest, nil)
 	case errors.Is(err, watches.ErrForbidden):
 		reply(w, http.StatusForbidden, nil)
-	case errors.Is(err, watches.ErrVersionRequired):
+	case errors.Is(err, watches.ErrVersionRequired), errors.Is(err, watches.ErrDoctorRulesRequired):
 		reply(w, http.StatusPreconditionRequired, nil)
 	case errors.Is(err, access.ErrCredentialsChanged), errors.Is(err, watches.ErrStale):
 		reply(w, http.StatusPreconditionFailed, nil)
@@ -727,12 +728,8 @@ func (d *dashboard) saveWatch(w http.ResponseWriter, r *http.Request, user domai
 			dashboardResult(w, nil, err)
 			return
 		}
-		if input.ConfigVersion <= 0 {
-			dashboardResult(w, nil, watches.ErrVersionRequired)
-			return
-		}
-		if input.ConfigVersion != previous.ConfigVersion {
-			dashboardResult(w, nil, watches.ErrStale)
+		if err := watches.CheckEdit(previous, input.ConfigVersion, input.DoctorRules); err != nil {
+			dashboardResult(w, nil, err)
 			return
 		}
 	}
@@ -751,11 +748,6 @@ func (d *dashboard) saveWatch(w http.ResponseWriter, r *http.Request, user domai
 	watch.CityID, watch.CityName = city.ID, city.Name
 	watch.ServiceID, watch.ServiceName = service.ID, service.Name
 	watch.DoctorMode, watch.FacilityMode = domain.DoctorModeAny, domain.FacilityModeAll
-	// Do not let an old client silently discard the doctor's restrictions.
-	if input.DoctorRules == nil && previous.DoctorRules.Active() {
-		reply(w, http.StatusPreconditionRequired, nil)
-		return
-	}
 	if input.DoctorID != 0 || watch.DoctorRules.Active() || len(input.FacilityIDs) != 0 {
 		if previous.CityID == city.ID && previous.ServiceID == service.ID &&
 			(previous.DoctorID == nil && input.DoctorID == 0 || previous.DoctorID != nil && *previous.DoctorID == input.DoctorID) &&
@@ -851,9 +843,6 @@ func (input watchInput) schedule(minimum time.Duration, now time.Time) (domain.W
 	}
 	if input.DoctorRules != nil {
 		watch.DoctorRules = *input.DoctorRules
-		if input.DoctorID != 0 && watch.DoctorRules.Active() {
-			return watch, false
-		}
 	}
 	watch.CheckIntervalSeconds = input.CheckMinutes * 60
 	if input.DateFrom != "" || input.DateTo != "" {
@@ -868,6 +857,9 @@ func (input watchInput) schedule(minimum time.Duration, now time.Time) (domain.W
 	// Validate the submitted IDs before making any portal calls. Only the
 	// resolved provider names and IDs are persisted below.
 	filters := watch
+	if input.DoctorID != 0 {
+		filters.DoctorID = &input.DoctorID
+	}
 	filters.CityID, filters.ServiceID, filters.FacilityIDs = input.CityID, input.ServiceID, input.FacilityIDs
 	return watch, watches.ValidFilters(filters, minimum, now)
 }

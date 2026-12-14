@@ -7,6 +7,7 @@
   "places.consent": "Share one location. Telegram receives it. Watcher uses it once and sends only public clinic addresses (%d) to GUGiK to find coordinates. /cancel to stop.",
   "places.distance_title": "Straight-line distance",
   "places.empty": "No upcoming slots with an address.",
+  "places.finish_login": "Finish signing in or use /cancel before sharing your location.",
   "places.expired": "Request expired. Try /places distance again.",
   "places.hint": "Send /places distance to compare straight-line distances.",
   "places.map": "Open map",
@@ -216,5 +217,6 @@
   "booking.sign_in": "Connect LUX MED and try again.",
   "booking.auto_off": "Auto-booking off · turn on",
   "booking.auto_on": "Auto-booking on · turn off",
+  "booking.auto_confirm": "Confirm auto-booking",
   "booking.auto_note": "Auto-booking takes the first matching available time, stops the search and enables reminders 24 and 2 hours before the visit."
 }

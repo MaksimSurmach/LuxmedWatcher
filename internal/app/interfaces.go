@@ -41,11 +41,11 @@ func newInterfaces(ctx context.Context, cfg Config, db interfaceStore, health *o
 		return nil, fmt.Errorf("read interface settings: %w", err)
 	}
 	i := &interfaces{ctx: ctx, db: db, health: health, states: map[string]*interfaceState{}}
-	if cfg.LocalLogin {
+	if cfg.LocalLogin && cfg.webConfigured() {
 		i.local = &webauth.Local{Origin: cfg.Origin}
 	}
 	for name, available := range map[string]bool{
-		"web":      cfg.LocalLogin || webauth.EnabledFromEnv(),
+		"web":      cfg.webConfigured(),
 		"mini":     cfg.MiniAppURL != "" && cfg.TelegramToken != "",
 		"telegram": cfg.TelegramToken != "",
 	} {
@@ -131,13 +131,15 @@ func (i *interfaces) Set(name string, enabled bool) error {
 	case "unavailable":
 		return fmt.Errorf("%s is not configured", name)
 	}
-	if (s.lifetime != nil) == enabled {
-		return nil
-	}
 	ctx, cancel := context.WithTimeout(i.ctx, 5*time.Second)
 	defer cancel()
 	if err := i.db.SaveInterfaceSetting(ctx, name, enabled); err != nil {
 		return fmt.Errorf("save %s state: %w", name, err)
+	}
+	// An explicit choice also overrides future defaults when it matches
+	// today's mode. Do not rotate sessions or interrupt polling in that case.
+	if (s.lifetime != nil) == enabled {
+		return nil
 	}
 	if enabled {
 		s.mode = "on"

@@ -13,6 +13,7 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/places"
+	"github.com/maksimsurmach/luxmed-watcher/watcher"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 )
 
@@ -62,6 +63,11 @@ func parsePlacesArgs(args string) (provider string, distance, ok bool) {
 // placesCommand handles /places, /places <provider> and /places distance [provider].
 func (b *Bot) placesCommand(ctx context.Context, user domain.User, msg *tgbotapi.Message) {
 	if msg == nil || !privateChat(msg.Chat, msg.From) || msg.From.ID != user.TelegramUserID || user.TelegramChatID != msg.Chat.ID || !user.IsActive() {
+		return
+	}
+	// A location must never be treated as a response to a credential prompt.
+	if state := b.getFlow(user.TelegramUserID); state != nil && state.receivesCredential("") {
+		b.send(user, b.catalog.T(user.Locale, "places.finish_login"), cancelKeyboard(b.catalog, user.Locale))
 		return
 	}
 	b.placeRequests.Delete(user.TelegramUserID)
@@ -157,7 +163,7 @@ func (b *Bot) clinicPlaces(ctx context.Context, user domain.User) ([]clinicPlace
 	if err != nil {
 		return nil, err
 	}
-	page, err := session.AvailableSlots(ctx, placeScanSlots, 0)
+	page, err := session.ListSlots(ctx, watcher.SlotQuery{Limit: placeScanSlots, SkipRatings: true})
 	if err != nil {
 		return nil, err
 	}

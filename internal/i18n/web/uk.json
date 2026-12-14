@@ -202,6 +202,7 @@
   "watches.autobook_enable": "Увімкнути автозапис",
   "watches.autobook_disable": "Вимкнути автозапис",
   "watches.autobook_title": "Увімкнути автозапис?",
+  "watches.autobook_after_save": "Після збереження автозапис можна ввімкнути в налаштуваннях пошуку.",
   "watches.autobook_note": "Автозапис бере перший доступний час, що відповідає пошуку, зупиняє пошук і вмикає нагадування за 24 години та за 2 години.",
   "watches.autobook_enabled": "Автозапис увімкнено",
   "watches.autobook_disabled": "Автозапис вимкнено",

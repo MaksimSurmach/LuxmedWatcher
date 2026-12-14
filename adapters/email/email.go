@@ -98,8 +98,20 @@ func (s *sender) Deliver(ctx context.Context, _ delivery.Destination, _ delivery
 		return beforeData(err)
 	}
 	body := "From: " + s.From + "\r\nTo: " + s.to + "\r\nDate: " + time.Now().UTC().Format(time.RFC1123Z) + "\r\nSubject: Watcher update\r\n\r\nOpen Watcher to view your update.\r\n"
-	// A missing final acknowledgement cannot safely be retried.
-	if _, err = data.Write([]byte(body)); err != nil || data.Close() != nil {
+	if _, err = data.Write([]byte(body)); err != nil {
+		return delivery.Result{Outcome: delivery.Unknown}
+	}
+	// Only an explicit negative reply to the end of DATA proves rejection.
+	// A lost acknowledgement could mean that the server accepted the mail.
+	if err := data.Close(); err != nil {
+		if reply, ok := errors.AsType[*textproto.Error](err); ok {
+			switch reply.Code / 100 {
+			case 4:
+				return delivery.Result{Outcome: delivery.ProvenUnsent, RetryAfter: time.Minute}
+			case 5:
+				return delivery.Result{Outcome: delivery.Rejected}
+			}
+		}
 		return delivery.Result{Outcome: delivery.Unknown}
 	}
 	return delivery.Result{Outcome: delivery.Accepted}

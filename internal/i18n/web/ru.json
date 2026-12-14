@@ -202,6 +202,7 @@
   "watches.autobook_enable": "Включить автозапись",
   "watches.autobook_disable": "Выключить автозапись",
   "watches.autobook_title": "Включить автозапись?",
+  "watches.autobook_after_save": "После сохранения автозапись можно включить в настройках поиска.",
   "watches.autobook_note": "Автозапись берёт первый подходящий доступный слот, останавливает поиск и включает напоминания за 24 часа и за 2 часа.",
   "watches.autobook_enabled": "Автозапись включена",
   "watches.autobook_disabled": "Автозапись выключена",

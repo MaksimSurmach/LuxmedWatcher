@@ -41,7 +41,7 @@ func allowsFlowCallback(state *flow, data string) bool {
 		return kind == flowWatchDays
 	case strings.HasPrefix(data, "interval:"):
 		return kind == flowWatchInterval
-	case strings.HasPrefix(data, "autobook:toggle:") || strings.HasPrefix(data, "confirm:"):
+	case strings.HasPrefix(data, "confirm:"):
 		return kind == flowWatchConfirm
 	default:
 		return true
@@ -226,20 +226,18 @@ func (b *Bot) previewWatch(ctx context.Context, user domain.User, state *flow, i
 		tgbotapi.NewInlineKeyboardButtonData(b.catalog.T(user.Locale, "button.confirm_watch"), "confirm:"+state.Confirmation),
 		tgbotapi.NewInlineKeyboardButtonData(b.catalog.T(user.Locale, "button.cancel"), "cancel"),
 	)}
-	if b.runner != nil {
-		key := "booking.auto_off"
-		if state.Watch.AutoBook {
-			key = "booking.auto_on"
-		}
-		summary += "\n\n" + b.catalog.T(user.Locale, "booking.auto_note")
-		rows = append([][]tgbotapi.InlineKeyboardButton{{tgbotapi.NewInlineKeyboardButtonData(
-			b.catalog.T(user.Locale, key), "autobook:toggle:"+state.Confirmation,
-		)}}, rows...)
-	}
 	if rating := b.cfg.Ratings.ForWatch(ctx, user, state.Watch); rating != nil {
 		rows = append([][]tgbotapi.InlineKeyboardButton{ratingButton(rating)}, rows...)
 	}
 	b.sendWatchStep(user, summary, tgbotapi.NewInlineKeyboardMarkup(rows...))
+}
+
+func displayIDs(ids []int) string {
+	names := make([]string, len(ids))
+	for i, id := range ids {
+		names[i] = "#" + strconv.Itoa(id)
+	}
+	return strings.Join(names, ", ")
 }
 
 func (b *Bot) watchSummary(user domain.User, watch domain.Watch) string {
@@ -248,22 +246,32 @@ func (b *Bot) watchSummary(user domain.User, watch domain.Watch) string {
 	rules := watch.DoctorRules
 	if rules.Active() {
 		var labels []string
+		if !rules.OnlyFavorites {
+			labels = append(labels, tr("button.any_doctor"))
+		}
 		if len(rules.Favorites) > 0 {
 			key := "places.favorites"
 			if rules.OnlyFavorites {
 				key = "places.only"
 			}
-			labels = append(labels, tr(key, len(rules.Favorites)))
+			labels = append(labels, tr(key, len(rules.Favorites))+" "+displayIDs(rules.Favorites))
 		}
 		if len(rules.Excluded) > 0 {
-			labels = append(labels, tr("places.excluded", len(rules.Excluded)))
+			labels = append(labels, tr("places.excluded", len(rules.Excluded))+" "+displayIDs(rules.Excluded))
 		}
 		doctor = strings.Join(labels, ", ")
+	}
+	if doctor == "" && watch.DoctorID != nil {
+		doctor = "#" + strconv.Itoa(*watch.DoctorID)
 	}
 	if doctor == "" {
 		doctor = tr("button.any_doctor")
 	}
 	facilities := strings.Join(watch.FacilityNames, ", ")
+	if len(watch.FacilityIDs) > 0 && (len(watch.FacilityNames) != len(watch.FacilityIDs) ||
+		slices.Contains(watch.FacilityNames, "") || truncateMessage(facilities, 400) != facilities) {
+		facilities = displayIDs(watch.FacilityIDs)
+	}
 	if facilities == "" {
 		facilities = tr("button.all_places_in_city")
 	}
@@ -279,16 +287,20 @@ func (b *Bot) watchSummary(user domain.User, watch domain.Watch) string {
 		}
 		if window.Weekday != 0 {
 			weekdays := strings.Split(tr("calendar.weekdays"), ",")
-			var names []string
+			var names, periods []string
 			for _, window := range watch.TimeWindows {
 				if window.Weekday > 0 && window.Weekday <= len(weekdays) {
 					names = append(names, weekdays[window.Weekday-1])
+					periods = append(periods, weekdays[window.Weekday-1]+" "+window.From+"–"+window.To)
 				}
 			}
 			days = strings.Join(names, ", ")
+			if slices.ContainsFunc(watch.TimeWindows, func(w domain.TimeWindow) bool { return w.From != window.From || w.To != window.To }) {
+				hours = strings.Join(periods, ", ")
+			}
 		}
 	}
-	return tr("flow.watch.preview", watch.ServiceName, watch.CityName, doctor, truncateMessage(facilities, 400), dates, days, hours, b.intervalText(user.Locale, watch.CheckIntervalSeconds))
+	return tr("flow.watch.preview", watch.ServiceName, watch.CityName, doctor, facilities, dates, days, hours, b.intervalText(user.Locale, watch.CheckIntervalSeconds))
 }
 
 func (b *Bot) watchService() watches.Service {
@@ -312,9 +324,6 @@ func (b *Bot) finishWatch(ctx context.Context, user domain.User, token string) {
 		return
 	}
 	service := b.watchService()
-	// The draft toggle authorizes this exact version only. A successful
-	// filter write starts disarmed, including edits to an armed search.
-	consent := watch.AutoBook && b.runner != nil
 	watch.AutoBook = false
 	key := "flow.watch.created"
 	var err error
@@ -329,18 +338,32 @@ func (b *Bot) finishWatch(ctx context.Context, user domain.User, token string) {
 		return
 	}
 	b.clearFlow(user.TelegramUserID)
-	if consent {
-		if err := service.SetAutoBook(ctx, user, watch.ID, watch.ConfigVersion+1, true); err != nil {
-			b.send(user, b.catalog.T(user.Locale, "watch.step_expired"), mainKeyboard(b.catalog, user.Locale))
-			return
-		}
+	watch.ConfigVersion++
+	markup := mainKeyboard(b.catalog, user.Locale)
+	markup.InlineKeyboard = append([][]tgbotapi.InlineKeyboardButton{{autoBookingButton(b.catalog, user.Locale, watch)}}, markup.InlineKeyboard...)
+	b.send(user, b.catalog.T(user.Locale, key), markup)
+}
+
+// Only this private chat can confirm the saved version shown in the prompt.
+func (b *Bot) confirmAutoBooking(user domain.User, watch domain.Watch) {
+	summary := b.watchSummary(user, watch)
+	text := summary + "\n\n" + b.catalog.T(user.Locale, "booking.auto_note")
+	if len(truncateMessage(text, 4000)) != len(text) {
+		b.send(user, b.catalog.T(user.Locale, "errors.generic"), nil)
+		return
 	}
-	b.sendWatchStep(user, b.catalog.T(user.Locale, key), mainKeyboard(b.catalog, user.Locale))
+	callback := statusAction("enable", watch.ID, watch.ConfigVersion) + "." + randomCode()[:12]
+	if b.send(user, text, tgbotapi.NewInlineKeyboardMarkup(tgbotapi.NewInlineKeyboardRow(
+		tgbotapi.NewInlineKeyboardButtonData(b.catalog.T(user.Locale, "booking.auto_confirm"), callback),
+		tgbotapi.NewInlineKeyboardButtonData(b.catalog.T(user.Locale, "button.cancel"), "cancel"),
+	))) {
+		b.autoPrompts.Store(user.TelegramUserID, callback)
+	}
 }
 
 func (b *Bot) editWatch(ctx context.Context, user domain.User, watch domain.Watch) {
 	// The single-doctor chat wizard cannot edit a list without losing restrictions.
-	if watch.DoctorRules.Active() {
+	if watches.CheckEdit(watch, watch.ConfigVersion, nil) != nil {
 		b.send(user, b.catalog.T(user.Locale, "places.edit_lists"), mainKeyboard(b.catalog, user.Locale))
 		return
 	}

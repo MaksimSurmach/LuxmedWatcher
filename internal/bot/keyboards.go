@@ -92,12 +92,21 @@ func statusAction(action string, id, version int64) string {
 	return fmt.Sprintf("watch:%s:%d:%s", action, id, strconv.FormatInt(version, 36))
 }
 
+func autoBookingButton(c *i18n.Catalog, locale string, watch domain.Watch) tgbotapi.InlineKeyboardButton {
+	key := "booking.auto_off"
+	if watch.AutoBook {
+		key = "booking.auto_on"
+	}
+	return tgbotapi.NewInlineKeyboardButtonData(c.T(locale, key), statusAction("auto", watch.ID, watch.ConfigVersion))
+}
+
 func watchKeyboard(c *i18n.Catalog, locale string, watch domain.Watch) tgbotapi.InlineKeyboardMarkup {
 	statusButton := tgbotapi.NewInlineKeyboardButtonData(c.T(locale, "button.pause"), statusAction("pause", watch.ID, watch.ConfigVersion))
 	if watch.Status == domain.WatchStatusPaused {
 		statusButton = tgbotapi.NewInlineKeyboardButtonData(c.T(locale, "button.resume"), statusAction("resume", watch.ID, watch.ConfigVersion))
 	}
 	return tgbotapi.NewInlineKeyboardMarkup(
+		tgbotapi.NewInlineKeyboardRow(autoBookingButton(c, locale, watch)),
 		tgbotapi.NewInlineKeyboardRow(statusButton, tgbotapi.NewInlineKeyboardButtonData(c.T(locale, "button.check_now"), fmt.Sprintf("watch:check:%d", watch.ID))),
 		tgbotapi.NewInlineKeyboardRow(
 			tgbotapi.NewInlineKeyboardButtonData(c.T(locale, "button.history"), fmt.Sprintf("watch:history:%d", watch.ID)),

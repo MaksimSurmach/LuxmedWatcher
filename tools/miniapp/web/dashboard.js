@@ -606,6 +606,15 @@ function watchSheet(watch, opener) {
   dialog.showModal();
 }
 
+function doctorLists(favorites, excluded, onlyFavorites, names) {
+  return [[favorites, onlyFavorites ? 'doctor.only' : 'doctor.favorites'], [excluded, 'doctor.excluded']]
+    .map(([ids, label]) => {
+      const entries = Array.from(ids ?? [], id => names?.get(id) || '#' + id);
+      return entries.length ? t(label) + ' (' + entries.length + ') · ' + entries.join(', ') : '';
+    })
+    .filter(Boolean).join(' · ');
+}
+
 // Auto-booking acts on the user's behalf, so it needs an explicit confirmation of what it will do.
 function autoBookDialog(button, watch) {
   const dialog = document.querySelector('#booking');
@@ -615,8 +624,18 @@ function autoBookDialog(button, watch) {
   dialog.querySelector('h2').textContent = t('watches.autobook_title');
   // Use the settings layout for conditions. Only a specific time needs large numerals.
   dialog.querySelector('dl').className = 'sheet-facts';
-  dialog.querySelector('dl').innerHTML = [[t('editor.service'), watch.ServiceName || watch.Name], [t('schedule.conditions'), conditions(watch)]]
-    .map(([name, value]) => `<div><dt>${escape(name)}</dt><dd>${escape(value)}</dd></div>`).join('');
+  const { DoctorName, DoctorID, DoctorRules, FacilityIDs, FacilityNames, ...schedule } = watch;
+  const rules = doctorLists(DoctorRules?.Favorites, DoctorRules?.Excluded, DoctorRules?.OnlyFavorites);
+  const doctor = DoctorID ? DoctorName || '#' + DoctorID : DoctorRules?.OnlyFavorites ? '' : t('editor.any_doctor');
+  const clinics = FacilityIDs?.length ? FacilityIDs.map((id, i) => FacilityNames?.[i] || '#' + id).join(', ') : t('editor.all_clinics');
+  const facts = [
+    ['editor.service', watch.ServiceName || watch.Name],
+    ['schedule.conditions', conditions(schedule)],
+    ['editor.doctor', [doctor, rules].filter(Boolean).join(' · ')],
+    ['editor.clinics', clinics],
+  ];
+  dialog.querySelector('dl').innerHTML = facts.map(([key, value]) =>
+    `<div><dt>${text(key)}</dt><dd>${escape(value)}</dd></div>`).join('');
   const note = dialog.querySelector('#booking-note');
   note.className = 'muted note';
   note.removeAttribute('role');
@@ -1278,13 +1297,7 @@ async function editor(watch, focusPicks = false) {
   let excluded = new Set(watch?.DoctorRules?.Excluded);
   let onlyFavorites = Boolean(watch?.DoctorRules?.OnlyFavorites);
   const doctorNames = new Map();
-  function ruleSummary() {
-    return [[favorites, onlyFavorites ? 'doctor.only' : 'doctor.favorites'], [excluded, 'doctor.excluded']]
-      .filter(([ids]) => ids.size)
-      .map(([ids, label]) => t(label) + ' (' + ids.size + ')' +
-        ([...ids].every(id => doctorNames.has(id)) ? ' · ' + [...ids].map(id => doctorNames.get(id)).join(', ') : ''))
-      .join(' · ');
-  }
+  const ruleSummary = () => doctorLists(favorites, excluded, onlyFavorites, doctorNames);
   let facilities = new Set(watch?.FacilityIDs);
   const existingHours = new Map((watch?.TimeWindows ?? []).map((window) => [window.weekday, window]));
   const presetDays = ['14', '30', '90'];
@@ -1337,8 +1350,7 @@ async function editor(watch, focusPicks = false) {
     <section class="step" data-step="3" hidden>
       <h2 tabindex="-1" id="summary-heading">${text('editor.summary')}</h2>
       <dl id="summary" class="summary"></dl>
-      ${state.Booking ? `<label class="option"><input type="checkbox" name="autoBook" aria-describedby="auto-book-note">${text('watches.autobook_enable')}</label>
-        <p class="muted" id="auto-book-note">${text('watches.autobook_note')}</p>` : ''}
+      ${state.Booking ? `<p class="muted">${text('watches.autobook_after_save')}</p>` : ''}
       <div class="advanced" id="advanced" hidden>
         <div class="stack">
           <button type="button" class="secondary" id="providers">${text('editor.choose_providers')}</button>
@@ -1806,18 +1818,6 @@ async function editor(watch, focusPicks = false) {
           DoctorRules: { Favorites: [...favorites], Excluded: [...excluded], OnlyFavorites: onlyFavorites },
           FacilityIDs: [...facilities], DateFrom: range ? fields.from.value : '', DateTo: range ? fields.to.value : '',
           NextDays: range ? 0 : Number(fields.days.value), TimeWindows: windows, CheckMinutes: Number(fields.minutes.value) });
-        if (fields.autoBook?.checked) {
-          try {
-            await api('autobook', { ID: saved.ID, ConfigVersion: saved.ConfigVersion, Enabled: true });
-          } catch (failure) {
-            // The search was already saved. Avoid creating a duplicate if the
-            // separate consent request lost a race or the response was lost.
-            selectWatch(saved.ID);
-            await switchTab('searches');
-            flash(errorText(failure));
-            return;
-          }
-        }
         selectWatch(saved.ID);
       } catch (failure) {
         return recoverConflict(failure);

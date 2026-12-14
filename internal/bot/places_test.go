@@ -68,3 +68,37 @@ func TestPrivateLocationRequiresOneTimeRequestAndVisibleSlot(t *testing.T) {
 		t.Fatal("map should show only destination without preview")
 	}
 }
+
+func TestPlacesAndPasswordPromptsAreExclusive(t *testing.T) {
+	ctx := t.Context()
+	b := testBot(t)
+	user := createUser(t, b, 17, model.UserStatusActive)
+	engine, err := watcher.Open(ctx, b.testDB(), watcher.Config{MasterKey: make([]byte, 32), MinimumInterval: time.Minute})
+	requireNoError(t, err)
+	defer engine.Close()
+	b.cfg.Engine = engine
+	id, err := b.db.CreateWatch(ctx, model.Watch{UserID: user.ID, CityID: 1, ServiceID: 1, NextDays: 10, CheckIntervalSeconds: 300})
+	requireNoError(t, err)
+	_, _, err = b.testDB().UpsertAppointmentHistory(ctx, id, model.Appointment{Fingerprint: "clinic", Address: "Street 12", DateTime: time.Now().Add(time.Hour)})
+	requireNoError(t, err)
+	send := func(command string) {
+		b.handleUpdate(ctx, tgbotapi.Update{Message: &tgbotapi.Message{
+			Chat: &tgbotapi.Chat{ID: 17, Type: "private"}, From: &tgbotapi.User{ID: 17}, Text: command,
+			Entities: []tgbotapi.MessageEntity{{Type: "bot_command", Length: len(strings.Fields(command)[0])}},
+		}})
+	}
+	send("/connect")
+	send("/places distance")
+	if _, ok := b.placeRequests.Load(user.TelegramUserID); ok {
+		t.Fatal("bot asked for location during login")
+	}
+	send("/cancel")
+	send("/places distance")
+	if _, ok := b.placeRequests.Load(user.TelegramUserID); !ok {
+		t.Fatal("location unavailable after cancellation")
+	}
+	b.handleAction(ctx, user.TelegramUserID, "connect:password", nil)
+	if _, ok := b.placeRequests.Load(user.TelegramUserID); ok {
+		t.Fatal("stale location request survived a password prompt")
+	}
+}

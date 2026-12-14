@@ -7,6 +7,7 @@
   "places.consent": "Udostępnij lokalizację jednorazowo. Telegram ją otrzyma. Watcher użyje jej tylko raz i wyśle do GUGiK wyłącznie publiczne adresy placówek (%d). Anuluj przez /cancel.",
   "places.distance_title": "Odległość w linii prostej",
   "places.empty": "Brak nadchodzących terminów z adresem.",
+  "places.finish_login": "Zakończ logowanie lub wyślij /cancel przed udostępnieniem lokalizacji.",
   "places.expired": "Prośba wygasła. Wyślij /places distance ponownie.",
   "places.hint": "Wyślij /places distance, aby porównać odległości w linii prostej.",
   "places.map": "Otwórz mapę",
@@ -216,5 +217,6 @@
   "booking.sign_in": "Połącz LUX MED i spróbuj ponownie.",
   "booking.auto_off": "Automatyczna rezerwacja wyłączona · włącz",
   "booking.auto_on": "Automatyczna rezerwacja włączona · wyłącz",
+  "booking.auto_confirm": "Potwierdź automatyczną rezerwację",
   "booking.auto_note": "Automatyczna rezerwacja wybiera pierwszy pasujący dostępny termin, zatrzymuje wyszukiwanie i włącza przypomnienia 24 i 2 godziny przed wizytą."
 }

@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/watcher/access"
@@ -19,6 +20,10 @@ type Commands interface {
 	WithLuxMedClient(context.Context, model.User, func(portal.Client) error) error
 	ResumeLuxMedReconnectDelivery(context.Context, int64) error
 }
+
+// ErrTelegramDisabled is returned only when the transport refuses a request
+// before handing it to the HTTP client. Cancellation alone is ambiguous.
+var ErrTelegramDisabled = errors.New("Telegram disabled before sending")
 
 type Sender struct{ bot *Bot }
 

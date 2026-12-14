@@ -102,3 +102,34 @@ func TestTelegramInterfaceControlRequiresPrivatePrimaryAdmin(t *testing.T) {
 		t.Fatal(modes.commands)
 	}
 }
+
+func TestPasswordOnlyMiniUsesSettingsForLoginAndReconnect(t *testing.T) {
+	messages := make(chan string, 8)
+	b := testBotWithTelegram(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/sendMessage") {
+			messages <- r.FormValue("reply_markup")
+		}
+		fmt.Fprint(w, `{"ok":true,"result":{"message_id":19}}`)
+	})
+	owner := createUser(t, b, 61, domain.UserStatusActive)
+	mini, err := viewer.New("https://app.example", unusedTicket)
+	requireNoError(t, err)
+	b.cfg.MiniApp = mini
+	b.handleCommand(t.Context(), owner, nil, "connect")
+	b.handleAction(t.Context(), owner.TelegramUserID, "account", nil)
+	requireNoError(t, b.NotifyLuxMedReconnect(t.Context(), owner))
+	if b.getFlow(owner.TelegramUserID) != nil || len(messages) != 3 {
+		t.Fatal("Mini App available but a login prompt was missing or started in chat")
+	}
+	for len(messages) > 0 {
+		markup := <-messages
+		if !strings.Contains(markup, "web_app") || !strings.Contains(markup, "tab=settings") {
+			t.Fatal("expected Mini App settings")
+		}
+	}
+	b.cfg.MiniApp = nil
+	b.showConnect(t.Context(), owner)
+	if state := b.getFlow(owner.TelegramUserID); state == nil || state.Kind != flowAccountLogin {
+		t.Fatal("missing chat-only fallback")
+	}
+}

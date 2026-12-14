@@ -304,7 +304,7 @@ test('Auto-booking consent names the exact search conditions', async t => {
   assert.match(shown, /Echo/);
   assert.match(shown, /Warszawa · .*14/);
   assert.equal(calls.some(c => c.action === 'autobook'), false);
-  assert.equal(await dialog.locator('.sheet-facts dd').count(), 2);
+  assert.equal(await dialog.locator('.sheet-facts dd').count(), 4);
   await page.keyboard.press('Escape');
   await page.locator('[data-slot="1"]').click();
   await dialog.locator('.booking-facts').waitFor();
@@ -683,4 +683,45 @@ test('Clinic location is opt-in and doctor restrictions survive a versioned edit
   const saved = calls.find(c => c.action === 'watch').payload;
   assert.equal(saved.ConfigVersion, 3);
   assert.deepEqual(saved.DoctorRules, { Favorites: [7], Excluded: [8], OnlyFavorites: true });
+});
+
+for (const telegram of [false, true]) test('Auto-booking needs the saved doctor filters and version in ' + (telegram ? 'Mini App' : 'Web'), async t => {
+  const { page, open, handlers, calls } = await setup(t, { telegram });
+  const load = handlers.load;
+  let saved;
+  handlers.load = () => {
+    const data = load();
+    Object.assign(data.Watches[0], saved ?? { AutoBook: true, DoctorRules: { Favorites: [7], OnlyFavorites: true } });
+    return { ...data, MinimumMinutes: 2, DefaultMinutes: 10 };
+  };
+  handlers.providers = () => ({ Doctors: [{ ID: 7, LastName: 'A' }, { ID: 8, LastName: 'B' }], Facilities: [] });
+  handlers.watch = payload => {
+    saved = { DoctorRules: payload.DoctorRules, AutoBook: false, ConfigVersion: 4 };
+    return { ID: 4, ConfigVersion: 4 };
+  };
+  handlers.schedule = () => schedule([appointment], { ConfigVersion: saved?.ConfigVersion ?? 3 });
+  handlers.autobook = () => 204;
+  await open();
+  await page.locator('[data-settings]').click();
+  await page.locator('.watch-sheet [data-edit]').click();
+  assert.equal(await page.locator('.wizard [name=autoBook]').count(), 0);
+  await page.locator('[data-goto=doctor]').click();
+  await page.locator('[data-selected] button').click();
+  await page.locator('select[name=doctor]').selectOption('8');
+  await page.locator('[data-exclude]').click();
+  await page.locator('#save').click();
+  await page.locator('.wizard').waitFor({ state: 'detached' });
+  assert.equal(calls.find(c => c.action === 'watch').payload.AutoBook, undefined);
+  const review = async () => {
+    await page.locator('[data-settings]').click();
+    await page.locator('.watch-sheet [data-autobook]').click();
+    const dialog = page.locator('#booking[open]');
+    assert.match(await dialog.innerText(), /Excluded.*#8/);
+  };
+  await review();
+  await page.locator('#booking-cancel').click();
+  await review();
+  assert.equal(calls.some(c => c.action === 'autobook'), false);
+  await Promise.all([page.waitForRequest('**/api/dashboard/autobook'), page.locator('#booking-open').click()]);
+  assert.deepEqual(calls.filter(c => c.action === 'autobook').map(c => c.payload), [{ ID: 4, ConfigVersion: 4, Enabled: true }]);
 });

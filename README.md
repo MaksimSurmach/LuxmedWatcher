@@ -19,7 +19,7 @@ Open [the dashboard](http://127.0.0.1:8080/app) and enter the one-time code. Con
 - [Clinic maps, one-time location and doctor filters](docs/PLACES.md)
 - [Web Push, email, calendar export and chat channels](docs/NOTIFICATIONS.md)
 
-Only a complete search may trigger automatic booking. A partial response can show available times while the watcher waits for a complete check.
+Only a complete scheduled search may trigger automatic booking. Manual checks from any interface refresh availability without booking. For searches with automatic booking enabled, a partial response can show times while notifications wait for a complete scheduled check. If results remain partial, narrow the date range or select fewer clinics.
 
 ## Run with Telegram
 

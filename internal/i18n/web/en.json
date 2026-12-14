@@ -202,6 +202,7 @@
   "watches.autobook_enable": "Turn on auto-booking",
   "watches.autobook_disable": "Turn off auto-booking",
   "watches.autobook_title": "Turn on auto-booking?",
+  "watches.autobook_after_save": "Save first. You can turn on auto-booking in search settings.",
   "watches.autobook_note": "Auto-booking takes the first matching available time, stops the search and enables reminders 24 and 2 hours before the visit.",
   "watches.autobook_enabled": "Auto-booking is on",
   "watches.autobook_disabled": "Auto-booking is off",

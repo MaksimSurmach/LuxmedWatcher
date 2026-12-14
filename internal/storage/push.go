@@ -28,6 +28,33 @@ func (db *DB) BrowserPush(ctx context.Context, d delivery.Destination) (string, 
 	return encrypted, err
 }
 
+// ExpireBrowserPush handles a provider's 410 after network I/O. Lock the
+// destination first, as registration does, then compare the exact ciphertext
+// in a fresh snapshot so a concurrent re-enrollment always survives.
+func (db *DB) ExpireBrowserPush(ctx context.Context, d delivery.Destination, sealed string) error {
+	tx, err := db.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := db.lockDestination(ctx, tx, d.ID); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `DELETE FROM browser_push WHERE destination_id=$1 AND subscription=$2
+ AND EXISTS (SELECT 1 FROM destinations WHERE id=$1 AND user_id=$3 AND address=$4
+ AND channel='webpush' AND instance='browser' AND enabled)`, d.ID, sealed, d.UserID, d.Address)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	if err := requireOneRow(tx.ExecContext(ctx, "UPDATE destinations SET enabled=FALSE, revision=revision+1 WHERE id=$1", d.ID)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // DisconnectNotification is narrower than RevokeDestination: only user-created
 // routes of the bundled dashboard are eligible. Device credentials are erased.
 func (db *DB) DisconnectNotification(ctx context.Context, userID, id int64) error {

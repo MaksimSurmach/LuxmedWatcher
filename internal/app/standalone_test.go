@@ -36,9 +36,6 @@ func TestStandaloneWebAndCLI(t *testing.T) {
 	}
 	defer os.RemoveAll(dir)
 	t.Setenv("HOME", dir)
-	for _, name := range []string{"WATCHER_RECIPIENTS", "WATCHER_PUSH_CONTACT", "WATCHER_PUSH_KEY_FILE", "WATCHER_TELEGRAM"} {
-		t.Setenv(name, "")
-	}
 	t.Setenv("WATCHER_RECIPIENTS", `[{"issuer":"watcher:local","subject":"owner","channel":"slack","url":"https://slack.invalid/test"}]`)
 	t.Setenv("XDG_CACHE_HOME", dir)
 	t.Setenv("DATABASE_PATH", filepath.Join(dir, "watcher.sqlite"))
@@ -124,6 +121,12 @@ func TestStandaloneWebAndCLI(t *testing.T) {
 		if res.StatusCode != status {
 			t.Fatalf("%s returned %d, want %d", path, res.StatusCode, status)
 		}
+		if path == "/api/dashboard/channels" {
+			var channels struct{ TelegramEnabled *bool }
+			if json.NewDecoder(res.Body).Decode(&channels) != nil || channels.TelegramEnabled == nil || *channels.TelegramEnabled {
+				t.Error("disabled polling must not offer Telegram linking")
+			}
+		}
 		var data struct{ Binding string }
 		if path == "/api/dashboard/web/session" && status == 200 {
 			if json.NewDecoder(res.Body).Decode(&data) != nil || data.Binding == "" {
@@ -150,6 +153,11 @@ func TestStandaloneWebAndCLI(t *testing.T) {
 	request(web+"login", login.Code, cfg.Origin, "", 401)
 	binding := request(web+"session", "{}", cfg.Origin, "", 200)
 	request("/api/dashboard/load", "{}", cfg.Origin, binding, 200)
+	for _, command := range []string{"watches list", "channels list", "bookings"} {
+		if got := strings.TrimSpace(call(strings.Fields(command)...)); got != "[]" {
+			t.Errorf("%s returned %q on a new account", command, got)
+		}
+	}
 	call("web", "off")
 	request("/app", "", "", "", 404)
 	request("/api/dashboard/load", "{}", cfg.Origin, binding, 404)
@@ -159,8 +167,13 @@ func TestStandaloneWebAndCLI(t *testing.T) {
 		t.Fatal("missing connected destination")
 	}
 	call("channels", "disconnect", target)
-	input := `{"Name":"example","CityID":1,"ServiceID":2,"NextDays":7,"CheckIntervalSeconds":600,"DoctorRules":{"Favorites":[7],"OnlyFavorites":true}}`
+	const filters = `{"Name":"example","CityID":1,"ServiceID":2,"NextDays":7,"CheckIntervalSeconds":600`
+	input := filters + `,"DoctorRules":{"Favorites":[7],"OnlyFavorites":true}}`
 	var out, diagnostic strings.Builder
+	if RunCLI([]string{"watches", "create"}, strings.NewReader(filters+`,"AutoBook":true}`), io.Discard, &diagnostic) == 0 || !strings.Contains(diagnostic.String(), "--consent") {
+		t.Fatal("filter JSON cannot authorize automatic booking")
+	}
+	diagnostic.Reset()
 	if RunCLI([]string{"watches", "create"}, strings.NewReader(input), &out, &diagnostic) != 0 {
 		t.Fatal(diagnostic.String())
 	}
@@ -177,12 +190,26 @@ func TestStandaloneWebAndCLI(t *testing.T) {
 			t.Errorf("expected actionable error for %v", args)
 		}
 	}
-	call("watches", "pause", "1", "1")
+	// A legacy client cannot silently turn "only favorites" into "any doctor".
+	edit := func(rules string) int {
+		diagnostic.Reset()
+		body := filters + rules + "}"
+		return RunCLI([]string{"watches", "edit", "1", "1"}, strings.NewReader(body), io.Discard, &diagnostic)
+	}
+	if edit("") == 0 || !strings.Contains(diagnostic.String(), "DoctorRules") {
+		t.Fatal("omitted doctor rules should require an explicit choice")
+	}
+	if edit(`,"DoctorRules":{}`) != 0 {
+		t.Fatal(diagnostic.String())
+	}
+	call("watches", "pause", "1", "2")
 	call("web", "on")
 	request(web+"session", "{}", cfg.Origin, "", 401)
 	call("web", "off")
 	stop()
 	stop = nil
+	cfg.TelegramToken = "42:unused"
+	cfg.InterfaceModes["telegram"] = "off"
 	stop = run()
 	if !strings.Contains(call("watches", "list"), "paused") {
 		t.Fatal("paused search lost on restart")
@@ -190,6 +217,15 @@ func TestStandaloneWebAndCLI(t *testing.T) {
 	request("/app", "", "", "", 404)
 	call("web", "on")
 	request("/app", "", "", "", 200)
+	// A token is also used for Mini App auth. It is not proof that the
+	// bot can accept a link command.
+	if json.Unmarshal([]byte(call("code")), &login) != nil {
+		t.Fatal("missing code")
+	}
+	request(web+"login", login.Code, cfg.Origin, "", 204)
+	binding = request(web+"session", "{}", cfg.Origin, "", 200)
+	request("/api/dashboard/channels", "{}", cfg.Origin, binding, 200)
+	request("/api/dashboard/link-telegram", `{"TelegramID":"12345"}`, cfg.Origin, binding, 403)
 	// One public port, independent gates. Polling stays disabled during the test.
 	stop()
 	stop = nil
@@ -202,6 +238,13 @@ func TestStandaloneWebAndCLI(t *testing.T) {
 	}
 	cfg = public
 	stop = run()
+	// Pin the current default. After a restart a changed initial value
+	// must not override this explicit choice.
+	call("mini", "on")
+	stop()
+	stop = nil
+	cfg.InterfaceModes["mini"] = "off"
+	stop = run()
 	call("web", "off")
 	request("/mini", "", "", "", 200)
 	request("/app", "", "", "", 404)
@@ -211,4 +254,25 @@ func TestStandaloneWebAndCLI(t *testing.T) {
 	request("/mini", "", "", "", 404)
 	request("/app", "", "", "", 200)
 	request("/api/dashboard/auth", "{}", cfg.Origin, "", 404)
+	stop()
+	stop = nil
+
+	// Deployment locks ignore credentials belonging only to disabled adapters.
+	t.Setenv("WATCHER_WEB", "disabled")
+	t.Setenv("WATCHER_MINIAPP", "disabled")
+	t.Setenv("LUXMED_WEB_OIDC_ISSUER", "https://example.invalid")
+	t.Setenv("LUXMED_MINIAPP_URL", "unused")
+	t.Setenv("LUXMED_MINIAPP_LINK", "unused")
+	t.Setenv("TELEGRAM_BOT_TOKEN", "")
+	t.Setenv("WATCHER_RECIPIENTS", "")
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop = run()
+	request("/app", "", "", "", 404)
+	request("/mini", "", "", "", 404)
+	if !strings.Contains(call("watches", "list"), "paused") || strings.TrimSpace(call("channels", "available")) != "[]" {
+		t.Fatal("local CLI must work independently")
+	}
 }

@@ -179,3 +179,38 @@ test('Connect a verified target, disconnect it and download only confirmed calen
   assert.ok(ics.includes('DESCRIPTION:line\\nBEGIN:VEVENT\r\n'));
   assert.ok(ics.split('\r\n').every(line => Buffer.byteLength(line) <= 75));
 });
+
+test('Web Push offers to reconnect a lost browser subscription without prompting on load', async t => {
+  const { page, channels, handlers } = await dashboardPage(t);
+  channels.pushKey = 'AQID';
+  channels.destinations.push({ id: 8, channel: 'webpush', instance: 'browser', enabled: { day: true } });
+  await page.addInitScript(() => {
+    localStorage.setItem('watcher.push.destination', '8');
+    window.prompts = 0;
+    Notification.requestPermission = async () => { window.prompts++; return 'granted'; };
+    let subscription = null;
+    const registration = { pushManager: {
+      getSubscription: async () => subscription,
+      subscribe: async () => subscription = {
+        toJSON: () => ({ endpoint: 'fixture', keys: {} }),
+        options: { applicationServerKey: new Uint8Array([1, 2, 3]).buffer },
+      },
+    } };
+    Object.defineProperty(navigator, 'serviceWorker', { value: {
+      getRegistration: async () => registration, register: async () => registration, ready: Promise.resolve(registration),
+    } });
+  });
+  handlers['connect-notification'] = ({ channel, subscription }) => {
+    assert.equal(channel, 'webpush');
+    assert.equal(subscription.endpoint, 'fixture');
+    return { id: 8 };
+  };
+  await page.goto('https://watcher.test/app?tab=notifications');
+  const enable = page.getByRole('button', { name: words.en['channels.push'], exact: true });
+  await enable.waitFor();
+  assert.equal(await page.evaluate(() => window.prompts), 0);
+  await enable.click();
+  await page.locator('#channel-8-day').waitFor();
+  await enable.waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => window.prompts), 1);
+});

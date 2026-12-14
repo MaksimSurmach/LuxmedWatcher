@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -8,16 +9,23 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/maksimsurmach/luxmed-watcher/internal/bot"
+	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/internal/storage"
 	"github.com/maksimsurmach/luxmed-watcher/internal/webauth"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/delivery"
+	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 )
 
 func TestOwnerOptsInAndRevokesNotificationTargets(t *testing.T) {
@@ -90,6 +98,19 @@ func TestOwnerOptsInAndRevokesNotificationTargets(t *testing.T) {
 	if raw != sub || strings.Contains(sealed, endpoint) {
 		t.Fatal("subscription storage")
 	}
+	// A lost master key is not a transient lookup error. Preserve the subscription for recovery.
+	wrongKey, err := security.NewCryptor([]byte(strings.Repeat("x", 32)))
+	must(err)
+	wrongSenders := map[delivery.Route]delivery.Sender{}
+	_, err = registerNotifications(db, wrongKey, wrongSenders)
+	must(err)
+	route := delivery.Route{Channel: "webpush", Instance: "browser"}
+	if got := wrongSenders[route].Deliver(ctx, dest, delivery.Message{}); got.Outcome != delivery.Rejected {
+		t.Errorf("decryption failure must be terminal, got %s", got.Outcome)
+	}
+	if stillSealed, err := db.BrowserPush(ctx, dest); err != nil || stillSealed != sealed {
+		t.Fatal("decryption failure damaged subscription")
+	}
 	if err := cfg.Disconnect(ctx, other.ID, id); err == nil {
 		t.Fatal("cross-account revocation")
 	}
@@ -124,5 +145,44 @@ func TestOwnerOptsInAndRevokesNotificationTargets(t *testing.T) {
 	}
 	if _, err := db.BrowserPush(ctx, dest); err == nil {
 		t.Fatal("removed identity kept push credentials")
+	}
+}
+
+func TestTelegramSwitchOffBeforeRequest(t *testing.T) {
+	ctx := t.Context()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "test.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	owner, err := db.UpsertTelegramUser(ctx, model.User{TelegramUserID: 101, TelegramChatID: 101, Locale: "en", Status: model.UserStatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := i18n.Load("en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The initial check sees the active mode. The transport then observes
+	// the switch being turned off before it can call http.Client.Do.
+	modes := &interfaces{states: map[string]*interfaceState{"telegram": {lifetime: ctx}}}
+	blocked := 0
+	api := &tgbotapi.BotAPI{Token: "fixture", Client: telegramHTTP{ctx: ctx, lifetime: func() context.Context {
+		blocked++
+		return nil
+	}}}
+	api.SetAPIEndpoint(tgbotapi.APIEndpoint)
+	sender := bot.NewSender(api, db, catalog, bot.Config{Modes: modes}, slog.Default())
+	dest := delivery.Destination{Route: delivery.Route{Channel: "telegram", Instance: "default"}, Address: "101", UserID: owner.ID}
+	got := sender.Deliver(ctx, dest, delivery.Message{Kind: delivery.BookingConfirmed, Booking: model.Booking{UserID: owner.ID, DateTime: time.Now()}})
+	if got.Outcome != delivery.ProvenUnsent {
+		t.Errorf("booking outcome %s", got.Outcome)
+	}
+	err = sender.NotifyLuxMedReconnect(ctx, owner)
+	if rejection, ok := errors.AsType[*delivery.ReconnectDeliveryRejected](err); !ok || !rejection.BeforeSend {
+		t.Error("reconnect outcome must be retryable before send")
+	}
+	if blocked != 2 {
+		t.Fatalf("blocked %d attempts, want 2", blocked)
 	}
 }

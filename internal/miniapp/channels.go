@@ -68,6 +68,7 @@ func (d *dashboard) channelAction(w http.ResponseWriter, r *http.Request, name s
 	}
 	var err error
 	notifications := d.cfg.Notifications
+	telegramEnabled := d.cfg.BotID > 0 && (d.cfg.TelegramEnabled == nil || d.cfg.TelegramEnabled())
 	switch name {
 	case "connect-notification":
 		if notifications.Connect == nil {
@@ -109,7 +110,7 @@ func (d *dashboard) channelAction(w http.ResponseWriter, r *http.Request, name s
 		if notifications.Available != nil {
 			available = notifications.Available(identity)
 		}
-		reply(w, http.StatusOK, map[string]any{"available": available, "pushKey": notifications.PublicKey, "canLink": primary, "telegramEnabled": d.cfg.BotID > 0, "telegramID": telegram, "destinations": views})
+		reply(w, http.StatusOK, map[string]any{"available": available, "pushKey": notifications.PublicKey, "canLink": primary, "telegramEnabled": telegramEnabled, "telegramID": telegram, "destinations": views})
 		return
 	case "link-telegram", "unlink-telegram":
 		id, valid := canonicalPositive(input.TelegramID, maxTelegramID)
@@ -118,7 +119,7 @@ func (d *dashboard) channelAction(w http.ResponseWriter, r *http.Request, name s
 			return
 		}
 		if name == "link-telegram" {
-			if d.cfg.BotID == 0 || d.cfg.AdminTelegramIDs[id] {
+			if !telegramEnabled || d.cfg.AdminTelegramIDs[id] {
 				reply(w, http.StatusForbidden, nil)
 				return
 			}

@@ -181,9 +181,10 @@ func (a *App) Run(ctx context.Context) (runErr error) {
 	}
 	var miniApp *viewer.Client
 	var wrap func(*miniapp.DashboardRoutes) http.Handler
-	if a.cfg.LocalLogin || webauth.EnabledFromEnv() || a.cfg.MiniAppURL != "" && api != nil {
+	webEnabled := a.cfg.webConfigured()
+	if webEnabled || a.cfg.MiniAppURL != "" && api != nil {
 		cfg := miniapp.Config{Origin: a.cfg.Origin, Lifetime: interfaces.Lifetime, BrowserOff: a.cfg.BrowserOff, Workers: routes, WorkerKey: a.cfg.BrowserWorkerKey,
-			ViewerOrigin: a.cfg.BrowserViewerURL, WebAuth: a.cfg.LocalLogin || webauth.EnabledFromEnv()}
+			ViewerOrigin: a.cfg.BrowserViewerURL, WebAuth: webEnabled}
 		if api != nil {
 			cfg.BotID = api.Self.ID
 		}
@@ -221,7 +222,7 @@ func (a *App) Run(ctx context.Context) (runErr error) {
 	var tgConfig bot.Config
 	if api != nil {
 		var telegramMini *viewer.Client
-		if a.cfg.MiniAppURL != "" && a.cfg.InterfaceModes["mini"] != "disabled" {
+		if a.cfg.MiniAppURL != "" {
 			telegramMini = miniApp
 		}
 		transport := api.Client.(telegramHTTP)
@@ -294,22 +295,23 @@ func (a *App) Run(ctx context.Context) (runErr error) {
 	if tgBot != nil {
 		dashboardCfg.SyncAppMenu = tgBot.SyncAppMenu
 		dashboardCfg.BotID = api.Self.ID
+		dashboardCfg.TelegramEnabled = func() bool { return interfaces.Lifetime("telegram") != nil }
 	}
 	var dashboard http.Handler
 	if miniApp != nil {
 		dashboardCfg.Origin = miniApp.Origin()
 		dashboardCfg.ProfileKey = func(u model.User) int64 { return u.ProfileKey }
-		web, err := webauth.FromEnv(dashboardCfg.Origin)
-		if err != nil {
-			return err
-		}
-		if web != nil {
+		if interfaces.local != nil {
+			dashboardCfg.WebAuth = interfaces.local
+			interfaces.states["web"].revoke = interfaces.local.RevokeAll
+		} else if webEnabled {
+			web, err := webauth.FromEnv(dashboardCfg.Origin)
+			if err != nil {
+				return err
+			}
 			status.Set("oidc", "ready")
 			dashboardCfg.WebAuth = web
 			interfaces.states["web"].revoke = web.RevokeAll
-		} else if interfaces.local != nil {
-			dashboardCfg.WebAuth = interfaces.local
-			interfaces.states["web"].revoke = interfaces.local.RevokeAll
 		}
 		dashboardCfg.ResolveIdentity = a.resolveWeb(db)
 		handlers := miniapp.Dashboard(dashboardCfg, db, launches, miniApp, runner)
@@ -390,7 +392,7 @@ func (a *App) Run(ctx context.Context) (runErr error) {
 			}
 		})
 	}
-	a.logger.Info("watcher started", "telegram", tgBot != nil, "db", backend)
+	a.logger.Info("watcher started", "interfaces", interfaces.Status(), "db", backend)
 	err = host.Run()
 	stop()
 	workers.Wait()
@@ -453,7 +455,7 @@ func (c telegramHTTP) Do(req *http.Request) (*http.Response, error) {
 	if c.lifetime != nil {
 		life = c.lifetime()
 		if life == nil {
-			return nil, context.Canceled
+			return nil, bot.ErrTelegramDisabled
 		}
 	}
 	if req.Context() == context.Background() {
