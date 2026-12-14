@@ -154,7 +154,9 @@ func (t *profileTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		result = t.fetch(req.Context(), &p, req.URL.RequestURI(), xsrf.Token, payload)
 		sent = !result.notSent
 	}
-	if result.status == 200 && (changed || result.changed) && p.save(root) != nil {
+	// fetch applies cookies only for successful responses. Keep a successful
+	// preflight's rotation even if the following booking POST fails.
+	if (changed || result.changed) && p.save(root) != nil {
 		return reply(502, "", nil)
 	}
 	if req.URL.Path == "/session" {

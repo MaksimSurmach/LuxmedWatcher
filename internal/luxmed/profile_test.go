@@ -295,3 +295,25 @@ func TestProfileConfirmDialFailureIsKnownUnsent(t *testing.T) {
 		t.Fatalf("dial failure: %v, dials=%d", err, dials)
 	}
 }
+
+func TestProfileKeepsSuccessfulPreflightCookiesOnFailedConfirmation(t *testing.T) {
+	b, file := profileFixture(t, time.Now().Unix()+300, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case XsrfTokenURL:
+			w.Header().Add("Set-Cookie", "RefreshToken=rotated; Path=/; Secure; Domain=luxmed.pl")
+			fmt.Fprint(w, `{"token":"synthetic"}`)
+		case confirmTermURL:
+			w.Header().Add("Set-Cookie", "RefreshToken=rejected; Path=/; Secure; Domain=luxmed.pl")
+			w.WriteHeader(500)
+		default:
+			t.Fatal("unexpected request")
+		}
+	})
+	_, err := b.Client().request(t.Context(), "POST", confirmTermURL, []byte("{}"))
+	status, ok := errors.AsType[*responseError](err)
+	data, readErr := os.ReadFile(file)
+	if !ok || status.StatusCode != 500 || status.bookingNotSent || readErr != nil ||
+		!strings.Contains(string(data), "rotated") || strings.Contains(string(data), "rejected") {
+		t.Fatal("preflight cookies lost or ambiguous confirmation marked safe to repeat")
+	}
+}
