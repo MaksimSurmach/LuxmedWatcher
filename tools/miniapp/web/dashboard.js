@@ -1,15 +1,31 @@
 import { initialLanguage, language, languages, setLanguage, t } from '/language.js';
+import { conditions, mountSchedule, selectWatch } from '/features/schedule.js';
 
 const telegram = window.Telegram?.WebApp;
 const main = document.querySelector('#main');
+const topbar = document.querySelector('#topbar');
 const navigation = document.querySelector('#navigation');
 const announcement = document.querySelector('#announcement');
+// A messenger launch is verified with init data only, never by the browser cookie.
+const telegramLaunch = document.documentElement.dataset.launch === 'telegram' || Boolean(telegram?.initData) ||
+  location.pathname === '/mini';
+document.documentElement.dataset.shell = telegramLaunch ? 'telegram' : 'browser';
 const portal = 'https://portalpacjenta.luxmed.pl/PatientPortal/NewPortal/Page/Reservation';
 const referralsPortal = 'https://portalpacjenta.luxmed.pl/PatientPortal/NewPortal/Page/Referrals';
 const icons = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   link: '<path d="M7.5 16.5l9-9M9.5 7.5h7v7"/>',
   back: '<path d="M14.5 6 8.5 12l6 6"/>',
+  brand: '<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4M9 15l2 2 4-4"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>',
+  calendar: '<rect x="4" y="5" width="16" height="15" rx="2.5"/><path d="M4 10h16M8.5 3v4M15.5 3v4"/>',
+  bell: '<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 20.5h4"/>',
+  sliders: '<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/>',
+  pin: '<path d="M12 21s-6.5-6-6.5-11a6.5 6.5 0 0 1 13 0c0 5-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/>',
+  pause: '<path d="M9 6v12M15 6v12"/>',
+  play: '<path d="M8 5.5v13l10.5-6.5z"/>',
+  check: '<circle cx="12" cy="12" r="8.5"/><path d="m8.5 12.2 2.3 2.3 4.7-4.9"/>',
+  alert: '<path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17.2v.3"/>',
 };
 const icon = (name) => `<span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${icons[name]}</svg></span>`;
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
@@ -40,17 +56,24 @@ const dateText = (value) => t('calendar.short_date', shortDate(value));
 const text = (key, values) => escape(t(key, values));
 
 class DashboardError extends Error {
-  constructor(key) {
+  constructor(key, status = 0) {
     super(t(key));
     this.key = key;
+    this.status = status;
   }
 }
 
 function errorText(error) {
-  return error instanceof DashboardError ? error.message : t('error.unavailable');
+  return error instanceof DashboardError ? t(error.key) : t('error.unavailable');
 }
-const tabs = ['history', 'watches', 'settings'];
-const titleFor = (tab) => t(`tabs.${tab}`);
+const tabs = ['searches', 'visits', 'notifications', 'settings'];
+// Older bot links and bookmarks name the previous tabs.
+const legacyTabs = { home: 'searches', history: 'searches', watches: 'searches' };
+const tabKeys = {
+  searches: ['tabs.watches', 'tabs.watches'], visits: ['tabs.visits', 'tabs.visits_short'],
+  notifications: ['channels.title', 'tabs.notifications_short'], settings: ['tabs.settings', 'tabs.settings'],
+};
+const titleFor = (tab) => t(tabKeys[tab][0]);
 let months;
 let weekdays;
 let state;
@@ -67,9 +90,11 @@ const webLabels = {
 const webText = (key) => t(`web.${key}`) || webLabels[key][language] || webLabels[key].en;
 let cities;
 let cityRequest;
-let tab = 'history';
+let tab = 'searches';
+let editing = false;
+let scheduleView;
 // A coupon in a chat widget opens the app with startapp=slot-<id>-<Warsaw day>:
-// that day loads first and the time's booking sheet opens once.
+// the schedule verifies that exact time and opens its booking sheet once.
 const [, wantedID, wantedDay] = /^slot-(\d+)-(\d{4}-\d{2}-\d{2})$/.exec(telegram?.initDataUnsafe?.start_param ?? '') ?? [];
 let wantedSlot = Number(wantedID ?? 0);
 let flashTimer;
@@ -82,25 +107,30 @@ for (const target of document.querySelectorAll('[data-icon]')) target.innerHTML 
 function renderLanguage() {
   months = t('calendar.months').split(',');
   weekdays = [t('editor.every_day'), ...t('calendar.weekdays').split(',')];
-  const signOut = navigation.querySelector('[data-sign-out]');
-  if (signOut) signOut.textContent = webText('sign_out');
   navigation.setAttribute('aria-label', t('dashboard.navigation'));
-  for (const button of navigation.querySelectorAll('.switch button')) {
-    button.firstElementChild.textContent = titleFor(button.dataset.tab);
+  for (const button of navigation.querySelectorAll('[data-tab]')) {
+    const [long, short] = tabKeys[button.dataset.tab];
+    button.querySelector('.long').textContent = t(long);
+    button.querySelector('.short').textContent = t(short);
   }
-  navigation.querySelector('[data-tab="settings"]').textContent = titleFor('settings');
+  const shortcut = topbar.querySelector('#settings-shortcut');
+  shortcut.setAttribute('aria-label', titleFor('settings'));
+  shortcut.title = titleFor('settings');
+  renderConnection();
 }
 
-// The switch shows how much each side holds on every screen: open times found, searches saved.
+function renderConnection() {
+  const target = topbar.querySelector('#connection');
+  const status = state?.AccountStatus;
+  target.dataset.state = status ?? '';
+  target.innerHTML = status ? `${icon(status === 'connected' ? 'check' : 'alert')}<span>${text(accountStatusKey(status))}</span>` : '';
+}
+
 function markTab(name) {
-  for (const button of navigation.querySelectorAll('[data-tab]')) {
+  for (const button of topbar.querySelectorAll('[data-tab]')) {
     if (button.dataset.tab === name) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   }
-}
-function setCount(name, value) {
-  const target = navigation.querySelector(`[data-count="${name}"]`);
-  target.textContent = value ? String(value) : '';
 }
 
 function flash(message) {
@@ -109,8 +139,11 @@ function flash(message) {
   flashTimer = setTimeout(() => { announcement.textContent = ''; }, 4000);
 }
 
-async function api(action, data = {}, attemptID = '') {
+async function api(action, data = {}, attemptID = '', { signal: cancel } = {}) {
   let response;
+  const timeout = AbortSignal.timeout(19_000);
+  // A newer filter or screen cancels an older read; the timeout still applies.
+  const signal = cancel && AbortSignal.any ? AbortSignal.any([timeout, cancel]) : timeout;
   const headers = { 'Content-Type': 'application/json' };
   if (webSession) {
     if (!webBinding) throw new DashboardError('error.reopen');
@@ -123,34 +156,46 @@ async function api(action, data = {}, attemptID = '') {
     response = await fetch(`/api/dashboard/${action}`, {
       method: 'POST', redirect: 'error', cache: 'no-store',
       headers,
-      body: JSON.stringify(data), signal: AbortSignal.timeout(19_000),
+      body: JSON.stringify(data), signal,
     });
     if (response.status === 204) return;
     if (response.ok) return await response.json();
   } catch {
     throw new DashboardError('error.unavailable');
   }
-  if (response.status === 401) {
+  throw new DashboardError(await failureKey(action, response), response.status);
+}
+
+async function failureKey(action, response) {
+  const status = response.status;
+  if (status === 401 || (status === 403 && !webSession && apiToken)) {
     if (webSession) endWebTab();
-    throw new DashboardError('error.reopen');
+    else if (apiToken) {
+      apiToken = '';
+      state = {};
+      renderID++;
+      leaveScreen();
+      topbar.hidden = true;
+      document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
+      screenError('Luxmed Watcher', new DashboardError('error.reopen'));
+    }
+    return 'error.reopen';
   }
-  if (action === 'link-telegram' && [400, 403, 409].includes(response.status)) {
-    throw new DashboardError('channels.rejected');
+  if (action === 'link-telegram' && [400, 403, 409].includes(status)) return 'channels.rejected';
+  if (status === 403) return 'error.access_denied';
+  if ([409, 429].includes(status) && ['link-telegram', 'unlink-telegram', 'subscription', 'channels'].includes(action)) {
+    return status === 429 ? 'channels.retry' : 'channels.conflict';
   }
-  if (response.status === 403) throw new DashboardError('error.access_denied');
-  if ([409, 429].includes(response.status) && ['link-telegram', 'unlink-telegram', 'subscription', 'channels'].includes(action)) {
-    throw new DashboardError(response.status === 429 ? 'channels.retry' : 'channels.conflict');
-  }
-  if (response.status === 429 && action === 'check') {
+  if (status === 429 && action === 'check') {
     const reason = await response.json().catch(() => null);
-    if (reason?.error === 'cooldown') throw new DashboardError('watches.check_cooldown');
+    if (reason?.error === 'cooldown') return 'watches.check_cooldown';
   }
-  if (response.status === 429) throw new DashboardError('error.browser_busy');
-  if (response.status === 409 && action === 'credentials') throw new DashboardError('account.login_failed');
-  if (response.status === 409) throw new DashboardError('error.connect_first');
-  if (response.status === 400) throw new DashboardError('error.invalid_fields');
-  if (response.status === 404 || response.status === 412 || response.status === 428) throw new DashboardError('error.stale');
-  throw new DashboardError('error.unavailable');
+  if (status === 429) return 'error.browser_busy';
+  if (status === 409 && action === 'credentials') return 'account.login_failed';
+  if (status === 409) return 'error.connect_first';
+  if (status === 400) return 'error.invalid_fields';
+  if (status === 404 || status === 412 || status === 428) return 'error.stale';
+  return 'error.unavailable';
 }
 
 async function run(button, action, errorTarget) {
@@ -166,11 +211,11 @@ async function run(button, action, errorTarget) {
   }
 }
 
-// Found and Searches are named by the switch above them, so their heading is for screen readers only.
-function show(title, html, focus = true) {
+// The schedule renders its own visible heading; pass a null title for it.
+function show(title, html, focus = true, screen = editing ? 'editor' : tab) {
   main.inert = false;
-  const named = tab === 'history' || tab === 'watches';
-  main.innerHTML = `<h1 class="${named ? 'sr-only' : 'title'}">${escape(title)}</h1>${html}`;
+  main.dataset.screen = screen;
+  main.innerHTML = `${title === null ? '' : `<h1 class="title">${escape(title)}</h1>`}${html}`;
   if (focus) {
     window.scrollTo(0, 0);
     main.focus({ preventScroll: true });
@@ -428,10 +473,11 @@ function bindAccount() {
         AccountStatus, ConfirmedUnix, ReconnectRequired, ReconnectEpisodeID,
       });
       refreshMountedAccount();
+      renderConnection();
       return;
     }
     applySnapshot(latest);
-    if (tab === 'history' || tab === 'watches') {
+    if (tab === 'searches' || tab === 'visits') {
       await switchTab(tab, { reload: false });
       return;
     }
@@ -458,85 +504,126 @@ const watchErrors = new Map([
 ]);
 const timeOf = (date) => `${dateText(date)}, ${clock.format(new Date(date))}`;
 
-// One quiet line that answers "is it still watching?"; sign-in trouble becomes a banner with its fix.
-function watchStatus() {
-  const items = state.Watches ?? [];
-  const now = new Date();
-  const checks = items.map((watch) => Date.parse(watch.LastCheckedAt)).filter(Number.isFinite);
-  const last = checks.length ? Math.max(...checks) : 0;
-  const lastText = last && (dateOnly(last) === dateOnly(now) ? clock.format(last) : timeOf(last));
-  const active = items.filter((watch) => watch.Status === 'active').length;
-  const line = [items.length ? t('watches.active_count', { active, total: items.length }) : '', last ? `${t('watches.checked')} ${lastText}` : '']
-    .filter(Boolean).join(' · ');
-  const trouble = ['needs_login', 'search_paused'].includes(state.AccountStatus);
-  // The dot only breathes when checks can actually run.
-  const pulse = trouble ? ' trouble' : active ? '' : ' off';
-  return `${line ? `<p class="status-line"><span class="pulse${pulse}" aria-hidden="true"></span>${escape(line)}</p>` : ''}
-    ${trouble ? `<div class="alert" role="status"><p>${text(`account.${state.AccountStatus}`)}</p>
-      <button type="button" class="primary" data-sign-in>${text('account.sign_in')}</button></div>` : ''}`;
-}
-const newWatchButton = () => `<div class="dock"><button type="button" class="primary" id="new-watch">${icon('plus')}${text('watches.new')}</button></div>`;
-function bindShared() {
-  main.querySelector('#new-watch')?.addEventListener('click', () => void editor());
-  for (const button of main.querySelectorAll('[data-sign-in]')) button.onclick = () => void switchTab('settings');
+// Commands change one search; then both the snapshot and the schedule are read again.
+async function afterCommand() {
+  const id = renderID;
+  const latest = await api('load');
+  if (id !== renderID) return;
+  applySnapshot(latest);
+  await scheduleView?.reload();
 }
 
-// Monitoring state and the last successful check are separate facts: a search can be
-// active and still be failing, and the user needs to see when it last worked.
-function watchCard(watch) {
-  const active = watch.Status === 'active';
-  const dates = watch.DateFrom && watch.DateTo
-    ? `${escape(dateText(watch.DateFrom))} — ${escape(dateText(watch.DateTo))}`
-    : text('watches.period_days', { days: watch.NextDays });
-  const minutes = Math.ceil(watch.CheckIntervalSeconds / 60);
-  const account = state.AccountStatus;
-  const accessError = ['luxmed_authentication', 'luxmed_account_missing'].includes(watch.LastError);
-  const needsLogin = active && needsSignIn(account);
-  let checkError = '';
-  if (accessError) {
-    if (needsLogin || account === 'verification_pending') checkError = `account.${account}`;
-  } else if (watch.LastError) {
-    checkError = watchErrors.get(watch.LastError) ?? 'watches.check_error';
-  }
-  const success = watch.LastSuccessAt ? timeOf(watch.LastSuccessAt) : t('watches.never_succeeded');
-  const stateKey = !active ? 'paused' : needsLogin ? 'problem' : checkError ? 'degraded' : 'active';
-  // The stub carries what you check first: is it watching, and how far ahead.
-  const figure = watch.DateFrom ? Number(dateParts(watch.DateFrom).day) : watch.NextDays;
-  const unit = watch.DateFrom ? shortDate(watch.DateFrom).month : t('watches.days_unit');
-  return `<article class="pass watch" data-status="${active ? 'active' : 'paused'}">
-    <div class="stub" data-state="${stateKey}">
-      <small class="state">${text(!active ? 'watches.paused' : needsLogin ? 'watches.state_login' : 'watches.active')}</small>
-      <b>${figure}</b><small>${escape(unit)}</small>
-    </div>
-    <div class="body">
-      <h2 id="watch-${watch.ID}">${escape(watch.ServiceName || watch.Name)}</h2>
-      <p class="meta">${escape(watch.CityName)}${watch.DoctorName ? ` · ${escape(watch.DoctorName)}` : ''}</p>
-      <p class="meta">${[watch.DateFrom ? dates : '', watch.TimeWindows?.length ? escape(hoursLabel(watch.TimeWindows)) : '', minutes ? text('watches.interval_card', { minutes }) : ''].filter(Boolean).join(' · ')}</p>
-      <p class="meta">${text('watches.last_success')}: <span class="value">${escape(success)}</span></p>
-      ${state.Booking ? `<p class="meta autobook" data-on="${Boolean(watch.AutoBook)}">${text('watches.autobook')}: ${text(watch.AutoBook ? 'watches.autobook_on' : 'watches.autobook_off')}</p>` : ''}
-      ${checkError && !needsLogin ? `<p class="notice" role="status">${text(checkError)}</p>` : ''}
-      <div class="links">
-        ${active ? `<button type="button" class="flat" data-check="${watch.ID}" aria-describedby="watch-${watch.ID}">${text('watches.check_now')}</button>` : ''}
-        <button type="button" class="flat" data-edit="${watch.ID}" aria-describedby="watch-${watch.ID}">${text('watches.edit')}</button>
-        <button type="button" class="flat" data-watch="${watch.ID}" data-status="${active ? 'paused' : 'active'}" aria-describedby="watch-${watch.ID}">${text(active ? 'watches.pause' : 'watches.resume')}</button>
-        ${state.Booking ? `<button type="button" class="flat" data-autobook="${watch.ID}" aria-pressed="${Boolean(watch.AutoBook)}" aria-describedby="watch-${watch.ID}">${text(watch.AutoBook ? 'watches.autobook_disable' : 'watches.autobook_enable')}</button>` : ''}
-      </div>
-    </div>
-  </article>`;
+// A 412/428 answer means another tab changed the search: reread, never overwrite.
+function setStatus(watch, status, button, errorTarget) {
+  return run(button, async () => {
+    try {
+      await api('status', { ID: watch.ID, ConfigVersion: watch.ConfigVersion, Status: status });
+    } catch (error) {
+      if (error.key === 'error.stale') await afterCommand().catch(() => {});
+      throw error;
+    }
+    await afterCommand();
+    if (status === 'deleted') flash(t('watches.deleted'));
+  }, errorTarget);
 }
 
 function setAutoBook(button, watch, enabled) {
   void run(button, async () => {
-    await api('autobook', { ID: watch.ID, ConfigVersion: watch.ConfigVersion, Enabled: enabled });
-    await update('watches');
+    try {
+      await api('autobook', { ID: watch.ID, ConfigVersion: watch.ConfigVersion, Enabled: enabled });
+    } catch (error) {
+      if (error.key === 'error.stale') await afterCommand().catch(() => {});
+      throw error;
+    }
+    await afterCommand();
     flash(t(enabled ? 'watches.autobook_enabled' : 'watches.autobook_disabled'));
   });
+}
+
+const accessErrors = ['luxmed_authentication', 'luxmed_account_missing'];
+
+// Details and every command of one search. On a phone this is also where Pause lives.
+function watchSheet(watch, opener) {
+  const active = watch.Status === 'active';
+  const problem = watch.LastError && !accessErrors.includes(watch.LastError)
+    ? watchErrors.get(watch.LastError) ?? 'watches.check_error' : '';
+  const facts = [
+    [t('editor.service'), watch.ServiceName || watch.Name],
+    [t('schedule.conditions'), conditions(watch)],
+    [t('watches.checked'), watch.LastCheckedAt ? timeOf(watch.LastCheckedAt) : '—'],
+    [t('watches.last_success'), watch.LastSuccessAt ? timeOf(watch.LastSuccessAt) : t('watches.never_succeeded')],
+    [t('schedule.interval'), t('watches.interval_card', { minutes: Math.ceil(watch.CheckIntervalSeconds / 60) })],
+    problem && [t('schedule.last_error'), t(problem)],
+    state.Booking && [t('watches.autobook'), t(watch.AutoBook ? 'watches.autobook_on' : 'watches.autobook_off')],
+  ].filter(Boolean);
+  const dialog = document.createElement('dialog');
+  dialog.className = 'watch-sheet';
+  dialog.setAttribute('aria-labelledby', 'watch-sheet-title');
+  dialog.innerHTML = `<h2 id="watch-sheet-title">${text('schedule.search_settings')}</h2>
+    <dl class="sheet-facts">${facts.map(([name, value]) => `<div><dt>${escape(name)}</dt><dd>${escape(value)}</dd></div>`).join('')}</dl>
+    <p class="error note" role="status" data-error></p>
+    <div class="stack">
+      ${active ? `<button type="button" class="secondary" data-check>${text('watches.check_now')}</button>` : ''}
+      <button type="button" class="secondary" data-edit>${text('watches.edit')}</button>
+      <button type="button" class="secondary" data-status="${active ? 'paused' : 'active'}">${icon(active ? 'pause' : 'play')}${text(active ? 'watches.pause' : 'schedule.resume')}</button>
+      ${state.Booking ? `<button type="button" class="secondary" data-autobook aria-pressed="${Boolean(watch.AutoBook)}">${text(watch.AutoBook ? 'watches.autobook_disable' : 'watches.autobook_enable')}</button>` : ''}
+      <button type="button" class="flat danger" data-delete>${text('editor.delete')}</button>
+      <button type="button" class="secondary" data-close>${text('common.close')}</button>
+    </div>`;
+  document.body.append(dialog);
+  const failure = dialog.querySelector('[data-error]');
+  dialog.addEventListener('close', () => {
+    dialog.remove();
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
+  }, { once: true });
+  dialog.onclick = (event) => {
+    if (event.target === dialog) return dialog.close();
+    const button = event.target.closest('button');
+    if (!button) return;
+    if (button.hasAttribute('data-close')) dialog.close();
+    if (button.hasAttribute('data-edit')) {
+      dialog.close();
+      void editor(watch);
+    }
+    if (button.dataset.status) {
+      dialog.close();
+      void setStatus(watch, button.dataset.status, opener);
+    }
+    if (button.hasAttribute('data-autobook')) {
+      dialog.close();
+      if (watch.AutoBook) setAutoBook(opener, watch, false);
+      else autoBookDialog(opener, watch);
+    }
+    if (button.hasAttribute('data-delete')) {
+      if (!window.confirm(t('editor.confirm_delete'))) return;
+      dialog.close();
+      void setStatus(watch, 'deleted', opener);
+    }
+    if (button.hasAttribute('data-check')) {
+      void run(button, async () => {
+        button.textContent = t('watches.checking_now');
+        try {
+          const result = await api('check', { ID: watch.ID, ConfigVersion: watch.ConfigVersion });
+          flash(result.Partial ? t('watches.check_partial') : t('watches.check_count', { count: result.Count }));
+          dialog.close();
+          await afterCommand();
+        } catch (error) {
+          if (error.key === 'error.stale') await afterCommand().catch(() => {});
+          throw error;
+        } finally {
+          button.textContent = t('watches.check_now');
+        }
+      }, failure);
+    }
+  };
+  dialog.showModal();
 }
 
 // Auto-booking acts on the user's behalf, so it needs an explicit confirmation of what it will do.
 function autoBookDialog(button, watch) {
   const dialog = document.querySelector('#booking');
   openSession(dialog);
+  showNeighbours(dialog, [], () => {});
   dialog.querySelector('#booking-reminders').hidden = true;
   dialog.querySelector('h2').textContent = t('watches.autobook_title');
   dialog.querySelector('dl').innerHTML = `<div><dt>${escape(watch.ServiceName || watch.Name)}</dt><dd>${escape(watch.CityName)}</dd></div>`;
@@ -554,40 +641,40 @@ function autoBookDialog(button, watch) {
   dialog.showModal();
 }
 
-function watches() {
-  const items = state.Watches ?? [];
-  show(titleFor('watches'), `${watchStatus()}<div class="stack list">
-    ${items.length ? items.map(watchCard).join('') : `<div class="empty"><h2>${text('watches.empty')}</h2><p>${text('watches.empty_hint')}</p></div>`}
-  </div>${newWatchButton()}`);
-  bindShared();
-  for (const button of main.querySelectorAll('[data-edit]')) {
-    button.onclick = () => void editor(items.find((item) => item.ID === Number(button.dataset.edit)));
-  }
-  for (const button of main.querySelectorAll('[data-watch]')) {
-    button.onclick = () => void run(button, async () => {
-      const watch = items.find((item) => item.ID === Number(button.dataset.watch));
-      await api('status', { ID: watch.ID, ConfigVersion: watch.ConfigVersion, Status: button.dataset.status });
-      await update('watches');
-    });
-  }
-  for (const button of main.querySelectorAll('[data-autobook]')) {
-    const watch = items.find((item) => item.ID === Number(button.dataset.autobook));
-    button.onclick = () => (watch.AutoBook ? setAutoBook(button, watch, false) : autoBookDialog(button, watch));
-  }
-  for (const button of main.querySelectorAll('[data-check]')) {
-    const watch = items.find((item) => item.ID === Number(button.dataset.check));
-    button.onclick = () => void run(button, async () => {
-      button.textContent = t('watches.checking_now');
-      try {
-        const result = await api('check', { ID: watch.ID, ConfigVersion: watch.ConfigVersion });
-        if (!button.isConnected) return;
-        await update('watches');
-        flash(result.Partial ? t('watches.check_partial') : t('watches.check_count', { count: result.Count }));
-      } finally {
-        button.textContent = t('watches.check_now');
+function searchesScreen(id) {
+  show(null, '<div class="schedule-root"></div>');
+  const linked = wantedSlot ? { ID: wantedSlot, Day: wantedDay } : null;
+  wantedSlot = 0;
+  scheduleView = mountSchedule(main.firstElementChild, {
+    api: (action, data, options) => api(action, data, '', options),
+    state: () => state,
+    alive: () => id === renderID,
+    async syncState(signal) {
+      const latest = await api('load', {}, '', { signal });
+      if (id === renderID && !signal.aborted) applySnapshot(latest);
+    },
+    book: (slot, opener, nearby) => {
+      if (Date.parse(slot.DateTime) > Date.now()) bookingDialog(slot, { opener, nearby });
+      else {
+        flash(t('history.expired'));
+        scheduleView?.refresh(true);
       }
-    });
-  }
+    },
+    newWatch: () => void editor(),
+    editWatch: (watch) => void editor(watch),
+    watchSettings: watchSheet,
+    setStatus: (watch, status, button) => setStatus(watch, status, button),
+    signIn: () => void switchTab('settings'),
+    flash, errorText, ratingLink, pending, icon, linked,
+  });
+}
+
+function visitsScreen() {
+  const visits = state.Bookings ?? [];
+  show(titleFor('visits'), `<section class="stack visits" id="booked-visits" aria-label="${text('booking.title')}"></section>
+    ${visits.length ? '' : `<div class="empty card"><h2>${text('visits.empty')}</h2><p>${text('visits.empty_hint')}</p>
+      <a class="secondary button" href="${portal}" target="_blank" rel="noopener">${text('history.open_portal')} ${icon('link')}</a></div>`}`);
+  renderBookings(main.querySelector('#booked-visits'));
 }
 
 // Day names come from the catalog: browsers lack some locales (Belarusian falls back to Russian).
@@ -612,21 +699,6 @@ document.addEventListener('click', event => {
   }
 });
 
-// One found time is one ticket coupon: the stub carries the date, the body the time, doctor and street.
-function coupon(slot, index) {
-  const time = Date.parse(slot.DateTime);
-  const when = clock.format(time);
-  const doctor = slot.Doctor || t('history.no_doctor');
-  const address = slot.Address || slot.Facility;
-  const { day } = dateParts(time);
-  const weekday = weekdays[dayNames.indexOf(weekdayIndex.format(new Date(time))) + 1];
-  const stub = `<span class="stub" aria-hidden="true"><small>${escape(weekday)}</small><b>${Number(day)}</b><small>${escape(shortDate(time).month)}</small></span>`;
-  const clockTime = `<time class="t" datetime="${escape(slot.DateTime)}">${escape(when)}</time>`;
-  const details = `<span class="who">${escape(doctor)}${slot.Service ? ` · ${escape(slot.Service)}` : ''}</span><small>${escape(address)}</small>`;
-  return `<li><button type="button" class="coupon${index === 0 ? ' first' : ''}" data-slot="${Number(slot.ID)}" aria-label="${escape(`${dayLabel(time)}. ${t('history.row_label', { time: when, doctor: [doctor, slot.Service].filter(Boolean).join(', '), address })}`)}">
-    ${stub}<span class="body">${clockTime}${details}</span></button>${ratingLink(slot.Rating)}</li>`;
-}
-
 // The booking dialog is shared; each opening gets a session so late answers can tell
 // whether the dialog still shows their request.
 let dialogSession = 0;
@@ -641,18 +713,9 @@ function openPortal() {
   else window.open(portal, '_blank', 'noopener');
 }
 
-let bookingRevision = 0;
-let bookingWrites = 0;
-
-async function bookingWrite(action, payload) {
-  bookingWrites++;
-  try {
-    return await api(action, payload);
-  } finally {
-    bookingWrites--;
-    bookingRevision++;
-  }
-}
+// Do not offer a second submit in this tab while an attempt is pending
+// or its result is unknown. The engine owns the durable booking claim.
+const uncertainBookings = new Set();
 
 function bindReminder(button, visit) {
   const render = () => {
@@ -661,7 +724,7 @@ function bindReminder(button, visit) {
   };
   render();
   const toggle = () => void run(button, async () => {
-    const changed = await bookingWrite('reminders', { ID: visit.ID, Enabled: !visit.Reminders });
+    const changed = await api('reminders', { ID: visit.ID, Enabled: !visit.Reminders });
     visit.Reminders = changed.Reminders;
     const stored = state.Bookings?.find(item => item.ID === visit.ID);
     if (stored) stored.Reminders = changed.Reminders;
@@ -674,7 +737,7 @@ function bindReminder(button, visit) {
 function renderBookings(target) {
   const visits = state.Bookings ?? [];
   target.hidden = !visits.length;
-  target.innerHTML = `<h2>${text('booking.title')}</h2>${visits.map(visit => {
+  target.innerHTML = `${visits.map(visit => {
     const confirmed = visit.Status === 'confirmed';
     return `<article class="card stack">
       <p class="label">${text(confirmed ? 'booking.confirmed' : 'booking.unknown')}</p>
@@ -690,9 +753,23 @@ function renderBookings(target) {
   }
 }
 
-function bookingDialog(slot) {
+// Nearby times of the same search, offered after the chosen one was taken.
+function showNeighbours(dialog, items, choose) {
+  const box = dialog.querySelector('#booking-neighbours');
+  box.hidden = !items.length;
+  box.innerHTML = items.length ? `<p class="label">${text('schedule.neighbours')}</p><div class="times">${items.map(item =>
+    `<button type="button" class="time wide" data-near="${Number(item.ID)}">${escape(`${dayLabel(item.DateTime)}, ${clock.format(new Date(item.DateTime))}`)}</button>`).join('')}</div>` : '';
+  box.onclick = (event) => {
+    const button = event.target.closest('[data-near]');
+    const next = button && items.find(item => String(item.ID) === button.dataset.near);
+    if (next) choose(next);
+  };
+}
+
+function bookingDialog(slot, { opener, nearby } = {}) {
   const dialog = document.querySelector('#booking');
   const date = new Date(slot.DateTime);
+  showNeighbours(dialog, [], () => {});
   dialog.querySelector('h2').textContent = t('history.confirm_title');
   dialog.querySelector('dl').innerHTML = [
     [t('history.appointment'), slot.Service || t('history.appointment')],
@@ -713,24 +790,37 @@ function bookingDialog(slot) {
   open.lastElementChild.hidden = Boolean(state.Booking);
   open.firstChild.textContent = `${t(state.Booking ? 'history.book_confirm' : 'history.confirm_open')} `;
   const session = openSession(dialog);
-  open.onclick = state.Booking ? () => void run(open, async () => {
+  const uncertain = uncertainBookings.has(slot.ID);
+  if (uncertain) {
+    note.textContent = t('booking.unknown');
+    open.firstChild.textContent = t('history.confirm_open') + ' ';
+    open.lastElementChild.hidden = false;
+  }
+  open.onclick = state.Booking && !uncertain ? () => void run(open, async () => {
     note.textContent = t('booking.working');
     let visit;
     try {
-      visit = await bookingWrite('book', { ID: slot.ID });
+      uncertainBookings.add(slot.ID);
+      visit = await api('book', { ID: slot.ID });
     } catch (error) {
-      if (current(dialog, session)) note.textContent = errorText(error);
-      else flash(errorText(error));
-      return;
+      if (error.status >= 400 && error.status < 500 && error.status !== 408) {
+        uncertainBookings.delete(slot.ID);
+        if (current(dialog, session)) note.textContent = errorText(error);
+        else flash(errorText(error));
+        return;
+      }
+      // A transport failure can happen after the portal received the request.
+      visit = { Status: 'unknown' };
     }
+    if (!['pending', 'unknown'].includes(visit.Status)) uncertainBookings.delete(slot.ID);
     const confirmed = visit.Status === 'confirmed';
     const outcome = confirmed ? t('booking.confirmed') :
       t(visit.Status === 'taken' ? 'history.book_taken' :
         visit.Status === 'portal' ? 'booking.portal' : 'booking.unknown');
     if (!current(dialog, session)) {
       flash(outcome);
-      if (dialog.open) dialog.addEventListener('close', () => refreshHistory?.(true), { once: true });
-      else refreshHistory?.(true);
+      if (dialog.open) dialog.addEventListener('close', () => scheduleView?.refresh(true), { once: true });
+      else scheduleView?.refresh(true);
       return;
     }
     note.className = 'note outcome';
@@ -749,13 +839,24 @@ function bookingDialog(slot) {
       open.lastElementChild.hidden = false;
       open.onclick = openPortal;
     }
+    if (visit.Status === 'taken') {
+      showNeighbours(dialog, nearby?.() ?? [], next => {
+        dialog.close();
+        bookingDialog(next, { opener, nearby });
+      });
+    }
     dialog.querySelector('#booking-cancel').textContent = t('common.close');
     dialog.addEventListener('close', () => {
-      refreshHistory?.(true);
+      scheduleView?.refresh(true);
     }, { once: true });
   }) : openPortal;
   dialog.querySelector('#booking-cancel').textContent = t('common.cancel');
   dialog.querySelector('#booking-cancel').onclick = () => dialog.close();
+  // Closing returns focus to the chosen time, or to its replacement after a refresh.
+  dialog.addEventListener('close', () => {
+    const target = document.querySelector(`#main [data-slot="${Number(slot.ID)}"]`) ?? opener;
+    if (target?.isConnected) target.focus({ preventScroll: true });
+  }, { once: true });
   dialog.showModal();
 }
 
@@ -763,156 +864,9 @@ function pending(label) {
   return `<div class="pending-mark" role="status"><span class="pending-label">${text(label)}</span></div>`;
 }
 
-let selectedHistoryDay = wantedDay ?? 'first';
-let refreshHistory;
-
-async function historyScreen(id) {
-  show(titleFor('history'), `${watchStatus()}<section class="stack" id="booked-visits" hidden></section><section class="day-filter" aria-label="${text('history.days')}" hidden><h2>${text('history.days')}</h2><div class="history-days"></div></section><p class="error" id="history-error" role="status"></p><div class="stack" id="slots" tabindex="-1">${pending('history.loading')}</div>${newWatchButton()}`);
-  bindShared();
-  const bookedVisits = main.querySelector('#booked-visits');
-  renderBookings(bookedVisits);
-  const days = main.querySelector('.history-days');
-  const results = main.querySelector('#slots');
-  let slots = [];
-  let next;
-  let generation = 0;
-  let busy = false;
-  let refreshQueued = false;
-  let dayMarkup;
-  const current = request => id === renderID && request === generation;
-
-  function renderDays(items, selected) {
-    const markup = items.map(({ Date: date, Count: count }) => {
-      const label = dayLabel(date + 'T12:00:00Z');
-      return `<button type="button" data-date="${escape(date)}" aria-pressed="${date === selected}" aria-controls="slots"
-        aria-label="${text('history.day_count', { date: label, count })}"><span>${escape(label)}</span><b>${Number(count)}</b></button>`;
-    }).join('');
-    if (markup !== dayMarkup) {
-      const focused = days.contains(document.activeElement);
-      days.innerHTML = markup;
-      days.parentElement.hidden = !items.length;
-      const active = days.querySelector('[aria-pressed="true"]');
-      if (focused) active?.focus({ preventScroll: true });
-      if (active && (focused || !dayMarkup)) days.scrollLeft += active.getBoundingClientRect().left - days.getBoundingClientRect().left;
-      dayMarkup = markup;
-    }
-    setCount('history', items.reduce((sum, day) => sum + day.Count, 0));
-  }
-
-  function renderSlots(items, cursor) {
-    const changed = JSON.stringify(items) !== JSON.stringify(slots) || Boolean(next) !== Boolean(cursor);
-    next = cursor;
-    if (!changed && results.hasAttribute('data-ready')) return;
-    const focused = document.activeElement.dataset.slot;
-    slots = items;
-    results.dataset.ready = '';
-    if (slots.length) {
-      results.innerHTML = `<ul class="wallet">${slots.map(coupon).join('')}</ul>${next ? `<button class="secondary" type="button" data-more>${text('common.more')}</button>` : ''}`;
-    } else {
-      const hint = !state.Watches?.length ? 'watches.empty_hint' :
-        state.Watches.every(w => w.Status === 'paused') ? 'history.paused_hint' : 'history.empty_hint';
-      results.innerHTML = `<div class="empty"><span class="stub ghost" aria-hidden="true"></span><h2>${text('history.empty')}</h2><p>${text(hint)}</p></div>`;
-    }
-    if (focused) results.querySelector(`[data-slot="${focused}"]`)?.focus({ preventScroll: true });
-  }
-
-  async function loadDay(day, background = false) {
-    const request = ++generation;
-    const revision = bookingRevision;
-    busy = true;
-    results.inert = !background;
-    results.setAttribute('aria-busy', 'true');
-    try {
-      const linkedID = wantedSlot && wantedDay === day ? wantedSlot : 0;
-      const page = await api('history', linkedID ? { Day: day, SlotID: linkedID } : { Day: day });
-      if (!current(request)) return;
-      const items = page.Slots;
-      let cursor = page.Next;
-      // Keep pages the user has already opened when refreshing the same day.
-      while (background && page.Day === selectedHistoryDay && cursor && items.length < slots.length) {
-        const more = await api('history', { After: cursor });
-        if (!current(request)) return;
-        items.push(...more.Slots);
-        cursor = more.Next;
-      }
-      if (Object.hasOwn(page, 'Bookings') && !bookingWrites && bookingRevision === revision &&
-          JSON.stringify(page.Bookings) !== JSON.stringify(state.Bookings)) {
-        state.Bookings = page.Bookings;
-        renderBookings(bookedVisits);
-      }
-      if (revision !== bookingRevision) {
-        refreshQueued = true;
-        return;
-      }
-      selectedHistoryDay = page.Day || 'first';
-      renderDays(page.Days ?? [], page.Day);
-      renderSlots(items, cursor);
-      main.querySelector('#history-error').textContent = '';
-      if (linkedID) {
-        wantedSlot = 0;
-        if (page.Linked?.ID === linkedID && Date.parse(page.Linked.DateTime) > Date.now()) bookingDialog(page.Linked);
-        else main.querySelector('#history-error').textContent = t('history.unavailable');
-      }
-    } catch (error) {
-      if (!current(request)) return;
-      if (!results.hasAttribute('data-ready')) throw error;
-      main.querySelector('#history-error').textContent = errorText(error);
-    } finally {
-      if (current(request)) {
-        busy = false;
-        results.inert = false;
-        results.removeAttribute('aria-busy');
-        if (refreshQueued) refreshHistory?.(true);
-      }
-    }
-  }
-
-  days.onclick = event => {
-    const button = event.target.closest('[data-date]');
-    if (button) void loadDay(button.dataset.date).catch(error => { if (id === renderID) flash(errorText(error)); });
-  };
-  results.onclick = async event => {
-    const button = event.target.closest('button');
-    if (!button) return;
-    if (button.dataset.slot) {
-      const slot = slots.find(item => String(item.ID) === button.dataset.slot);
-      if (slot && Date.parse(slot.DateTime) > Date.now()) bookingDialog(slot);
-      else await run(button, () => loadDay(selectedHistoryDay));
-      return;
-    }
-    if (!button.hasAttribute('data-more') || !next) return;
-    const request = ++generation;
-    busy = true;
-    await run(button, async () => {
-      try {
-        const page = await api('history', { After: next });
-        if (!current(request)) return;
-        renderSlots([...slots, ...page.Slots], page.Next);
-        (results.querySelector(`[data-slot="${page.Slots[0]?.ID}"]`) ?? results).focus();
-      } catch (error) {
-        if (!current(request)) return;
-        if (error.key !== 'error.stale') throw error;
-        await loadDay(selectedHistoryDay);
-      } finally {
-        if (current(request)) {
-          busy = false;
-          if (refreshQueued) refreshHistory?.(true);
-        }
-      }
-    });
-  };
-  refreshHistory = (force = false) => {
-    if (id !== renderID || document.hidden) return;
-    refreshQueued ||= force;
-    if (busy || document.querySelector('dialog[open]')) return;
-    refreshQueued = false;
-    void loadDay(selectedHistoryDay, true).catch(() => {});
-  };
-  await loadDay(selectedHistoryDay);
-}
-
-window.setInterval(() => refreshHistory?.(), 60_000);
-document.addEventListener('visibilitychange', () => refreshHistory?.());
+// The visible schedule and its snapshot are read again every minute and on return.
+window.setInterval(() => scheduleView?.refresh(), 60_000);
+document.addEventListener('visibilitychange', () => scheduleView?.refresh());
 
 async function getCities(refresh = false) {
   if (!refresh && cities) return cities;
@@ -1183,6 +1137,13 @@ function mountChannels(panel, id) {
   void request();
 }
 
+// Browser-only: a Telegram session never requests channels or link commands.
+function notificationsScreen(id) {
+  if (!webSession || telegram?.initData) return settingsScreen(id);
+  show(titleFor('notifications'), channelSection());
+  mountChannels(main.querySelector('#channels'), id);
+}
+
 async function settingsScreen(id) {
   show(titleFor('settings'), `<div class="stack">
     ${accountSection()}
@@ -1210,6 +1171,7 @@ async function settingsScreen(id) {
     </dialog></div>`);
   const panel = main.querySelector('#channels');
   if (panel) mountChannels(panel, id);
+  if (webSession) addSignOut(main.querySelector(':scope > .stack'));
   const form = main.querySelector('#preferences');
   const ratingSwitches = { Enabled: form.elements.ratings, ZnanyLekarz: form.elements.znany };
   const syncRatings = () => { form.elements.znany.disabled = !form.elements.ratings.checked; };
@@ -1279,7 +1241,10 @@ async function settingsScreen(id) {
 
 async function editor(watch, focusPicks = false) {
   const id = ++renderID;
-  markTab('watches');
+  leaveScreen();
+  editing = true;
+  markTab('searches');
+  syncBack();
   const title = t(watch ? 'editor.edit' : 'watches.new');
   show(title, pending('editor.loading_cities'));
   let options;
@@ -1713,7 +1678,7 @@ async function editor(watch, focusPicks = false) {
     if (stepInvalid(step)) return;
     goTo(step + 1);
   };
-  back.onclick = () => (step === 1 ? void switchTab(tab) : goTo(step - 1));
+  back.onclick = () => (step === 1 ? void switchTab('searches') : goTo(step - 1));
   const advanced = form.querySelector('#advanced');
   summary.onclick = async (event) => {
     const target = event.target.closest('[data-goto]');
@@ -1759,17 +1724,19 @@ async function editor(watch, focusPicks = false) {
           } catch (failure) {
             // The search was already saved. Avoid creating a duplicate if the
             // separate consent request lost a race or the response was lost.
-            await switchTab('watches');
+            selectWatch(saved.ID);
+            await switchTab('searches');
             flash(errorText(failure));
             return;
           }
         }
+        selectWatch(saved.ID);
       } finally {
         form.inert = false;
       }
       if (id !== renderID) return;
-      await switchTab('watches');
-      if (tab === 'watches') flash(t('watches.saved'));
+      await switchTab('searches');
+      if (tab === 'searches') flash(t('watches.saved'));
     }, error);
   };
   const remove = form.querySelector('#delete');
@@ -1777,7 +1744,8 @@ async function editor(watch, focusPicks = false) {
     if (!window.confirm(t('editor.confirm_delete'))) return;
     void run(remove, async () => {
       await api('status', { ID: watch.ID, ConfigVersion: watch.ConfigVersion, Status: 'deleted' });
-      await update('watches');
+      selectWatch(0);
+      await update('searches');
       flash(t('watches.deleted'));
     }, error);
   };
@@ -1788,13 +1756,22 @@ function screenError(title, error, retry) {
   if (retry) main.querySelector('button').onclick = retry;
 }
 
+// Leaving a screen cancels its reads and timers before the next one renders.
+function leaveScreen() {
+  scheduleView?.destroy();
+  scheduleView = null;
+  editing = false;
+}
+
 async function switchTab(next, { reload = true } = {}) {
   clearLinkProof();
   clearTimeout(flashTimer);
   announcement.textContent = '';
+  leaveScreen();
   tab = next;
   const id = ++renderID;
   markTab(tab);
+  syncBack();
   try {
     if (reload) {
       main.inert = true;
@@ -1809,8 +1786,9 @@ async function switchTab(next, { reload = true } = {}) {
         clearTimeout(indicator);
       }
     }
-    if (tab === 'watches') watches();
-    if (tab === 'history') await historyScreen(id);
+    if (tab === 'searches') searchesScreen(id);
+    if (tab === 'visits') visitsScreen();
+    if (tab === 'notifications') await notificationsScreen(id);
     if (tab === 'settings') await settingsScreen(id);
   } catch (error) {
     if (id === renderID) screenError(titleFor(next), error, () => switchTab(next, { reload }));
@@ -1819,15 +1797,13 @@ async function switchTab(next, { reload = true } = {}) {
 
 function applySnapshot(latest) {
   state = latest;
-  setCount('watches', state.Watches?.length ?? 0);
-  setCount('history', state.AvailableSlots);
   setLanguage(Object.hasOwn(languages, state.Locale) ? state.Locale : initialLanguage(telegram));
   renderLanguage();
 }
 
 async function update(next) {
   applySnapshot(await api('load'));
-  navigation.hidden = false;
+  topbar.hidden = false;
   await switchTab(next, { reload: false });
 }
 
@@ -1835,13 +1811,19 @@ async function start() {
   const params = new URLSearchParams(location.search);
   setLanguage(initialLanguage(telegram, params.get('lang')));
   renderLanguage();
-  if (!telegram?.initData && !await startWebSession()) return;
-  // Older bot links still say tab=home; Found is the home now.
-  const initial = params.get('tab') === 'home' ? 'history' : params.get('tab');
+  if (telegramLaunch && !telegram?.initData) {
+    // /mini or a messenger launch without verifiable init data: never fall back to cookies.
+    screenError('Luxmed Watcher', new DashboardError('error.open_from_bot'));
+    return;
+  }
+  if (!telegramLaunch && !await startWebSession()) return;
+  const requested = legacyTabs[params.get('tab')] ?? params.get('tab');
+  // A verified chat link wins over the requested tab.
+  const initial = wantedSlot ? 'searches' : requested;
   try {
     if (!webSession) ({ token: apiToken } = await api('auth'));
     void getCities(true).catch(() => {});
-    await update(tabs.includes(initial) ? initial : 'history');
+    await update(tabs.includes(initial) ? initial : 'searches');
   } catch (error) {
     screenError('Luxmed Watcher', error, error?.key === 'error.access_denied' ? undefined : () => {
       show('Luxmed Watcher', pending('dashboard.loading'), false);
@@ -1853,15 +1835,16 @@ async function start() {
 // Keep the proof in this document only. Never silently adopt a later login.
 function endWebTab() {
   clearLinkProof();
+  leaveScreen();
   webBinding = '';
-  navigation.hidden = true;
+  topbar.hidden = true;
   document.querySelectorAll('dialog[open]').forEach(dialog => dialog.remove());
   main.replaceChildren();
   location.replace('/app?session=changed');
 }
 
 function webLogin(denied = false) {
-  navigation.hidden = true;
+  topbar.hidden = true;
   show('Luxmed Watcher', `<div class="card stack">
     ${denied ? `<p role="alert">${text('error.access_denied')}</p>` : ''}
     <a class="primary button" href="/api/dashboard/web/login">${escape(webText('sign_in'))}</a></div>`);
@@ -1905,7 +1888,6 @@ async function startWebSession() {
     }
     if (data.authenticated !== true || data.telegram !== false) throw new Error();
     webSession = true;
-    addSignOut(navigation);
     return true;
   } catch {
     screenError('Luxmed Watcher', new DashboardError('error.unavailable'), () => void start());
@@ -1932,7 +1914,7 @@ function addSignOut(parent) {
   if (parent.querySelector('[data-sign-out]')) return;
   const button = document.createElement('button');
   button.type = 'button';
-  button.className = 'settings-tab';
+  button.className = 'secondary sign-out';
   button.dataset.signOut = '';
   button.textContent = webText('sign_out');
   button.onclick = async () => {
@@ -1958,6 +1940,39 @@ function addSignOut(parent) {
 telegram?.expand();
 telegram?.enableVerticalSwipes?.();
 
+// Telegram supplies its own light or dark scheme; the browser follows the system.
+function applyTelegramTheme() {
+  if (!telegramLaunch || !telegram) return;
+  if (['light', 'dark'].includes(telegram.colorScheme)) document.documentElement.dataset.theme = telegram.colorScheme;
+  const color = getComputedStyle(document.documentElement).getPropertyValue('--paper').trim();
+  if (!/^#[0-9a-f]{6}$/i.test(color)) return;
+  try {
+    telegram.setHeaderColor?.(color);
+    telegram.setBackgroundColor?.(color);
+    telegram.setBottomBarColor?.(color);
+  } catch {
+    // Older clients accept only theme keys; their default colors still work.
+  }
+}
+applyTelegramTheme();
+telegram?.onEvent?.('themeChanged', applyTelegramTheme);
+
+// Back closes the topmost dialog first, then a nested screen, then returns to Searches.
+function syncBack() {
+  const button = telegram?.BackButton;
+  if (!telegramLaunch || !button) return;
+  if (document.querySelector('dialog[open]') || editing || tab !== 'searches') button.show?.();
+  else button.hide?.();
+}
+telegram?.BackButton?.onClick?.(() => {
+  const dialog = [...document.querySelectorAll('dialog[open]')].at(-1);
+  if (dialog) {
+    // Let each dialog run its own cancel handling, such as erasing a link command.
+    if (dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) dialog.close();
+  } else if (editing || tab !== 'searches') void switchTab('searches');
+});
+new MutationObserver(syncBack).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] });
+
 main.addEventListener('click', (event) => {
   const link = event.target.closest('a');
   if (![portal, referralsPortal].includes(link?.href) || !telegram?.openLink) return;
@@ -1965,7 +1980,7 @@ main.addEventListener('click', (event) => {
   telegram.openLink(link.href);
 });
 
-navigation.onclick = (event) => {
+topbar.onclick = (event) => {
   const button = event.target.closest('[data-tab]');
   if (button) void switchTab(button.dataset.tab);
 };

@@ -2,6 +2,15 @@
 
 The dashboard and the Chrome sign-in viewer can be used from a normal browser through OpenID Connect (OIDC). Telegram Mini App access keeps working unchanged and the two can run side by side. Web sign-in is off unless `LUXMED_WEB_OIDC_ISSUER` is set.
 
+## Schedule entry points
+
+Use `/app` for the browser and `/mini` for Telegram on the same origin. Older
+Telegram launches at `/app` still authenticate with signed init data. An
+unverified `/mini` launch must reopen from the bot, even in a signed-in browser.
+The URL never selects an account. Both clients read `POST /api/dashboard/schedule`
+under the same ownership checks as the other dashboard actions. A notification
+first resolves its slot through `history`. The private Control API has no schedule route.
+
 ## Flow
 
 1. `GET /app` outside Telegram calls `POST /api/dashboard/web/session`. Without a session it shows **Sign in**, a link to `GET /api/dashboard/web/login`.

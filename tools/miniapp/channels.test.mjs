@@ -1,72 +1,11 @@
 // Run with node --test tools/miniapp/channels.test.mjs after installing
 // tools/browser-session dependencies and its Playwright Chromium.
-import { before, after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-
-const { chromium } = createRequire(new URL('../browser-session/package.json', import.meta.url))('playwright');
-const locales = ['en', 'pl', 'ru', 'be', 'uk'];
-const read = path => readFileSync(new URL(path, import.meta.url));
-const words = Object.fromEntries(locales.map(lang => [lang, JSON.parse(read('../../internal/i18n/web/' + lang + '.json'))]));
-const binding = 'a'.repeat(64);
-const proof = 'A'.repeat(26);
-const kinds = ['slots_found', 'confirmed', 'confirmed_watch_kept', 'unknown', 'day', 'two_hours', 'reconnect_required'];
-let browser;
-before(async () => { browser = await chromium.launch({ chromiumSandbox: true }); });
-after(async () => { await browser?.close(); });
+import { dashboardPage, locales, proof, kinds, words } from './dashboard-fixture.mjs';
 
 async function dashboard(t, locale = 'en', telegram = false) {
-  const page = await browser.newPage({ viewport: { width: 320, height: 720 } });
-  page.setDefaultTimeout(3000);
-  const errors = [];
-  const calls = [];
-  const channels = {
-    telegramEnabled: true, canLink: true, telegramID: '',
-    destinations: [{ id: 7, channel: 'webhook', instance: 'default', enabled: Object.fromEntries(kinds.map(kind => [kind, true])) }],
-  };
-  const handlers = {
-    'web/session': () => ({ authenticated: true, telegram: false, binding }),
-    'web/logout': () => 503,
-    auth: () => ({ token: 'fixture' }),
-    cities: () => [{ ID: 1, Name: 'Warszawa' }],
-    load: () => ({ Watches: [], Bookings: [], Locale: locale, CityID: 1, AccountStatus: 'connected' }),
-    channels: () => channels,
-    'link-telegram': () => ({ proof }),
-  };
-  t.after(async () => {
-    await page.close();
-    assert.deepEqual(errors, []);
-  });
-  page.on('pageerror', e => errors.push(e.message));
-  await page.addInitScript(tg => {
-    if (tg) window.Telegram = { WebApp: { initData: 'fixture', ready() {}, expand() {} } };
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText: value => { window.copied = value; } } });
-  }, telegram);
-  await page.route('**/*', async route => {
-    const req = route.request();
-    const url = new URL(req.url());
-    if (url.origin !== 'https://watcher.test' || /\/id\b|\/link\b(?!-telegram)|A{26}/.test(decodeURIComponent(url.href))) {
-      errors.push('invalid request URL');
-      return route.abort();
-    }
-    const path = url.pathname;
-    if (path === '/i18n.js') return route.fulfill({ contentType: 'text/javascript', body: 'export default ' + JSON.stringify(words) });
-    if (!path.startsWith('/api/dashboard/')) {
-      const file = path === '/app' ? '/dashboard.html' : path;
-      return route.fulfill({ path: new URL('./web' + file, import.meta.url).pathname });
-    }
-    const action = path.slice('/api/dashboard/'.length);
-    if (!handlers[action] || req.method() !== 'POST' ||
-        (!telegram && action !== 'web/session' && req.headers()['x-watcher-web-session'] !== binding)) {
-      errors.push(action);
-      return route.abort();
-    }
-    const payload = req.postDataJSON();
-    calls.push({ action, payload });
-    const data = await handlers[action](payload);
-    return route.fulfill(typeof data === 'number' ? { status: data } : { json: data });
-  });
+  const { page, channels, handlers, calls } = await dashboardPage(t, locale, telegram);
   await page.goto('https://watcher.test/app?tab=settings');
   await page.locator('#preferences').waitFor();
   if (!telegram) await page.locator('#channels form').waitFor();

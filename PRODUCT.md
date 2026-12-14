@@ -10,7 +10,7 @@ The approved personal dashboard is [Mint Schedule, variant 2](docs/plans/mint-sc
 
 ## Users
 
-The owner plus a handful of invited family and friends who live in Poland and are LUX MED patients. They use the product on phones, inside Telegram: the bot sends a message when a slot opens, and the Mini App opens from that chat. Languages: Polish, English, Russian, Ukrainian, Belarusian.
+The owner plus a handful of invited family and friends who live in Poland and are LUX MED patients. They use desktop and mobile browsers as well as Telegram. In Telegram, the bot sends a message when a slot opens, and the Mini App opens from that chat. Languages: Polish, English, Russian, Ukrainian, Belarusian.
 
 ## Product Purpose
 
@@ -20,7 +20,7 @@ The most frequent job in the Mini App is **seeing what was found**: open from a 
 
 ## Positioning
 
-A private watcher bound to the user's own LUX MED account, living in Telegram. It does not replace the portal; it watches it continuously and hands the user straight to booking (or books, where the server offers it).
+A private watcher bound to the user's own LUX MED account, available in the browser and Telegram. It does not replace the portal; it watches it continuously and hands the user straight to booking (or books, where the server offers it).
 
 ## Operating Context
 
@@ -31,11 +31,11 @@ A private watcher bound to the user's own LUX MED account, living in Telegram. I
 
 ## Capabilities and Constraints
 
-- Mini App screens: Home, Searches (watches), Results (found slots history), Settings, plus the new/edit search editor and booking dialog.
+- Searches with a filtered schedule, visits, personal settings, web notification channels, search editor and booking confirmation.
 - Plain HTML/CSS/ES modules served by the Go Mini App server; no build step. Svelte 5 + Vite only if complexity grows.
 - All copy comes from `internal/i18n/web/*.json` (five locales); no hardcoded user-facing strings.
 - Searches have states: active, paused; check health: last success, LUX MED unavailable, partial results, sign-in required.
-- Slots: available or expired/taken; grouped by day, then clinic address.
+- Show available times by search, Warsaw date, doctor and clinic address. A stale notification must never silently select another time.
 
 ## Brand Commitments
 

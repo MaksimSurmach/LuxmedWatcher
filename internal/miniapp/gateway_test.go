@@ -288,6 +288,17 @@ func TestGatewayServesLocalizedPagesAndBundledDictionaries(t *testing.T) {
 	if err := json.Unmarshal(res.Body.Bytes()[len(prefix):], &dictionaries); err != nil {
 		t.Fatal(err)
 	}
+	for _, path := range []string{"/features/schedule.js", "/features/schedule-model.js", "/features/schedule.css", "/features/", "/dashboard.html"} {
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, path, nil))
+		want := http.StatusOK
+		if path == "/features/" || path == "/dashboard.html" {
+			want = http.StatusNotFound
+		}
+		if res.Code != want {
+			t.Errorf("%s returned %d, want %d", path, res.Code, want)
+		}
+	}
 	boot := httptest.NewRecorder()
 	handler.ServeHTTP(boot, httptest.NewRequest(http.MethodGet, "/boot.js", nil))
 	if boot.Code != http.StatusOK || !strings.HasPrefix(boot.Header().Get("Content-Type"), "text/javascript") {
@@ -295,7 +306,7 @@ func TestGatewayServesLocalizedPagesAndBundledDictionaries(t *testing.T) {
 	}
 	for _, locale := range i18n.SupportedLocales {
 		t.Run(locale, func(t *testing.T) {
-			for _, path := range []string{"/", "/app"} {
+			for _, path := range []string{"/", "/app", "/mini"} {
 				req := httptest.NewRequest(http.MethodGet, path+"?lang="+locale, nil)
 				req.Header.Set("Accept-Language", "en-US")
 				res := httptest.NewRecorder()

@@ -1,0 +1,262 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { dashboardPage, locales } from './dashboard-fixture.mjs';
+import { emptySelection, groupSlots, neighbours, remainingInDay, requestBody, warsawDate } from './web/features/schedule-model.js';
+
+const day = '2038-01-01';
+const slot = (ID, minute, fields = {}) => ({
+  ID, WatchID: 4, DoctorID: 7, FacilityID: 12, Service: 'Echo', Doctor: 'Anna Nowak', Facility: 'Centrum',
+  Address: 'ul. Postępu 21C', DateTime: day + 'T08:' + String(minute).padStart(2, '0') + ':00+01:00', ...fields,
+});
+
+test('Calendar uses Warsaw even on a device in another zone', () => {
+  assert.equal(warsawDate('2037-12-31T23:15:00Z'), day);
+  assert.equal(warsawDate('2026-03-29T22:15:00Z'), '2026-03-30');
+  assert.equal(warsawDate('2026-10-25T22:15:00Z'), '2026-10-25');
+});
+
+test('Dates and rows preserve IDs across page boundaries and ambiguous addresses', () => {
+  const slots = [slot(3, 10), slot(1, 0), slot(2, 5, { DoctorID: 8 }), slot(3, 10),
+    slot(4, 20, { Address: 'Prosta 51' }), slot(5, 25, { DoctorID: 0 }), slot(6, 30, { DoctorID: 0 })];
+  const [first] = groupSlots(slots);
+  assert.deepEqual(first.rows.map(row => row.slots.map(s => s.ID)), [[1, 3], [2], [4], [5], [6]]);
+  assert.equal(remainingInDay([{ Date: day, Count: 29 }], slots), 23);
+  assert.deepEqual(neighbours([...slots.slice(0, 3), slot(12, 4, { WatchID: 9 })], slots[2], 3, 0).map(s => s.ID), [1, 3]);
+});
+
+test('Omitted filters differ from unnamed providers and cursor repeats the selection', () => {
+  assert.deepEqual(requestBody(emptySelection()), {});
+  const After = { View: 'case', Offset: 24 };
+  const filter = { WatchID: 4, DoctorID: 0, FacilityID: 0, Day: day, Period: 'am' };
+  assert.deepEqual(requestBody(filter, After), { ...filter, After });
+});
+
+const otherDay = '2038-01-03';
+const appointment = slot(1, 15);
+const another = slot(2, 30);
+const next = { View: 'case', Offset: 1 };
+
+function schedule(Slots = [appointment], properties = {}) {
+  return {
+    AsOf: day + 'T07:30:00+01:00', SelectedWatchID: 4, TotalUnique: 2,
+    WatchCounts: [{ WatchID: 4, Count: 2 }, { WatchID: 5, Count: 0 }],
+    Days: [{ Date: day, Count: 2 }], Matched: { Slots: 2, Days: 1, Doctors: 1, Facilities: 1 },
+    Doctors: [{ ID: 7, Name: appointment.Doctor }],
+    Facilities: [{ ID: 12, Name: appointment.Facility, Address: appointment.Address }],
+    Slots, More: false, ...properties,
+  };
+}
+
+async function setup(t, { locale = 'en', telegram = false, start = '', service = 'Echo' } = {}) {
+  const ctx = await dashboardPage(t, locale, telegram, start);
+  const watch = {
+    ID: 4, ConfigVersion: 3, ServiceName: service, ServiceID: 7, CityName: 'Warszawa', CityID: 1, NextDays: 14,
+    Status: 'active', LastSuccessAt: day + 'T07:28:00+01:00', CheckIntervalSeconds: 600, TimeWindows: [],
+  };
+  ctx.handlers.load = () => ({
+    Locale: locale, CityID: 1, AccountStatus: 'connected', Booking: true, Bookings: [],
+    Watches: [watch, { ...watch, ID: 5, Status: 'paused', ServiceName: 'USG' }],
+  });
+  ctx.handlers.schedule = () => schedule([appointment, another]);
+  ctx.page.setDefaultTimeout(4500);
+  ctx.open = async (path = telegram ? '/mini' : '/app') => {
+    await ctx.page.goto('https://watcher.test' + path);
+    await ctx.page.locator('[data-slot="1"]').waitFor();
+  };
+  return ctx;
+}
+
+for (const locale of locales) test('Schedule fits compact and wide layouts in ' + locale, async t => {
+  const { page, open } = await setup(t, { locale, service: 'Konsultacja kardiologiczna z badaniem echokardiograficznym' });
+  await open();
+  for (const width of [360, 390, 759, 760, 761, 768, 929, 930, 931, 1149, 1150, 1151, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'overflow at ' + width);
+    assert.equal(await page.locator('[data-watch-select]').isVisible(), width <= 930);
+    const box = await page.locator('[data-slot="1"]').boundingBox();
+    assert.ok(box.width >= 44 && box.height >= 44, 'small time button at ' + width);
+  }
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  const button = page.locator('[data-slot="1"]');
+  assert.match(await button.getAttribute('aria-label'), /Anna Nowak/);
+  await button.focus();
+  await page.keyboard.press('Enter');
+  await page.locator('#booking[open]').waitFor();
+  assert.match(await page.locator('#booking').innerText(), /Postępu/);
+  await page.keyboard.press('Escape');
+  await page.locator('#booking[open]').waitFor({ state: 'detached' });
+  assert.equal(await button.evaluate(el => document.activeElement === el), true);
+});
+
+test('Same-day continuation, next days and back keep the original selection', async t => {
+  const { page, handlers, open, calls } = await setup(t);
+  const later = slot(3, 10, { DateTime: otherDay + 'T08:10:00+01:00' });
+  const Days = [{ Date: day, Count: 2 }, { Date: otherDay, Count: 1 }];
+  handlers.schedule = ({ After }) => {
+    if (!After) return schedule([appointment], { Days, More: true, Next: next });
+    if (After.Offset === 1) return schedule([another], { Days, More: true, Next: { ...next, Offset: 2 } });
+    return schedule([later], { Days });
+  };
+  await open();
+  await page.locator('[data-page=day]').click();
+  await page.locator('[data-slot="2"]').waitFor();
+  assert.deepEqual(calls.filter(c => c.action === 'schedule').at(-1).payload, { WatchID: 4, After: next });
+  assert.equal(await page.locator('[data-slot]').count(), 2);
+  await page.locator('[data-page=next]').click();
+  await page.locator('[data-slot="3"]').waitFor();
+  assert.equal(await page.locator('[data-slot]').count(), 1);
+  await page.locator('[data-page=prev]').click();
+  await page.locator('[data-slot="1"]').waitFor();
+  assert.equal(await page.locator('[data-slot]').count(), 2);
+});
+
+test('A stale cursor restarts with the current filters. Switching searches clears them', async t => {
+  const { page, handlers, open, calls } = await setup(t);
+  let expired = false;
+  handlers.schedule = ({ WatchID, DoctorID, After }) => {
+    if (WatchID === 5) return schedule([], { SelectedWatchID: 5, Days: [], Doctors: [], Facilities: [] });
+    if (After) { expired = true; return 404; }
+    if (expired) return schedule([another]);
+    return schedule([appointment], { More: !!DoctorID, Next: next });
+  };
+  await open();
+  await page.locator('[data-filter=doctor]').selectOption('7');
+  await page.locator('[data-page=day]').click();
+  await page.locator('[data-slot="2"]').waitFor();
+  assert.deepEqual(calls.filter(c => c.action === 'schedule').at(-1).payload, { WatchID: 4, DoctorID: 7 });
+  await page.locator('[data-watch-select]').selectOption('5');
+  await page.locator('[data-resume]').waitFor();
+  assert.deepEqual(calls.filter(c => c.action === 'schedule').at(-1).payload, { WatchID: 5 });
+  assert.equal(await page.locator('[data-slot]').count(), 0);
+});
+
+for (const path of ['/app', '/mini']) test('Telegram opens only the verified linked time on ' + path, async t => {
+  const { page, open, handlers, calls } = await setup(t, { telegram: true, start: 'slot-2-' + day });
+  handlers.history = () => ({ Linked: another, Slots: [appointment] });
+  await open(path);
+  const dialog = page.locator('#booking[open]');
+  await dialog.waitFor();
+  assert.match(await dialog.innerText(), /08:30/);
+  assert.deepEqual(calls.find(c => c.action === 'history').payload, { Day: day, SlotID: 2 });
+  assert.ok(!calls.some(c => c.action === 'web/session'));
+  await page.evaluate(() => window.tgBack());
+  await dialog.waitFor({ state: 'detached' });
+});
+
+test('Missing Telegram time never substitutes the nearest one', async t => {
+  const { page, handlers, open } = await setup(t, { telegram: true, start: 'slot-9-' + day });
+  handlers.history = () => ({ Slots: [appointment] });
+  await open();
+  await page.locator('[data-notices] > *').first().waitFor();
+  assert.equal(await page.locator('#booking[open]').count(), 0);
+});
+
+test('Unsigned /mini cannot silently use a browser session', async t => {
+  const { page, calls } = await dashboardPage(t);
+  await page.goto('https://watcher.test/mini');
+  await page.locator('#boot').waitFor({ state: 'hidden' });
+  assert.deepEqual(calls, []);
+});
+
+test('A later filter wins even if the previous response arrives last', async t => {
+  const { page, handlers, open } = await setup(t);
+  const old = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  handlers.schedule = ({ Period }) => {
+    if (Period === 'am') {
+      started.resolve();
+      return old.promise;
+    }
+    return Period ? schedule([], { Days: [], Matched: { Slots: 0, Days: 0, Doctors: 0, Facilities: 0 } }) : schedule();
+  };
+  await open();
+  const period = page.locator('[data-filter=period]');
+  await period.selectOption('am');
+  await started.promise;
+  await period.selectOption('eve');
+  await page.locator('#schedule [data-reset]').waitFor();
+  old.resolve(schedule([another]));
+  await page.locator('#schedule [data-reset]').click();
+  await page.locator('[data-slot="1"]').waitFor();
+  assert.equal(await page.locator('[data-slot="2"]').count(), 0);
+});
+
+test('Failed refresh keeps the last snapshot but blocks booking until recovery', async t => {
+  const { page, handlers, open } = await setup(t);
+  await open();
+  handlers.schedule = () => 503;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await page.locator('[data-retry]').first().waitFor();
+  assert.equal(await page.locator('[data-slot="1"]').isDisabled(), true);
+  handlers.schedule = () => schedule([another]);
+  await page.locator('[data-retry]').first().click();
+  await page.locator('[data-slot="2"]:enabled').waitFor();
+  assert.equal(await page.locator('[data-slot="1"]').count(), 0);
+});
+
+test('A stale pause reloads the watch, never retries the mutation', async t => {
+  const { page, handlers, open, calls } = await setup(t);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  handlers.status = () => 412;
+  await open();
+  await Promise.all([
+    page.waitForResponse(r => r.url().endsWith('/schedule')),
+    page.locator('[data-pause]').click(),
+  ]);
+  assert.deepEqual(calls.filter(c => c.action === 'status').map(c => c.payload), [{ ID: 4, ConfigVersion: 3, Status: 'paused' }]);
+  assert.equal(calls.filter(c => c.action === 'load').length, 2);
+});
+
+for (const result of ['unknown', 'taken', 'pending', 503]) test('Double booking click and outcome ' + result, async t => {
+  const { page, handlers, open, calls } = await setup(t);
+  handlers.book = () => typeof result === 'number' ? result : { Status: result };
+  await open();
+  await page.locator('[data-slot="1"]').click();
+  await page.locator('#booking-open').evaluate(button => { button.click(); button.click(); });
+  if (result === 'taken') {
+    await page.locator('[data-near="2"]').waitFor();
+    await page.locator('[data-near="2"]').click();
+    assert.match(await page.locator('#booking').innerText(), /08:30/);
+  } else {
+    await page.locator('#booking-note.outcome').waitFor();
+    assert.equal(await page.locator('#booking-reminders').isVisible(), false);
+  }
+  assert.deepEqual(calls.filter(c => c.action === 'book').map(c => c.payload), [{ ID: 1 }]);
+});
+
+test('Revoking a Telegram session clears rendered appointments and closes confirmation', async t => {
+  const { page, handlers, open } = await setup(t, { telegram: true });
+  await open();
+  handlers.load = () => 403;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await page.locator('[data-slot]').first().waitFor({ state: 'detached' });
+  assert.equal(await page.locator('#topbar').isVisible(), false);
+  assert.doesNotMatch(await page.locator('body').innerText(), /Anna Nowak|Postępu/);
+});
+
+test('A failed state read cannot leave a previous snapshot bookable', async t => {
+  const { page, open, handlers } = await setup(t);
+  await open();
+  handlers.load = () => 503;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await page.locator('[data-retry]').first().waitFor();
+  assert.equal(await page.locator('[data-slot="1"]').isDisabled(), true);
+});
+
+test('No slot from a failed filter survives under a different search', async t => {
+  const { page, open, handlers } = await setup(t);
+  await open();
+  handlers.schedule = () => 503;
+  await page.locator('[data-watch-select]').selectOption('5');
+  await page.locator('[data-retry]').first().waitFor();
+  assert.equal(await page.locator('[data-slot]').count(), 0);
+});
+
+test('An unavailable schedule cannot open a linked confirmation', async t => {
+  const { page, handlers } = await setup(t, { telegram: true, start: 'slot-2-' + day });
+  handlers.history = () => ({ Linked: another });
+  handlers.schedule = () => 503;
+  await page.goto('https://watcher.test/mini');
+  await page.locator('[data-retry]').first().waitFor();
+  assert.equal(await page.locator('#booking[open]').count(), 0);
+});

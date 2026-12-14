@@ -42,6 +42,19 @@ numeric profile keys in `LUXMED_BROWSER_ACCOUNT_IDS` (falls back to
 docker compose -f docker-compose.yml -f compose.miniapp.yml up -d --build
 ```
 
+Serve `/app` (browser), `/mini` (Telegram), `/features/*` and the existing
+viewer and API paths on the same HTTPS origin. Forward to the gateway on
+8090. Keep the dashboard listener private. The gateway image contains the
+static files and serves an explicit allowlist. No frontend build or Node
+server is needed.
+
+For a staged upgrade install the watcher with the schedule endpoint first.
+Keep the bot on the old link until the gateway serves both paths, or route
+`/mini` internally to `/app` on the old gateway during the transition. Verify
+the OIDC callback still lands on `/app`. For rollback keep that rewrite
+for existing chat buttons and restore the previous gateway and bot together.
+Keep the same database, profiles and booking journal.
+
 The gateway (`miniapp-agent`) reaches the built-in worker at
 `http://luxmed-watcher:8091` and `http://luxmed-watcher:8092/vnc`. For that the
 watcher sets `LUXMED_BROWSER_LISTEN_HOST=0.0.0.0` inside its container; ports
