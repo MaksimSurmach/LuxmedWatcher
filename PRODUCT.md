@@ -6,6 +6,8 @@
 
 web
 
+The approved personal dashboard is [Mint Schedule, variant 2](docs/plans/mint-schedule.md) (2026-12-13). Desktop shows saved searches alongside the selected schedule. Mobile web and Telegram use a compact search selector. Keep date filtering within the selected search and preserve direct entry from a Telegram notification.
+
 ## Users
 
 The owner plus a handful of invited family and friends who live in Poland and are LUX MED patients. They use the product on phones, inside Telegram: the bot sends a message when a slot opens, and the Mini App opens from that chat. Languages: Polish, English, Russian, Ukrainian, Belarusian.

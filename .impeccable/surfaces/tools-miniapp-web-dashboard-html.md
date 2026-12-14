@@ -7,6 +7,8 @@ related_targets: ["tools/miniapp/web/index.html"]
 
 # Mini App (Telegram) — dashboard and sign-in
 
+> **Dashboard direction approved 2026-12-13.** [Mint Schedule, variant 2](../../docs/plans/mint-schedule.md) supersedes the dashboard direction below for the next implementation. Use the three approved views there. This older brief remains a record of the shipping UI and the unchanged sign-in viewer.
+
 Scope: tools/miniapp/web (dashboard.html/css/js, index.html/style.css). Mode: Operate.
 Audience: owner + invited family/friends in Poland, phone, inside Telegram. Job order: see what was found → check searches are alive → request a new search.
 Constraints: plain HTML/CSS/ES modules; copy in internal/i18n/web/*.json (pl, en, ru, uk, be); Warsaw time; light + dark (system); 360px+. User brand commitment: soft, calm, premium & minimal; no black-and-yellow.

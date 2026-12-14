@@ -207,6 +207,8 @@ components:
 
 # Design System: Luxmed Watcher
 
+> **Approved dashboard redesign · 2026-12-13.** Use [Mint Schedule, variant 2](docs/plans/mint-schedule.md) for the next desktop, mobile web and Telegram Mini App screens. The Ticket Wallet tokens and rules below document the current implementation until migration. The standalone sign-in viewer keeps its current design.
+
 ## Overview
 
 **Creative North Star: "The Ticket Wallet"**
