@@ -40,8 +40,10 @@ func TestWatchVersionProtectsConsentAndResume(t *testing.T) {
 		}
 		other := user
 		other.ID++
-		if err := s.SetAutoBook(ctx, other, id, 1, true); !errors.Is(err, watches.ErrNotFound) {
-			t.Fatalf("foreign consent: %v", err)
+		for _, inaccessible := range []int64{id, id + 1} { // foreign and missing
+			if err := s.SetAutoBook(ctx, other, inaccessible, 1, true); !errors.Is(err, watches.ErrNotFound) {
+				t.Fatalf("consent for inaccessible watch %d: %v", inaccessible, err)
+			}
 		}
 		must(db.MarkWatchChecked(ctx, id, true, ""))
 		stale := check(1, false, model.WatchStatusActive)
@@ -66,6 +68,40 @@ func TestWatchVersionProtectsConsentAndResume(t *testing.T) {
 		must(s.SetStatus(ctx, user, id, 5, model.WatchStatusDeleted))
 		if _, err := s.Get(ctx, user, id); !errors.Is(err, watches.ErrNotFound) {
 			t.Fatalf("deleted watch visible: %v", err)
+		}
+	})
+}
+
+func TestInvalidStoredFiltersDoNotWidenOrBlockOtherWatches(t *testing.T) {
+	testStores(t, func(t *testing.T, ctx context.Context, db *DB) {
+		user, err := db.UpsertTelegramUser(ctx, model.User{TelegramUserID: 11, TelegramChatID: 22, Status: model.UserStatusActive, Role: model.UserRoleUser})
+		if err != nil {
+			t.Fatal(err)
+		}
+		create := func() int64 {
+			t.Helper()
+			id, err := db.CreateWatch(ctx, model.Watch{UserID: user.ID, CityID: 1, ServiceID: 2, NextDays: 14, CheckIntervalSeconds: 300})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
+		bad, good := create(), create()
+		if err := db.SetWatchAutoBook(ctx, user.ID, bad, 1, true); err != nil {
+			t.Fatal(err)
+		}
+		for _, badJSON := range [][2]string{{"[1,", "[]"}, {"[]", "[1]"}} {
+			if _, err := db.sql.ExecContext(ctx, "UPDATE watches SET facility_ids=$1, time_windows=$2 WHERE id=$3", badJSON[0], badJSON[1], bad); err != nil {
+				t.Fatal(err)
+			}
+			service := watches.Service{Store: db}
+			if watch, err := service.Get(ctx, user, bad); !errors.Is(err, watches.ErrNotFound) || watch.AutoBook {
+				t.Fatal("returned an armed watch with unreadable filters")
+			}
+			due, err := db.DueWatches(ctx, 1)
+			if err != nil || len(due) != 1 || due[0].ID != good {
+				t.Fatalf("healthy watch blocked by broken filters: %v", err)
+			}
 		}
 	})
 }

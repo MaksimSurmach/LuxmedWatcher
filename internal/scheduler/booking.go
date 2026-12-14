@@ -69,11 +69,13 @@ func (r *Runner) BookSlot(ctx context.Context, user domain.User, slotID int64) (
 	// Confirm the original slot against a fresh response for its date and clinic.
 	day := slot.DateTime.In(model.Location())
 	search := watch
-	search.DateFrom, search.DateTo = &day, &day
+	search.DateFrom, search.DateTo, search.NextDays = &day, &day, 0
 	if slot.FacilityID > 0 {
+		search.FacilityMode = domain.FacilityModeSelected
 		search.FacilityIDs = []int{slot.FacilityID}
 	}
 	if slot.DoctorID > 0 {
+		search.DoctorMode = domain.DoctorModeExact
 		search.DoctorID = &slot.DoctorID
 	}
 	searchedAt := time.Now()

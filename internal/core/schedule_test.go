@@ -155,6 +155,11 @@ func TestBuildScheduleFiltersInWarsawTime(t *testing.T) {
 			if got := entryIDs(s.Entries); !slices.Equal(got, tc.ids) {
 				t.Fatalf("ids = %v, want %v", got, tc.ids)
 			}
+			for _, id := range tc.ids {
+				if h := s.visible[id]; h == nil || h.ID != id {
+					t.Fatalf("filtered slot %d no longer points to its own row", id)
+				}
+			}
 			if !slices.Equal(days(s), tc.days) || s.Matched != tc.matched {
 				t.Fatalf("days = %v matched = %+v, want %v %+v", s.Days, s.Matched, tc.days, tc.matched)
 			}
@@ -276,5 +281,24 @@ func TestScheduleScopeSeparatesFiltersAndVersions(t *testing.T) {
 	}
 	if len(scopes) != 7 || base.Scope(1) != (ScheduleFilter{WatchID: 1, Period: "all"}).Scope(1) {
 		t.Fatalf("scopes collide: %v", scopes)
+	}
+}
+
+func BenchmarkBuildSchedule(b *testing.B) {
+	owned := ownedWatches(model.WatchStatusActive)
+	rows := make([]model.AppointmentHistory, 1000)
+	start := time.Date(2027, 1, 4, 8, 0, 0, 0, model.Location())
+	for i := range rows {
+		h := &rows[i]
+		h.WatchID, h.ID = 1, int64(i+1)
+		h.DoctorID, h.FacilityID = i%20+1, i%3+1
+		h.DateTime = start.Add(time.Duration(i) * time.Minute * 15)
+		h.Fingerprint = h.DateTime.String()
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := BuildSchedule(rows, owned, ScheduleFilter{}); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

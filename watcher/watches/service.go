@@ -4,6 +4,7 @@ package watches
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
 
@@ -47,6 +48,9 @@ func (s Service) Get(ctx context.Context, user model.User, id int64) (model.Watc
 		return model.Watch{}, ErrNotFound
 	}
 	w, err := s.Store.Watch(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.Watch{}, ErrNotFound
+	}
 	if err != nil {
 		return model.Watch{}, err
 	}
