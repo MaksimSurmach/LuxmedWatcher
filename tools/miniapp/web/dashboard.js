@@ -658,8 +658,8 @@ function searchesScreen(id) {
       const latest = await api('load', {}, '', { signal });
       if (id === renderID && !signal.aborted) applySnapshot(latest);
     },
-    book: (slot, opener, nearby) => {
-      if (Date.parse(slot.DateTime) > Date.now()) bookingDialog(slot, { opener, nearby });
+    book: (slot, options) => {
+      if (Date.parse(slot.DateTime) > Date.now()) bookingDialog(slot, options);
       else {
         flash(t('history.expired'));
         scheduleView?.refresh(true);
@@ -771,7 +771,8 @@ function showNeighbours(dialog, items, choose) {
   };
 }
 
-function bookingDialog(slot, { opener, nearby } = {}) {
+function bookingDialog(slot, options) {
+  const { opener, nearby, canSubmit } = options;
   const dialog = document.querySelector('#booking');
   const date = new Date(slot.DateTime);
   showNeighbours(dialog, [], () => {});
@@ -802,6 +803,13 @@ function bookingDialog(slot, { opener, nearby } = {}) {
     open.lastElementChild.hidden = false;
   }
   open.onclick = state.Booking && !uncertain ? () => void run(open, async () => {
+    // A background response may have arrived after opening the sheet.
+    if (!canSubmit() || Date.parse(slot.DateTime) <= Date.now()) {
+      dialog.close();
+      flash(t('error.stale'));
+      scheduleView?.refresh(true);
+      return;
+    }
     note.textContent = t('booking.working');
     let visit;
     try {
@@ -847,7 +855,7 @@ function bookingDialog(slot, { opener, nearby } = {}) {
     if (visit.Status === 'taken') {
       showNeighbours(dialog, nearby?.(slot) ?? [], next => {
         dialog.close();
-        bookingDialog(next, { opener, nearby });
+        bookingDialog(next, options);
       });
     }
     dialog.querySelector('#booking-cancel').textContent = t('common.close');

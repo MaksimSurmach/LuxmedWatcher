@@ -565,9 +565,15 @@ export function mountSchedule(root, ctx) {
 
   function openTime(slot, button) {
     const taken = new Set();
-    ctx.book(slot, button, previous => {
-      taken.add(previous.ID);
-      return neighbours(displayed().filter(item => !taken.has(item.ID)), previous);
+    const { ConfigVersion, Revision } = data;
+    ctx.book(slot, {
+      opener: button,
+      canSubmit: () => ctx.alive() && !busy && bookable() && slot.WatchID === selection.WatchID &&
+        data.ConfigVersion === ConfigVersion && data.Revision === Revision,
+      nearby(previous) {
+        taken.add(previous.ID);
+        return neighbours(displayed().filter(item => !taken.has(item.ID)), previous);
+      },
     });
   }
 

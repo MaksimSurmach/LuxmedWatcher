@@ -355,3 +355,19 @@ for (const action of ['check', 'watch', 'status']) test('Conflict closes stale '
   assert.deepEqual(calls.filter(c => c.action === action).map(c => c.payload.ConfigVersion), [3]);
   assert.equal(calls.filter(c => c.action === 'load').length, 2);
 });
+
+test('A late session warning also blocks an already open booking sheet', async t => {
+  const { page, open, handlers, calls } = await setup(t);
+  await open();
+  const original = handlers.load;
+  const refresh = Promise.withResolvers();
+  handlers.load = () => refresh.promise;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await page.locator('[data-slot="1"]').click();
+  await page.locator('#booking[open]').waitFor();
+  refresh.resolve({ ...original(), AccountStatus: 'needs_login' });
+  await page.locator('[data-slot="1"]:disabled').waitFor();
+  await page.locator('#booking-open').click();
+  await page.locator('#booking[open]').waitFor({ state: 'detached' });
+  assert.equal(calls.some(c => c.action === 'book'), false);
+});
