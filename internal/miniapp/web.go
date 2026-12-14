@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"reflect"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
@@ -193,17 +192,4 @@ func (d *dashboard) viewerProfile(r *http.Request) (viewerGrant, int) {
 		return viewerGrant{}, http.StatusUnauthorized
 	}
 	return viewerGrant{Profile: d.profileKey(user), Telegram: user.TelegramUserID}, http.StatusOK
-}
-
-// webViewerLink keeps the launch ticket out of URLs for web sessions.
-func webViewerLink(link, locale string) (map[string]string, error) {
-	parsed, err := url.Parse(link)
-	if err != nil {
-		return nil, err
-	}
-	ticket := parsed.Query().Get("ticket")
-	if len(ticket) != 64 {
-		return nil, errors.New("invalid viewer ticket")
-	}
-	return map[string]string{"ticket": ticket, "url": "/?embedded=1&lang=" + url.QueryEscape(locale)}, nil
 }

@@ -96,7 +96,7 @@ func TestDashboardUsesTelegramIdentityAndExistingUserData(t *testing.T) {
 			failConnect = false
 			return "", luxmed.ErrUnavailable
 		}
-		return "https://app.example/viewer?ticket=fixture", nil
+		return "fixture", nil
 	}
 	var syncedLocales []string
 	d.cfg.SyncAppMenu = func(ctx context.Context, userID int64) {
@@ -211,7 +211,7 @@ func TestDashboardUsesTelegramIdentityAndExistingUserData(t *testing.T) {
 	if refreshed == legacyRevision {
 		t.Fatal("failed viewer link did not publish the committed save revision")
 	}
-	if res := request("connect", refreshed, origin, token, http.StatusOK); !strings.Contains(res.Body.String(), "viewer?ticket=fixture") {
+	if res := request("connect", refreshed, origin, token, http.StatusOK); !strings.Contains(res.Body.String(), `"ticket":"fixture"`) || strings.Contains(res.Body.String(), "url") {
 		t.Fatalf("Chrome viewer link is missing: %s", res.Body)
 	}
 	legacy, err := db.LuxMedAccount(ctx, owner.ID)

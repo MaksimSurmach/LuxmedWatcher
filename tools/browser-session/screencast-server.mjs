@@ -12,7 +12,7 @@ const keyCodes = {
 const modifierBits = { Alt: 1, Control: 2, Meta: 4, Shift: 8 };
 
 export function watchViewer(socket) {
-  const timeout = setTimeout(() => socket.close(1012), 10 * 60_000);
+  const timeout = setTimeout(() => socket.close(4001, 'idle'), 10 * 60_000);
   socket.on('message', () => timeout.refresh());
   // A sleeping Telegram client may leave a half-open TCP connection.
   let alive = true;

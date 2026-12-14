@@ -22,6 +22,7 @@ type ControlStore interface {
 type dashboardActions interface {
 	WatchesWithReconnectState(context.Context, int64) ([]model.Watch, store.LuxMedAccessSnapshot, error)
 	AvailableHistoryCount(ctx context.Context, userID int64, asOf time.Time) (int, error)
+	BookingBySlot(ctx context.Context, userID, slotID int64) (model.Booking, error)
 	UserBookings(ctx context.Context, userID int64, asOf time.Time) ([]model.Booking, error)
 	AvailableHistoryIndex(ctx context.Context, userID int64, asOf time.Time) ([]model.AvailableSlot, error)
 	HistoryByIDs(ctx context.Context, userID int64, asOf time.Time, ids []int64) ([]model.AppointmentHistory, error)

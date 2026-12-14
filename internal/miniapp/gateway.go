@@ -2,13 +2,16 @@ package miniapp
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"html/template"
 	"io/fs"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
 )
@@ -25,12 +28,17 @@ func (a *app) public(web, vendor fs.FS) http.Handler {
 		"fonts/azeret-mono-latin.woff2", "fonts/azeret-mono-latin-ext.woff2", "fonts/OFL.txt",
 	} {
 		mux.HandleFunc("GET /"+file, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-cache")
 			http.ServeFileFS(w, r, web, file)
 		})
 	}
 	registerDictionaries(mux)
+	vendorFiles := http.StripPrefix("/vendor/", http.FileServerFS(vendor))
 	for _, folder := range []string{"core", "vendor"} {
-		mux.Handle("GET /vendor/"+folder+"/", http.StripPrefix("/vendor/", http.FileServerFS(vendor)))
+		mux.Handle("GET /vendor/"+folder+"/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-cache")
+			vendorFiles.ServeHTTP(w, r)
+		}))
 	}
 	if a.local != nil {
 		mux.Handle("POST "+dashboardPrefix, a.local)
@@ -60,6 +68,12 @@ func (a *app) public(web, vendor fs.FS) http.Handler {
 }
 
 // These dictionaries are embedded in the binary. Build the JS module once.
+func serveDictionary(w http.ResponseWriter, r *http.Request, data []byte) {
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("ETag", fmt.Sprintf(`"%x"`, sha256.Sum256(data)))
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
+}
+
 func registerDictionaries(mux *http.ServeMux) {
 	dictionaries := make(map[string]json.RawMessage, len(i18n.SupportedLocales))
 	for _, locale := range i18n.SupportedLocales {
@@ -67,25 +81,25 @@ func registerDictionaries(mux *http.ServeMux) {
 		if err == nil {
 			dictionaries[locale] = data
 		}
-		mux.HandleFunc("GET /i18n/"+locale, func(w http.ResponseWriter, _ *http.Request) {
+		mux.HandleFunc("GET /i18n/"+locale, func(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				reply(w, http.StatusServiceUnavailable, nil)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			w.Write(data)
+			serveDictionary(w, r, data)
 		})
 	}
 	var source bytes.Buffer
 	source.WriteString("export default ")
 	err := json.NewEncoder(&source).Encode(dictionaries)
-	mux.HandleFunc("GET /i18n.js", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /i18n.js", func(w http.ResponseWriter, r *http.Request) {
 		if err != nil || len(dictionaries) != len(i18n.SupportedLocales) {
 			reply(w, http.StatusServiceUnavailable, nil)
 			return
 		}
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-		w.Write(source.Bytes())
+		serveDictionary(w, r, source.Bytes())
 	})
 }
 

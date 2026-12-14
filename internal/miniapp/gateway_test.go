@@ -86,7 +86,7 @@ func TestGatewayRoutesIndependentViewerStreams(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.key = pub
-	a.local = &dashboardRoutes{Handler: http.NotFoundHandler(), viewerProfile: func(r *http.Request) (viewerGrant, int) {
+	a.local = &DashboardRoutes{Handler: http.NotFoundHandler(), viewerProfile: func(r *http.Request) (viewerGrant, int) {
 		id, ok := verifiedTelegramID(r.Header.Get("X-Telegram-Init-Data"), botID, time.Now(), time.Minute, pub)
 		if r.Header.Get("Origin") != origin || !ok || blocked.Load() == id {
 			return viewerGrant{}, http.StatusForbidden
@@ -217,7 +217,7 @@ func TestSharedViewerAnnouncesCDPAndUsesPrivateWorkerScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.local = &dashboardRoutes{Handler: http.NotFoundHandler(), viewerProfile: func(*http.Request) (viewerGrant, int) {
+	a.local = &DashboardRoutes{Handler: http.NotFoundHandler(), viewerProfile: func(*http.Request) (viewerGrant, int) {
 		return viewerGrant{Profile: 12, Telegram: 12}, http.StatusOK
 	}}
 	a.workers[12].launch = newTicket(time.Minute)
@@ -264,6 +264,13 @@ func TestGatewayServesLocalizedPagesAndBundledDictionaries(t *testing.T) {
 	handler := (&app{}).public(os.DirFS("../../tools/miniapp/web"), fstest.MapFS{})
 	res := httptest.NewRecorder()
 	handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/i18n.js", nil))
+	req := httptest.NewRequest(http.MethodGet, "/i18n.js", nil)
+	req.Header.Set("If-None-Match", res.Header().Get("ETag"))
+	cached := httptest.NewRecorder()
+	handler.ServeHTTP(cached, req)
+	if res.Header().Get("Cache-Control") != "no-cache" || cached.Code != 304 || cached.Body.Len() != 0 {
+		t.Fatal("expected dictionary revalidation without a payload")
+	}
 	const prefix = "export default "
 	if res.Code != http.StatusOK || !strings.HasPrefix(res.Body.String(), prefix) ||
 		!strings.HasPrefix(res.Header().Get("Content-Type"), "text/javascript") {
@@ -315,7 +322,7 @@ func TestGatewayServesLocalizedPagesAndBundledDictionaries(t *testing.T) {
 			}
 		})
 	}
-	req := httptest.NewRequest(http.MethodGet, "/app", nil)
+	req = httptest.NewRequest(http.MethodGet, "/app", nil)
 	req.Header.Set("Accept-Language", "fr-FR, en-US;q=0.5, uk-UA;q=0.7, be;q=0")
 	res = httptest.NewRecorder()
 	handler.ServeHTTP(res, req)

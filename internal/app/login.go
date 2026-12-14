@@ -1,9 +1,10 @@
 package app
 
 import (
-	"bufio"
 	"context"
 	"encoding/base64"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -46,18 +47,21 @@ func (v *loginViewer) serve(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	defer guard.Unlock()
-	unavailable := func() { http.Error(w, "login unavailable", http.StatusServiceUnavailable) }
+	unavailable := func(stage string) {
+		slog.Warn("interactive login unavailable", "stage", stage)
+		http.Error(w, "login unavailable", http.StatusServiceUnavailable)
+	}
 	if os.MkdirAll(v.dir, 0700) != nil {
-		unavailable()
+		unavailable("profile_directory")
 		return
 	}
 	if info, err := os.Lstat(v.dir); err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-		unavailable()
+		unavailable("profile_permissions")
 		return
 	}
 	dir, err := os.MkdirTemp("", "lm-")
 	if err != nil {
-		unavailable()
+		unavailable("temporary_directory")
 		return
 	}
 	defer os.RemoveAll(dir)
@@ -74,36 +78,49 @@ func (v *loginViewer) serve(w http.ResponseWriter, r *http.Request, id int64) {
 	cmd.WaitDelay = 20 * time.Second
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		unavailable()
+		unavailable("helper_pipe")
 		return
 	}
 	v.children.RLock()
 	if err := cmd.Start(); err != nil {
 		v.children.RUnlock()
-		unavailable()
+		unavailable("helper_start")
 		return
 	}
 	ready := make(chan bool, 1)
+	readDone := make(chan struct{})
 	go func() {
-		line, _ := bufio.NewReader(stdout).ReadString('\n')
-		ready <- line == "ready\n"
+		defer close(readDone)
+		var line [6]byte
+		_, err := io.ReadFull(stdout, line[:])
+		ready <- err == nil && string(line[:]) == "ready\n"
 	}()
 	defer func() {
 		stop()
-		_ = cmd.Wait()
+		// Never log the helper's output, profile, arguments or upstream errors.
+		err := cmd.Wait()
+		<-readDone
+		if err != nil && cmd.ProcessState != nil {
+			code := cmd.ProcessState.ExitCode()
+			stage := map[int]string{10: "chromium", 11: "portal", 12: "screencast", 13: "save"}[code]
+			if stage == "" {
+				stage = "helper"
+			}
+			slog.Warn("interactive login exited", "stage", stage, "exit_code", code)
+		}
 		v.children.RUnlock()
 		v.reap()
 	}()
 	select {
 	case ok := <-ready:
 		if !ok {
-			unavailable()
+			unavailable("helper_ready")
 			return
 		}
 	case <-ctx.Done():
 		return
 	case <-time.After(10 * time.Second):
-		unavailable()
+		unavailable("helper_timeout")
 		return
 	}
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -117,7 +134,7 @@ func (v *loginViewer) serve(w http.ResponseWriter, r *http.Request, id int64) {
 			req.Out.URL.RawPath, req.Out.URL.RawQuery = "", ""
 			req.Out.Host = "localhost"
 		},
-		ErrorHandler: func(http.ResponseWriter, *http.Request, error) { unavailable() },
+		ErrorHandler: func(http.ResponseWriter, *http.Request, error) { unavailable("helper_socket") },
 	}
 	proxy.ServeHTTP(w, r)
 }

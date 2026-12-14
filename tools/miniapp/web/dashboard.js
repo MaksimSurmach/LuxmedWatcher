@@ -24,6 +24,7 @@ const icons = {
   calendar: '<rect x="4" y="5" width="16" height="15" rx="2.5"/><path d="M4 10h16M8.5 3v4M15.5 3v4"/>',
   bell: '<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 20.5h4"/>',
   sliders: '<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/>',
+  more: '<circle cx="12" cy="5.5" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="18.5" r="1.4" fill="currentColor"/>',
   pin: '<path d="M12 21s-6.5-6-6.5-11a6.5 6.5 0 0 1 13 0c0 5-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/>',
   pause: '<path d="M9 6v12M15 6v12"/>',
   play: '<path d="M8 5.5v13l10.5-6.5z"/>',
@@ -144,7 +145,7 @@ function flash(message) {
 
 async function api(action, data = {}, attemptID = '', { signal: cancel } = {}) {
   let response;
-  const timeout = AbortSignal.timeout(19_000);
+  const timeout = AbortSignal.timeout(action === 'book' ? 58_000 : 19_000);
   // A newer filter or screen cancels an older read; the timeout still applies.
   const signal = cancel && AbortSignal.any ? AbortSignal.any([timeout, cancel]) : timeout;
   const headers = { 'Content-Type': 'application/json' };
@@ -394,16 +395,8 @@ function bindAccount() {
           throw error;
         }
       }
-      // Web sessions receive the launch ticket in the response body, never in a URL.
-      if (webSession) {
-        if (typeof link?.ticket !== 'string' || !/^[0-9a-f]{64}$/.test(link.ticket)) throw new DashboardError('error.link');
-        return link.ticket;
-      }
-      const { url } = link;
-      const target = new URL(url);
-      const ticket = target.searchParams.get('ticket');
-      if (target.origin !== location.origin || target.pathname !== '/' || !ticket) throw new DashboardError('error.link');
-      return ticket;
+      if (typeof link?.ticket !== 'string' || !/^[0-9a-f]{64}$/.test(link.ticket)) throw new DashboardError('error.link');
+      return link.ticket;
     }
     openLoginViewer(issueTicket, async () => {
       try {
@@ -526,12 +519,13 @@ async function setAutoBook(button, watch, enabled) {
 
 const accessErrors = ['luxmed_authentication', 'luxmed_account_missing'];
 
-// Details and every command of one search. On a phone this is also where Pause lives.
+// Details and every command of one search.
 function watchSheet(watch, opener) {
   const active = watch.Status === 'active';
   const problem = watch.LastError && !accessErrors.includes(watch.LastError)
     ? watchErrors.get(watch.LastError) ?? 'watches.check_error' : '';
-  const facts = [
+  const broken = watch.LastError === 'invalid_filters';
+  const facts = broken ? [[t('schedule.last_error'), t('watch.invalid_filters')]] : [
     [t('editor.service'), watch.ServiceName || watch.Name],
     [t('schedule.conditions'), conditions(watch)],
     [t('watches.checked'), watch.LastCheckedAt ? timeOf(watch.LastCheckedAt) : '—'],
@@ -554,6 +548,7 @@ function watchSheet(watch, opener) {
       <button type="button" class="flat danger" data-delete>${text('editor.delete')}</button>
       <button type="button" class="secondary" data-close>${text('common.close')}</button>
     </div>`;
+  if (broken) dialog.querySelectorAll('[data-edit], [data-autobook], [data-status], [data-check]').forEach(button => button.remove());
   document.body.append(dialog);
   const failure = dialog.querySelector('[data-error]');
   dialog.addEventListener('close', () => {
@@ -615,7 +610,9 @@ function autoBookDialog(button, watch) {
   showNeighbours(dialog, [], () => {});
   dialog.querySelector('#booking-reminders').hidden = true;
   dialog.querySelector('h2').textContent = t('watches.autobook_title');
-  dialog.querySelector('dl').innerHTML = `<div><dt>${escape(watch.ServiceName || watch.Name)}</dt><dd>${escape(watch.CityName)}</dd></div>`;
+  // Exact conditions tell apart several searches for one service.
+  dialog.querySelector('dl').innerHTML = [[t('editor.service'), watch.ServiceName || watch.Name], [t('schedule.conditions'), conditions(watch)]]
+    .map(([name, value]) => `<div><dt>${escape(name)}</dt><dd>${escape(value)}</dd></div>`).join('');
   const note = dialog.querySelector('#booking-note');
   note.className = 'muted note';
   note.removeAttribute('role');
@@ -807,7 +804,7 @@ function bookingDialog(slot, options) {
         return;
       }
       // A transport failure can happen after the portal received the request.
-      visit = { Status: 'unknown' };
+      visit = await api('booking-status', { ID: slot.ID }).catch(() => ({ Status: 'unknown' }));
     }
     if (!['pending', 'unknown'].includes(visit.Status)) uncertainBookings.delete(slot.ID);
     const confirmed = visit.Status === 'confirmed';

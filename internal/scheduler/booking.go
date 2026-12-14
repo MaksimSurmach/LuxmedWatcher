@@ -16,18 +16,9 @@ import (
 var errAutoBooked = errors.New("watch completed by automatic booking")
 
 func (r *Runner) BookSlot(ctx context.Context, user domain.User, slotID int64) (domain.Booking, bool, error) {
-	var state *accountCheck
-	for {
-		var done <-chan struct{}
-		state, done = r.acquireAccount(user.ID, false)
-		if state != nil {
-			break
-		}
-		select {
-		case <-done:
-		case <-ctx.Done():
-			return domain.Booking{}, false, portal.ErrBrowserBusy
-		}
+	state := r.waitAccount(ctx, user.ID)
+	if state == nil {
+		return domain.Booking{}, false, portal.ErrBrowserBusy
 	}
 	defer r.releaseAccount(state)
 	previous, err := r.db.BookingBySlot(ctx, user.ID, slotID)

@@ -19,7 +19,7 @@ export class Screencast extends EventTarget {
     });
     this.socket.addEventListener('close', (event) => {
       const clean = event.wasClean && (event.code === 1000 || event.code === 1005);
-      this.dispatchEvent(new CustomEvent('disconnect', { detail: { clean } }));
+      this.dispatchEvent(new CustomEvent('disconnect', { detail: { clean, idle: event.code === 4001 } }));
     });
     screen.classList.add('screencast');
     screen.append(this.canvas);

@@ -37,7 +37,7 @@ func healthHandler(ping func(context.Context) error, dashboard http.Handler, ada
 func Serve(ctx context.Context, listener net.Listener, ping func(context.Context) error, dashboard http.Handler, adapters *Adapters) error {
 	server := &http.Server{
 		Handler: healthHandler(ping, dashboard, adapters), ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, MaxHeaderBytes: 32 << 10,
+		ReadTimeout: 10 * time.Second, WriteTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 	stop := context.AfterFunc(ctx, func() { _ = server.Close() })

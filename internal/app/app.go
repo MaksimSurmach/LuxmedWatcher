@@ -125,6 +125,9 @@ func (a *App) Run(ctx context.Context) error {
 		}
 	}
 	login := &loginViewer{dir: a.cfg.ProfileDir, guards: make(map[int64]*sync.Mutex)}
+	if login.dir != "" {
+		defer login.watchChildren()()
+	}
 	if routes != nil {
 		browsers = make(map[int64]*luxmed.Browser, len(routes))
 		for id, route := range routes {
@@ -158,7 +161,7 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	launches := viewer.Launchers(browsers)
 	var miniApp *viewer.Client
-	var wrap func(http.Handler) http.Handler
+	var wrap func(*miniapp.DashboardRoutes) http.Handler
 	if a.cfg.MiniAppURL != "" {
 		cfg := miniapp.Config{Origin: a.cfg.MiniAppURL, Workers: routes, WorkerKey: a.cfg.BrowserWorkerKey,
 			ViewerOrigin: a.cfg.BrowserViewerURL, WebAuth: webauth.EnabledFromEnv()}
@@ -228,7 +231,7 @@ func (a *App) Run(ctx context.Context) error {
 	ctx = host.Context()
 	var viewerIssuer core.ViewerIssuer
 	if miniApp != nil {
-		viewerIssuer = miniApp.Link
+		viewerIssuer = miniApp.Ticket
 	}
 	facade := core.Attach(host, opts.Browsers, viewerIssuer)
 	if err = a.provision(ctx, db); err != nil {

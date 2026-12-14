@@ -2,4 +2,5 @@
 
 package app
 
-func (*loginViewer) reap() {}
+func (*loginViewer) watchChildren() func() { return func() {} }
+func (*loginViewer) reap()                 {}

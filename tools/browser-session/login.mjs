@@ -7,7 +7,7 @@ import { createChromiumProvider } from './chromium-provider.mjs';
 import { startScreencast, watchViewer } from './screencast-server.mjs';
 import { checkPortal, portalOrigin } from './session.mjs';
 
-export async function runLogin(origin = portalOrigin) {
+export async function runLogin(origin = portalOrigin, stage = () => {}) {
   const { LUXMED_PROFILE_DIR: profileDir, LUXMED_PROFILE_ID: id, LUXMED_LOGIN_SOCKET: path } = process.env;
   if (!isAbsolute(profileDir ?? '') || !/^[1-9]\d*$/.test(id) || !isAbsolute(path ?? '')) {
     throw new Error('Invalid login settings');
@@ -47,20 +47,24 @@ export async function runLogin(origin = portalOrigin) {
   }
   if (socket?.readyState !== WebSocket.OPEN) return;
 
+  // Fixed failure codes for the host. Never forward provider errors or page contents.
+  stage(10);
   const provider = await createChromiumProvider({ profileDir, executablePath: process.env.LUXMED_CHROMIUM_PATH || undefined });
   let handle, detach;
   try {
     handle = await provider.open(id);
     handle.page.once('close', stop);
     handle.page.once('crash', stop);
+    stage(11);
     if (socket.readyState === WebSocket.OPEN) await Promise.race([checkPortal(handle.page, origin), disconnected]);
+    stage(12);
     if (socket.readyState === WebSocket.OPEN) detach = await startScreencast(handle.page, socket);
     await disconnected;
   } finally {
     socket.terminate();
     await detach?.().catch(() => {});
     try {
-      await handle?.save();
+      await handle?.save().catch(error => { stage(13); throw error; });
     } finally {
       await provider.close();
     }
@@ -68,8 +72,9 @@ export async function runLogin(origin = portalOrigin) {
 }
 
 if (import.meta.filename === process.argv[1]) {
-  runLogin().catch(() => {
+  let code = 1;
+  runLogin(portalOrigin, value => { code = value; }).catch(() => {
     console.error('Interactive login failed');
-    process.exitCode = 1;
+    process.exitCode = code;
   });
 }

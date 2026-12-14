@@ -129,7 +129,7 @@ export function mountSchedule(root, ctx) {
           </div>
           <div class="watch-actions">
             <button type="button" class="secondary pause" data-pause></button>
-            <button type="button" class="icon-button" data-settings aria-haspopup="dialog" aria-label="${text('schedule.search_settings')}" title="${text('schedule.search_settings')}">${icon('sliders')}</button>
+            <button type="button" class="icon-button" data-settings aria-haspopup="dialog" aria-label="${text('schedule.search_settings')}" title="${text('schedule.search_settings')}">${icon('more')}</button>
           </div>
         </div>
         <div class="filters" role="group" aria-label="${text('schedule.filters')}">
@@ -168,6 +168,9 @@ export function mountSchedule(root, ctx) {
   let linkedMissing = false;
   let busy = false;
   let queued = false;
+  // A requested state read stays owed until one is applied by a live request,
+  // so a newer selection cannot skip the read a command asked for.
+  let syncOwed = false;
   let generation = 0;
   let abort;
 
@@ -213,10 +216,16 @@ export function mountSchedule(root, ctx) {
 
   async function load(background = false, sync = false) {
     const { request, signal } = begin(background);
+    syncOwed ||= sync;
+    sync = syncOwed;
     if (sync && !background) parts.pause.disabled = parts.settings.disabled = true;
     const keep = background && current() && (chunks.length > 1 || screens.length > 1);
     try {
-      if (sync) await ctx.syncState(signal);
+      if (sync) {
+        await ctx.syncState(signal);
+        if (!live(request)) return;
+        syncOwed = false;
+      }
       if (!live(request)) return;
       const page = await ctx.api('schedule', requestBody(selection), { signal });
       if (!live(request)) return;
@@ -340,9 +349,10 @@ export function mountSchedule(root, ctx) {
     if (cities.size === 1) items.push(escape([...cities][0]));
     if (data) {
       items.push(escape(count('schedule.places', data.TotalUnique)));
-      items.push(`<span class="wide">${text('schedule.updated', { time: moment(data.AsOf) })}</span><span class="narrow">${escape(moment(data.AsOf))}</span>`);
     }
-    return items.length ? `${cities.size === 1 ? icon('pin') : ''}<span>${items.join(' · ')}</span>` : '';
+    // The snapshot time is labelled on wide screens only; phones show the last successful check per search.
+    const updated = data ? `<span class="wide"> · ${text('schedule.updated', { time: moment(data.AsOf) })}</span>` : '';
+    return items.length ? `${cities.size === 1 ? icon('pin') : ''}<span>${items.join(' · ')}${updated}</span>` : '';
   }
 
   function stateMarkup(watch) {
@@ -378,7 +388,8 @@ export function mountSchedule(root, ctx) {
     const active = watch?.Status === 'active';
     setHTML(parts.pause, `${icon(active ? 'pause' : 'play')}<span>${text(active ? 'watches.pause' : 'schedule.resume')}</span>`);
     parts.pause.dataset.status = active ? 'paused' : 'active';
-    parts.pause.disabled = parts.settings.disabled = !watch || !current() || stale;
+    parts.settings.disabled = !watch || !current() || stale;
+    parts.pause.disabled = parts.settings.disabled || watch.LastError === 'invalid_filters';
   }
 
   function options(select, items, value) {
@@ -425,7 +436,8 @@ export function mountSchedule(root, ctx) {
     if (linkedMissing) items.push(notice('warn', t('history.unavailable')));
     if (watch) {
       const kind = watchState(watch, state().AccountStatus);
-      if (kind === 'paused' && current() && !stale) items.push(notice('info', t('schedule.paused'), `<button type="button" class="primary" data-resume>${text('schedule.resume')}</button>`));
+      if (watch.LastError === 'invalid_filters') items.push(notice('warn', t('watch.invalid_filters')));
+      else if (kind === 'paused' && current() && !stale) items.push(notice('info', t('schedule.paused'), `<button type="button" class="primary" data-resume>${text('schedule.resume')}</button>`));
       if (kind === 'partial') items.push(notice('warn', `${t('watches.check_partial')} ${successLine(watch)}`));
       if (kind === 'error') items.push(notice('warn', `${t(watch.LastError === 'luxmed_unavailable' ? 'error.luxmed_unavailable' : 'watches.check_error')} ${successLine(watch)}`));
     }

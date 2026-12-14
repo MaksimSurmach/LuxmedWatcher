@@ -318,3 +318,14 @@ func TestNotifyLuxMedReconnectRetriesTLSHandshakeTimeout(t *testing.T) {
 		t.Fatalf("TLS timeout must be retryable before send: %v", err)
 	}
 }
+
+func TestReconnectCancelledBeforeTransport(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	c := reconnectHTTP{HTTPClient: &http.Client{Transport: &http.Transport{}}, ctx: ctx}
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:1/", nil)
+	req.RequestURI = ""
+	if _, err := c.Do(req); !errors.Is(err, context.Canceled) || !c.failedBeforeConnection {
+		t.Fatalf("cancelled before send: %v, known unsent %v", err, c.failedBeforeConnection)
+	}
+}

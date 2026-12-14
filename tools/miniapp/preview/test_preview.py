@@ -24,7 +24,7 @@ class PreviewTest(unittest.TestCase):
     def test_viewer_and_preferences(self):
         self.assertEqual(len(self.request('connect')[1]['ticket']), 64)
         self.headers = {'Host': 'localhost'}
-        self.assertIn('url', self.request('resume-viewer')[1])
+        self.assertIn('ticket', self.request('resume-viewer')[1])
         self.request('settings', Locale='uk', CityID=0, Ratings={'Enabled': True})
         snapshot = self.request('load')[1]
         self.assertEqual(snapshot['Locale'], 'uk')

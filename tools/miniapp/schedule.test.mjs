@@ -87,6 +87,14 @@ for (const locale of locales) test('Schedule fits compact and wide layouts in ' 
     }
     const box = await page.locator('[data-slot="1"]').boundingBox();
     assert.ok(box.width >= 44 && box.height >= 44, 'small time button at ' + width);
+    const pause = await page.locator('[data-pause]').boundingBox();
+    const settings = await page.locator('[data-settings]').boundingBox();
+    assert.ok(pause && pause.height >= 44 && settings.width >= 44 && settings.height >= 44, 'small search command at ' + width);
+    if (width <= 760) {
+      const heading = await page.locator('.watch-heading').boundingBox();
+      assert.ok(pause.y >= heading.y + heading.height, 'pause collides with the service name at ' + width);
+      assert.equal(await page.locator('.page-meta .wide').isVisible(), false, 'unlabelled snapshot time at ' + width);
+    }
   }
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
   const button = page.locator('[data-slot="1"]');
@@ -255,8 +263,64 @@ test('A stale pause reloads the watch, never retries the mutation', async t => {
   assert.equal(calls.filter(c => c.action === 'load').length, 2);
 });
 
+test('Switching searches during the read after a pause still applies the paused state', async t => {
+  const { page, handlers, open, calls } = await setup(t);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const original = handlers.load;
+  let paused = false;
+  let blocked = false;
+  const started = Promise.withResolvers();
+  const hold = Promise.withResolvers();
+  handlers.status = () => { paused = true; return 204; };
+  handlers.load = () => {
+    const state = original();
+    if (!paused) return state;
+    state.Watches[0].Status = 'paused';
+    if (blocked) return state;
+    blocked = true;
+    started.resolve();
+    return hold.promise;
+  };
+  handlers.schedule = ({ WatchID }) => WatchID === 5 ? schedule([], { SelectedWatchID: 5, Days: [], Doctors: [], Facilities: [] }) : schedule();
+  await open();
+  await page.locator('[data-pause]').click();
+  await started.promise;
+  await page.locator('[data-watch-id="5"]').click();
+  await page.locator('[data-watch-id="4"] b[data-state="paused"]').waitFor();
+  hold.resolve(original());
+  assert.equal(calls.filter(c => c.action === 'status').length, 1);
+  assert.equal(calls.filter(c => c.action === 'load').length, 3);
+  assert.deepEqual(calls.filter(c => c.action === 'schedule').at(-1).payload, { WatchID: 5 });
+});
+
+test('Auto-booking consent names the exact search conditions', async t => {
+  const { page, open, calls } = await setup(t);
+  await open();
+  await page.locator('[data-settings]').click();
+  await page.locator('.watch-sheet [data-autobook]').click();
+  const dialog = page.locator('#booking[open]');
+  await dialog.waitFor();
+  const shown = await dialog.innerText();
+  assert.match(shown, /Echo/);
+  assert.match(shown, /Warszawa · .*14/);
+  assert.equal(calls.some(c => c.action === 'autobook'), false);
+});
+
+test('A lost booking response reads the committed status exactly once without a second submission', async t => {
+  const { page, handlers, open, calls } = await setup(t);
+  handlers.book = () => 503;
+  handlers['booking-status'] = () => ({ ID: 82, Status: 'confirmed', Reminders: false });
+  await open();
+  await page.locator('[data-slot="1"]').click();
+  await page.locator('#booking-open').click();
+  await page.locator('#booking-note[data-kind="confirmed"]').waitFor();
+  assert.deepEqual(calls.filter(c => c.action.startsWith('book')).map(c => [c.action, c.payload]),
+    [['book', { ID: 1 }], ['booking-status', { ID: 1 }]]);
+});
+
 for (const result of ['unknown', 'taken', 'pending', 503]) test('Double booking click and outcome ' + result, async t => {
   const { page, handlers, open, calls } = await setup(t);
+  handlers['booking-status'] = () => 404;
   handlers.book = () => typeof result === 'number' ? result : { Status: result };
   await open();
   await page.locator('[data-slot="1"]').click();
@@ -537,4 +601,41 @@ test('Standalone viewer restores the choice before boot and follows another tab'
   await viewer.locator('html[data-theme=light]').waitFor({ timeout: 3000 });
   await viewer.evaluate(() => localStorage.clear());
   await page.locator('.appearance input[value=auto]:checked').waitFor();
+});
+
+test('Unreadable search filters allow deletion only', async t => {
+  const { page, handlers } = await setup(t);
+  const state = handlers.load();
+  Object.assign(state.Watches[0], { Status: 'paused', LastError: 'invalid_filters' });
+  handlers.load = () => state;
+  handlers.schedule = () => schedule([], { TotalUnique: 0, Days: [] });
+  await page.goto('https://watcher.test/app');
+  await page.getByText(/saved filters cannot be read/).first().waitFor();
+  assert.equal(await page.locator('[data-pause]').isDisabled(), true);
+  assert.equal(await page.locator('[data-resume]').count(), 0);
+  await page.locator('[data-settings]').click();
+  await page.locator('.watch-sheet [data-delete]').waitFor();
+  assert.equal(await page.locator('.watch-sheet button').count(), 2);
+});
+
+test('Idle Telegram viewer requires a click before creating another session', async t => {
+  const { page, handlers, calls } = await dashboardPage(t, 'en', true);
+  await page.route('**/vendor/core/**', route => route.fulfill({ contentType: 'text/javascript',
+    body: 'export default {}; export function initLogging() {}' }));
+  handlers['resume-viewer'] = () => ({ ticket: 'f'.repeat(64) });
+  await page.route('**/api/session', route => route.fulfill({ json: { transport: 'cdp', viewerToken: 'fixture' } }));
+  let connections = 0;
+  await page.routeWebSocket('**/vnc', socket => {
+    connections++;
+    socket.close({ code: 4001, reason: 'idle' });
+  });
+  await page.clock.install();
+  await page.goto('https://watcher.test/');
+  await page.locator('#retry').waitFor();
+  await page.clock.fastForward(120_000);
+  assert.equal(connections, 1);
+  assert.equal(calls.filter(c => c.action === 'resume-viewer').length, 1);
+  await page.locator('#retry').click();
+  await page.locator('#retry').waitFor();
+  assert.equal(connections, 2);
 });

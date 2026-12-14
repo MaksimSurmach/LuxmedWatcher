@@ -8,7 +8,7 @@ Listens on 127.0.0.1 unless a host is given.
 Open /mini (Telegram) or /app (browser), optionally with ?scenario=empty|session|long|booking
 (booking: the server offers booking; the 08:30 time answers "taken", others "confirmed") and &lang=pl|en|ru|uk|be.
 No Telegram, database or LUX MED account is needed."""
-import json, sys, pathlib, secrets
+import hashlib, json, sys, pathlib, secrets
 from functools import lru_cache
 from threading import Lock
 from zoneinfo import ZoneInfo
@@ -85,7 +85,8 @@ def schedule(state, available, query):
             matches.append(dict(row, DoctorID=doctor, FacilityID=facility, City='Warszawa', CityID=1, ServiceID=11))
     def distinct(key):
         return len({r[key] for r in matches})
-    return dict(AsOf=datetime.now(WARSAW).isoformat(), SelectedWatchID=watch, TotalUnique=len(available),
+    revision = hashlib.sha256(json.dumps(matches, sort_keys=True).encode()).hexdigest()
+    return dict(AsOf=datetime.now(WARSAW).isoformat(), SelectedWatchID=watch, TotalUnique=len(available), Revision=revision,
                 ConfigVersion=saved.get(watch, {}).get('ConfigVersion', 0),
                 WatchCounts=[dict(WatchID=i, Count=len(available) if i == 1 else 0) for i in saved],
                 Matched=dict(Slots=len(matches), Days=int(bool(matches)) if query.get('Day') else len(days),
@@ -258,9 +259,7 @@ def dispatch(headers, action, data, raw, scenario, lang, state):
         state['login'] = False
         if 1 in state['watches']:
             state['watches'][1]['LastError'] = ''
-        if headers.get('X-Watcher-Web-Session'):
-            return 200, {'ticket': secrets.token_hex(32)}
-        return 200, {'url': f"http://{headers['Host']}/?ticket=preview"}
+        return 200, {'ticket': secrets.token_hex(32)}
     settings = state['settings']
     if action == 'settings':
         if data['Locale'] not in LANGS or data['CityID'] not in (0, 1) or not isinstance(data.get('Ratings', {}), dict):
@@ -268,11 +267,12 @@ def dispatch(headers, action, data, raw, scenario, lang, state):
         settings.update(Locale=data['Locale'], CityID=data['CityID'], CityName='Warszawa' if data['CityID'] else '')
         settings['Ratings'].update(data.get('Ratings', {}))
         return 200, {}
-    if not booking and action in ('book', 'reminders'):
+    if not booking and action in ('book', 'booking-status', 'reminders'):
         return 404, {}
     available = slots(scenario, state)
     account = 'needs_login' if state['login'] else 'connected'
     handler = {'auth': lambda: {'token': raw or ''},
+            'booking-status': lambda: state['visits'].get(data['ID'], {'Status': 'unknown'}),
             'book': lambda: book(state, available, data['ID']),
             'check': lambda: dict(Count=len(available) if data['ID'] == 1 else 0, Partial=False),
             'reminders': lambda: reminders(state, data),

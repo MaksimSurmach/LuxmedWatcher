@@ -73,7 +73,7 @@ func TestDashboardWebSessionUsesResolvedIdentityAndProfile(t *testing.T) {
 		}}
 	d.connect = func(_ context.Context, id int64) (string, error) {
 		connected = append(connected, id)
-		return origin + "/?ticket=" + ticket, nil
+		return ticket, nil
 	}
 	handler := d.handler()
 	var binding string
@@ -131,7 +131,7 @@ func TestDashboardWebSessionUsesResolvedIdentityAndProfile(t *testing.T) {
 
 	res := request(http.MethodPost, "resume-viewer", "owner", http.StatusOK, nil)
 	var link map[string]string
-	if json.Unmarshal(res.Body.Bytes(), &link) != nil || link["ticket"] != ticket || strings.Contains(link["url"], ticket) {
+	if json.Unmarshal(res.Body.Bytes(), &link) != nil || link["ticket"] != ticket || link["url"] != "" {
 		t.Fatalf("resume-viewer = %s", res.Body)
 	}
 	if len(connected) != 1 || connected[0] != profile {
@@ -175,7 +175,7 @@ func TestGatewayWebSessionExchangesTicketWithoutTelegram(t *testing.T) {
 	route := luxmed.BrowserRoute{API: worker.URL, Viewer: worker.URL + "/vnc"}
 	binding := strings.Repeat("cd", 32)
 	var seenCookies []string
-	core := &dashboardRoutes{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	core := &DashboardRoutes{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seenCookies = append(seenCookies, r.Method+" "+r.URL.Path+" "+r.Header.Get("Cookie"))
 		switch r.URL.Path {
 		case dashboardPrefix + "web/login":

@@ -1526,13 +1526,7 @@ func TestChromeReconnectPreservesPendingWatchConfirmation(t *testing.T) {
 	}
 	workers := map[int64]*luxmed.Browser{user.TelegramUserID: browser}
 	b.cfg.Browsers = views.Launchers(workers)
-	b.cfg.MiniApp, err = views.New("https://app.example", func(_ context.Context, id int64) (string, error) {
-		if id != 42 {
-			t.Fatal("unexpected profile")
-		}
-		signedIn.Store(true)
-		return strings.Repeat("a", 64), nil
-	})
+	b.cfg.MiniApp, err = views.New("https://app.example", unusedTicket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1564,6 +1558,7 @@ func TestChromeReconnectPreservesPendingWatchConfirmation(t *testing.T) {
 	}
 	action := credentialAction("chrome", current.CredentialRevisions())
 	b.handleAction(ctx, user.TelegramUserID, action, b.selectChrome(t.Context(), user.TelegramUserID, action))
+	signedIn.Store(true) // The Mini App completes the interactive sign-in.
 	b.handleAction(ctx, user.TelegramUserID, "confirm:draft", nil)
 	saved, err := b.db.WatchesByUser(ctx, user.ID)
 	if err != nil || len(saved) != 1 || saved[0].CityID != watch.CityID ||

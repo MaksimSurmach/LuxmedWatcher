@@ -508,3 +508,23 @@ func checkChatCredentialSave(t *testing.T, withChrome bool) {
 		t.Fatalf("saved search was not queued for verification: access=%+v err=%v", access, err)
 	}
 }
+
+func TestInteractiveAccountWaitRespectsCancellationAndRelease(t *testing.T) {
+	r := Runner{accounts: make(map[int64]*accountCheck)}
+	first, _ := r.acquireAccount(1, false)
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if r.waitAccount(cancelled, 1) != nil {
+		t.Fatal("canceled wait took the account")
+	}
+	wait, stop := context.WithTimeout(t.Context(), time.Second)
+	defer stop()
+	result := make(chan *accountCheck, 1)
+	go func() { result <- r.waitAccount(wait, 1) }()
+	r.releaseAccount(first)
+	if state := <-result; state != first {
+		t.Fatal("wait did not acquire the released account")
+	} else {
+		r.releaseAccount(state)
+	}
+}

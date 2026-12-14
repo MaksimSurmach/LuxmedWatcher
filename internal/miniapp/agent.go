@@ -71,7 +71,7 @@ type worker struct {
 }
 
 type app struct {
-	local         *dashboardRoutes
+	local         *DashboardRoutes
 	view          func(http.ResponseWriter, *http.Request, int64)
 	viewerRecheck time.Duration
 	config        Config
@@ -85,7 +85,7 @@ type app struct {
 // NewEmbedded shares launch tickets and dashboard authorization in memory.
 // Wrap the result of Dashboard once, before serving. A nil view selects the
 // configured external worker routes instead of the host's built-in browser.
-func NewEmbedded(cfg Config, web, vendor fs.FS, view func(http.ResponseWriter, *http.Request, int64)) (*viewer.Client, func(http.Handler) http.Handler, error) {
+func NewEmbedded(cfg Config, web, vendor fs.FS, view func(http.ResponseWriter, *http.Request, int64)) (*viewer.Client, func(*DashboardRoutes) http.Handler, error) {
 	a, err := gateway(cfg, view)
 	if err != nil {
 		return nil, nil, err
@@ -94,11 +94,7 @@ func NewEmbedded(cfg Config, web, vendor fs.FS, view func(http.ResponseWriter, *
 	if err != nil {
 		return nil, nil, err
 	}
-	return client, func(handler http.Handler) http.Handler {
-		local, ok := handler.(*dashboardRoutes)
-		if !ok {
-			return http.NotFoundHandler()
-		}
+	return client, func(local *DashboardRoutes) http.Handler {
 		a.local = local
 		return a.public(web, vendor)
 	}, nil
@@ -121,7 +117,7 @@ func gateway(cfg Config, view func(http.ResponseWriter, *http.Request, int64)) (
 			return nil, errors.New("invalid browser profile")
 		}
 		if view != nil {
-			a.workers[id] = &worker{shared: true}
+			a.workers[id] = &worker{}
 			continue
 		}
 		scope := ""
@@ -245,7 +241,7 @@ func (a *app) exchange(w http.ResponseWriter, id int64, launch string, proof vie
 	})
 	a.mu.Unlock()
 	result := map[string]string{"viewerToken": token}
-	if browser.shared {
+	if a.view != nil || browser.shared {
 		result["transport"] = "cdp"
 	}
 	reply(w, http.StatusOK, result)

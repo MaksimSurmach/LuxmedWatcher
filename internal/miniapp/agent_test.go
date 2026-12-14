@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -73,7 +72,7 @@ func TestLinkedTelegramViewerUsesOwnerProfileUntilRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.local = d.handler().(*dashboardRoutes)
+	a.local = d.handler()
 	a.key = pub
 	a.viewerRecheck = 20 * time.Millisecond
 	gateway := httptest.NewServer(a.public(fstest.MapFS{}, fstest.MapFS{}))
@@ -164,7 +163,7 @@ func TestMixedGatewayRequiresExplicitTelegramProfile(t *testing.T) {
 		{"different login", viewerGrant{Profile: 80, Telegram: 13}, http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a := &app{local: &dashboardRoutes{viewerProfile: func(*http.Request) (viewerGrant, int) {
+			a := &app{local: &DashboardRoutes{viewerProfile: func(*http.Request) (viewerGrant, int) {
 				return tc.grant, http.StatusOK
 			}}}
 			profile, status := a.access(t.Context(), "", viewerProof{telegramID: 12, initData: "signed"})
@@ -237,16 +236,12 @@ func TestEmbeddedViewer(t *testing.T) {
 		if json.Unmarshal(login.Body.Bytes(), &session) != nil || len(session.Binding) != 64 {
 			t.Fatal("missing web binding")
 		}
-		link, err := client.Link(t.Context(), profile)
-		if err != nil {
-			t.Fatal(err)
-		}
-		u, err := url.Parse(link)
+		ticket, err := client.Ticket(t.Context(), profile)
 		if err != nil {
 			t.Fatal(err)
 		}
 		exchange := func(subject string, status int) string {
-			req := httptest.NewRequest("POST", "/api/session", strings.NewReader(`{"ticket":"`+u.Query().Get("ticket")+`"}`))
+			req := httptest.NewRequest("POST", "/api/session", strings.NewReader(`{"ticket":"`+ticket+`"}`))
 			req.Header.Set(webBindingHeader, session.Binding)
 			res := send(req, subject, status)
 			var result struct{ ViewerToken, Transport string }

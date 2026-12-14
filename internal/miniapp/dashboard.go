@@ -12,7 +12,6 @@ import (
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/core"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
 	"github.com/maksimsurmach/luxmed-watcher/internal/ratings"
 	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
 	"github.com/maksimsurmach/luxmed-watcher/watcher"
@@ -75,21 +74,21 @@ func Dashboard(
 	browsers viewer.Profiles,
 	app *viewer.Client,
 	runner Commands,
-) http.Handler {
+) *DashboardRoutes {
 	normalizeWebAuth(&cfg)
 	d := &dashboard{
 		cfg: cfg, key: productionKey(), sessions: newSessions(), db: db, personal: db, browsers: browsers,
-		connect: app.Link, runner: runner, saveLogin: runner.SaveCredentialsForAttempt, checkAccount: runner.CheckBrowserSession,
+		connect: app.Ticket, runner: runner, saveLogin: runner.SaveCredentialsForAttempt, checkAccount: runner.CheckBrowserSession,
 	}
 	return d.handler()
 }
 
-type dashboardRoutes struct {
+type DashboardRoutes struct {
 	http.Handler
 	viewerProfile func(*http.Request) (viewerGrant, int)
 }
 
-func (d *dashboard) handler() http.Handler {
+func (d *dashboard) handler() *DashboardRoutes {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+dashboardPrefix+"auth", d.authorizeTelegram(func(w http.ResponseWriter, _ *http.Request, user domain.User) {
 		reply(w, http.StatusOK, map[string]string{"token": d.sessions.issue(user.TelegramUserID, time.Now())})
@@ -107,6 +106,7 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("POST "+dashboardPrefix+"status", d.authorize(d.status))
 	if d.runner != nil {
 		mux.HandleFunc("POST "+dashboardPrefix+"check", dashboardDeadline(d.authorize(d.check)))
+		mux.HandleFunc("POST "+dashboardPrefix+"booking-status", d.authorize(d.bookingStatus))
 		mux.HandleFunc("POST "+dashboardPrefix+"book", dashboardDeadline(d.authorize(d.book)))
 		mux.HandleFunc("POST "+dashboardPrefix+"autobook", d.authorize(d.autoBook))
 		mux.HandleFunc("POST "+dashboardPrefix+"reminders", d.authorize(d.reminders))
@@ -117,7 +117,7 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("POST "+dashboardPrefix+"connect", d.authorize(d.selectBrowserLogin))
 	mux.HandleFunc("POST "+dashboardPrefix+"resume-viewer", d.authorize(d.resumeViewer))
 	d.webRoutes(mux)
-	return &dashboardRoutes{mux, d.viewerProfile}
+	return &DashboardRoutes{mux, d.viewerProfile}
 }
 
 // Leave room in the gateway's write deadline for the response.
@@ -636,18 +636,8 @@ func (d *dashboard) resumeViewer(w http.ResponseWriter, r *http.Request, user do
 }
 
 func (d *dashboard) issueViewerLink(w http.ResponseWriter, r *http.Request, user domain.User) {
-	link, err := d.connect(r.Context(), d.profileKey(user))
-	locale := i18n.Normalize(user.Locale, "pl")
-	if err == nil && isWebRequest(r) {
-		var body map[string]string
-		body, err = webViewerLink(link, locale)
-		dashboardResult(w, body, err)
-		return
-	}
-	if err == nil {
-		link += "&lang=" + locale
-	}
-	dashboardResult(w, map[string]string{"url": link}, err)
+	ticket, err := d.connect(r.Context(), d.profileKey(user))
+	dashboardResult(w, map[string]string{"ticket": ticket}, err)
 }
 
 func decodeDashboard(w http.ResponseWriter, r *http.Request, target any) bool {

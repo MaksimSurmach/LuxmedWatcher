@@ -8,7 +8,6 @@
 .page-meta { display: flex; align-items: center; gap: 6px; margin-top: 8px; color: var(--muted); font-size: 14px; }
 .page-meta:empty { display: none; }
 .page-meta .icon { width: 18px; height: 18px; }
-.page-meta .narrow { display: none; }
 .new-search { flex: none; min-height: 44px; padding: 10px 22px; }
 .alerts:empty, .notices:empty { display: none; }
 .alerts .alert { margin-bottom: 18px; }
@@ -57,7 +56,7 @@
 .watch-detail { margin-top: 2px; color: var(--muted); font-size: 13px; }
 .watch-heading .state { margin-top: 6px; }
 .watch-actions { display: flex; align-items: center; gap: 12px; flex: none; }
-.pause { padding: 8px 16px; }
+.pause { min-height: 44px; padding: 8px 16px; }
 .pause .icon { width: 18px; height: 18px; }
 
 .filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; padding: 0 24px; }
@@ -138,14 +137,17 @@
   .page-title { font-size: 25px; }
   .page-meta { margin-top: 4px; font-size: 13px; }
   .page-meta .wide { display: none; }
-  .page-meta .narrow { display: inline; }
   .new-search { width: 46px; height: 46px; min-height: 46px; padding: 0; border-radius: 12px; }
   .new-search span:not(.icon) { display: none; }
   .new-search .icon { width: 24px; height: 24px; }
   .watch-panel { margin-inline: calc(-1 * min(var(--gutter), 2px)); border-radius: 13px; }
-  .watch-head { padding: 18px 16px 12px; }
+  /* Commands get their own row so a long service name never collides with them. */
+  .watch-head { flex-wrap: wrap; gap: 10px; padding: 18px 16px 12px; }
+  .watch-heading { flex: 1 1 100%; }
   .watch-heading h2 { font-size: 18px; }
-  .watch-actions .pause { display: none; }
+  .watch-actions { flex: 1 1 100%; gap: 8px; }
+  .watch-actions .pause { flex: 1; justify-content: center; min-width: 0; }
+  .watch-actions .pause span:not(.icon) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 0 14px; }
   .filter { padding-inline: 9px; background: var(--paper); font-size: 14px; }
   .matched { padding-inline: 16px; font-size: 13px; }

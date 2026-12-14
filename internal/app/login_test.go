@@ -1,12 +1,15 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -104,5 +107,24 @@ createServer().on('upgrade',(r,s)=>{
 	defer guard.Unlock()
 	if _, err := os.Stat(filepath.Join(dir, "closed")); err != nil {
 		t.Fatal("helper was not allowed to finish")
+	}
+}
+
+func TestLoginMissingNodeSafeDiagnostic(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(prev)
+	t.Setenv("PATH", t.TempDir())
+	v := loginViewer{dir: filepath.Join(t.TempDir(), "private-test-path"), guards: map[int64]*sync.Mutex{42: {}}}
+	r := httptest.NewRequest("GET", "/vnc", nil)
+	r.Header.Set("Connection", "Upgrade")
+	r.Header.Set("Upgrade", "websocket")
+	r.Header.Set("Sec-WebSocket-Version", "13")
+	r.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	res := httptest.NewRecorder()
+	v.serve(res, r, 42)
+	if res.Code != 503 || !strings.Contains(logs.String(), "stage=helper_start") || strings.Contains(logs.String(), "private-test-path") || strings.Contains(res.Body.String(), "helper_start") {
+		t.Fatal("login diagnostic must contain only a safe stage")
 	}
 }

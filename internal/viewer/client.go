@@ -36,15 +36,9 @@ func (m *Client) MiniAppURL() string {
 	return m.Origin() + "/mini"
 }
 
-func (m *Client) Link(ctx context.Context, profileKey int64) (string, error) {
-	ticket, err := m.issue(ctx, profileKey)
-	if err != nil {
-		return "", err
-	}
-	link := m.public
-	link.Path = "/"
-	link.RawQuery = url.Values{"ticket": {ticket}}.Encode()
-	return link.String(), nil
+// Ticket is returned only to an authenticated API caller, never in a chat URL.
+func (m *Client) Ticket(ctx context.Context, profileKey int64) (string, error) {
+	return m.issue(ctx, profileKey)
 }
 
 // RequestTicket asks a separately deployed browser worker for its WebSocket ticket.
