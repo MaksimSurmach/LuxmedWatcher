@@ -4,7 +4,6 @@ package watches
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"time"
 
@@ -15,13 +14,15 @@ var (
 	ErrRateLimited     = errors.New("watch check is cooling down")
 	ErrInactive        = errors.New("watch or user is inactive")
 	ErrInvalid         = errors.New("invalid search configuration")
-	ErrNotFound        = errors.New("search not found")
+	ErrNotFound        = model.ErrWatchNotFound
 	ErrForbidden       = errors.New("operation not permitted")
 	ErrVersionRequired = errors.New("search version required")
 	ErrStale           = model.ErrWatchChanged
 	ErrNoProbe         = errors.New("account check unavailable")
 )
 
+// Watch returns model.ErrWatchNotFound for missing rows. Only an owner checking
+// a delete may use the display-only value returned with model.ErrWatchFilters.
 // Store accepts writes only for the matching owner and configuration version.
 // CreateWatch initializes version 1. UpdateWatch revokes consent and increments
 // the version in the same transaction that invalidates previous search results.
@@ -44,12 +45,19 @@ type Service struct {
 
 // Get resolves ownership before answering version or authorization questions.
 func (s Service) Get(ctx context.Context, user model.User, id int64) (model.Watch, error) {
+	return s.lookup(ctx, user, id, false)
+}
+
+func (s Service) lookup(ctx context.Context, user model.User, id int64, deleting bool) (model.Watch, error) {
 	if !user.IsActive() || id <= 0 {
 		return model.Watch{}, ErrNotFound
 	}
 	w, err := s.Store.Watch(ctx, id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return model.Watch{}, ErrNotFound
+	if errors.Is(err, model.ErrWatchFilters) {
+		if !deleting {
+			return model.Watch{}, ErrNotFound
+		}
+		err = nil
 	}
 	if err != nil {
 		return model.Watch{}, err
@@ -60,8 +68,8 @@ func (s Service) Get(ctx context.Context, user model.User, id int64) (model.Watc
 	return w, nil
 }
 
-func (s Service) current(ctx context.Context, user model.User, id, version int64) (model.Watch, error) {
-	w, err := s.Get(ctx, user, id)
+func (s Service) current(ctx context.Context, user model.User, id, version int64, deleting bool) (model.Watch, error) {
+	w, err := s.lookup(ctx, user, id, deleting)
 	if err != nil {
 		return model.Watch{}, err
 	}
@@ -88,7 +96,7 @@ func (s Service) Create(ctx context.Context, user model.User, w model.Watch) (in
 }
 
 func (s Service) UpdateFilters(ctx context.Context, user model.User, w model.Watch) error {
-	previous, err := s.current(ctx, user, w.ID, w.ConfigVersion)
+	previous, err := s.current(ctx, user, w.ID, w.ConfigVersion, false)
 	if err != nil {
 		return err
 	}
@@ -104,7 +112,7 @@ func (s Service) UpdateFilters(ctx context.Context, user model.User, w model.Wat
 }
 
 func (s Service) SetStatus(ctx context.Context, user model.User, id, version int64, status model.WatchStatus) error {
-	w, err := s.current(ctx, user, id, version)
+	w, err := s.current(ctx, user, id, version, status == model.WatchStatusDeleted && !s.Limited)
 	if err != nil {
 		return err
 	}
@@ -134,7 +142,7 @@ func (s Service) SetAutoBook(ctx context.Context, user model.User, id, version i
 	if s.Limited {
 		return ErrForbidden
 	}
-	if _, err := s.current(ctx, user, id, version); err != nil {
+	if _, err := s.current(ctx, user, id, version, false); err != nil {
 		return err
 	}
 	return s.Store.SetWatchAutoBook(ctx, user.ID, id, version, enabled)

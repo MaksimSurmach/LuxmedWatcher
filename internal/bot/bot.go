@@ -1682,6 +1682,9 @@ func (b *Bot) handleWatchAction(ctx context.Context, user domain.User, data stri
 		return
 	}
 	watch, err := b.db.Watch(ctx, id)
+	if errors.Is(err, model.ErrWatchFilters) && (parts[1] == "delete" || confirmation) {
+		err = nil // Display-only record. Owner and version are still checked below.
+	}
 	if err != nil || watch.UserID != user.ID || watch.Status == domain.WatchStatusDeleted {
 		b.send(user, b.catalog.T(user.Locale, "errors.no_watches"), mainKeyboard(b.catalog, user.Locale))
 		return
@@ -1830,6 +1833,12 @@ func (b *Bot) showWatch(ctx context.Context, user domain.User, watch domain.Watc
 }
 
 func (b *Bot) renderWatch(ctx context.Context, user domain.User, watch domain.Watch, rating *domain.DoctorRating) {
+	if watch.LastError == model.WatchErrorInvalidFilters {
+		b.send(user, procedures.WatchTitle(watch)+"\n"+b.catalog.T(user.Locale, "watch.invalid_filters"),
+			tgbotapi.NewInlineKeyboardMarkup(tgbotapi.NewInlineKeyboardRow(
+				tgbotapi.NewInlineKeyboardButtonData(b.catalog.T(user.Locale, "button.delete"), fmt.Sprintf("watch:delete:%d", watch.ID)))))
+		return
+	}
 	count, err := b.db.CountHistoryForWatch(ctx, watch.ID)
 	if err != nil {
 		b.send(user, b.catalog.T(user.Locale, "errors.generic"), mainKeyboard(b.catalog, user.Locale))

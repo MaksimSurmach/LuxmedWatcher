@@ -168,6 +168,7 @@
   "watch.paused": "Wyszukiwanie wstrzymane.",
   "watch.state_login": "Wymaga logowania",
   "watch.days_unit": "dni",
+  "watch.invalid_filters": "Nie można odczytać filtrów. Wyszukiwanie wstrzymano. Usuń je i utwórz nowe.",
   "watch.step_expired": "Ten krok jest już nieaktualny.",
   "watch.resumed": "Wyszukiwanie wznowione.",
   "watch.status.active": "Aktywne",

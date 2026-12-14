@@ -313,7 +313,7 @@ func (db *DB) SetWatchAutoBook(ctx context.Context, userID, id, version int64, e
 	return watchWriteError(requireOneRow(db.sql.ExecContext(ctx, `UPDATE watches SET auto_book=$3,
 		updated_at=CASE WHEN auto_book <> $3 THEN $4 ELSE updated_at END,
 		config_version=CASE WHEN auto_book <> $3 THEN config_version+1 ELSE config_version END
-		WHERE user_id=$1 AND id=$2 AND status <> 'deleted' AND config_version=$5`,
+		WHERE user_id=$1 AND id=$2 AND status <> 'deleted' AND config_version=$5 AND (NOT $3 OR `+watchFiltersUsable+`)`,
 		userID, id, enabled, time.Now().UTC(), version)))
 }
 

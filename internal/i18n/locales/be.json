@@ -168,6 +168,7 @@
   "watch.paused": "Пошук пастаўлены на паўзу.",
   "watch.state_login": "Патрэбны ўваход",
   "watch.days_unit": "дзён",
+  "watch.invalid_filters": "Не ўдалося прачытаць фільтры. Пошук спынены. Выдаліце яго і стварыце новы.",
   "watch.step_expired": "Гэты крок ужо завершаны.",
   "watch.resumed": "Пошук адноўлены.",
   "watch.status.active": "Актыўны",

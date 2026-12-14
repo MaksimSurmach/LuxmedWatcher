@@ -372,14 +372,14 @@ func watchesByUser(ctx context.Context, db watchQueryer, userID int64) ([]domain
 		return nil, err
 	}
 	defer rows.Close()
-	return scanWatches(rows, 0)
+	return scanWatches(rows, 0, true)
 }
 
 func (db *DB) ActiveBrowserWatchProfileKeys(ctx context.Context) ([]int64, error) {
 	rows, err := db.sql.QueryContext(ctx, `
 		SELECT b.profile_key FROM users u JOIN browser_bindings b ON b.user_id=u.id
 		WHERE u.status=$1 AND u.role <> ''
-			AND EXISTS (SELECT 1 FROM watches w WHERE w.user_id=u.id AND w.status=$2)
+			AND EXISTS (SELECT 1 FROM watches w WHERE w.user_id=u.id AND w.status=$2 AND w.`+watchFiltersUsable+`)
 			AND NOT EXISTS (SELECT 1 FROM luxmed_accounts a WHERE a.user_id=u.id AND a.use_saved_login)
 		ORDER BY b.profile_key`, domain.UserStatusActive, domain.WatchStatusActive)
 	if err != nil {
@@ -412,7 +412,7 @@ func (db *DB) ReconnectWatchUsers(ctx context.Context, browserIDs []int64) ([]do
 	}
 	rows, err := db.sql.QueryContext(ctx, userSelect+`
 		WHERE u.status=$1 AND u.role <> ''
-			AND EXISTS (SELECT 1 FROM watches w WHERE w.user_id=u.id AND w.status IN ($2,$3))
+			AND EXISTS (SELECT 1 FROM watches w WHERE w.user_id=u.id AND w.status IN ($2,$3) AND w.`+watchFiltersUsable+`)
 			AND (EXISTS (SELECT 1 FROM luxmed_reconnect r WHERE r.user_id=u.id)
 				OR ((`+credentials+`)
 					AND (`+hasAccountTermsRequirement("u.id")+`
@@ -450,7 +450,7 @@ func (db *DB) DueWatches(ctx context.Context, limit int) ([]domain.Watch, error)
 		return nil, err
 	}
 	defer rows.Close()
-	return scanWatches(rows, limit)
+	return scanWatches(rows, limit, false)
 }
 
 func (db *DB) dateTimeSQL(value string) string {
@@ -467,14 +467,17 @@ func (db *DB) Watch(ctx context.Context, id int64) (domain.Watch, error) {
 	row := db.sql.QueryRowContext(ctx, watchSelect()+` WHERE id=$1`, id)
 	watch, err := scanWatch(row)
 	if errors.Is(err, errStoredFilters) {
-		// Treat excluded rows as absent before callers can check ownership.
-		return domain.Watch{}, sql.ErrNoRows
+		return watch, errors.Join(err, sql.ErrNoRows)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.Watch{}, errors.Join(model.ErrWatchNotFound, err)
 	}
 	return watch, err
 }
 
 func (db *DB) SetWatchStatus(ctx context.Context, id int64, status domain.WatchStatus) error {
-	_, err := db.sql.ExecContext(ctx, `UPDATE watches SET status=$1, updated_at=$2, config_version=config_version+1 WHERE id=$3`, status, time.Now().UTC(), id)
+	_, err := db.sql.ExecContext(ctx, `UPDATE watches SET status=$1, updated_at=$2, config_version=config_version+1
+		WHERE id=$3 AND ($1 <> 'active' OR `+watchFiltersUsable+`)`, status, time.Now().UTC(), id)
 	return err
 }
 
@@ -510,6 +513,7 @@ func (db *DB) ChangeWatchStatus(ctx context.Context, owner domain.User, id, vers
 func setUserWatchStatus(ctx context.Context, tx *sql.Tx, userID, id, version int64, status domain.WatchStatus) error {
 	res, err := tx.ExecContext(ctx, `
 		UPDATE watches SET status=$1, updated_at=$2, config_version=config_version+1 WHERE id=$3 AND user_id=$4 AND status <> $5 AND status <> $1 AND (config_version=$6 OR $6=0)
+			AND ($1 <> 'active' OR `+watchFiltersUsable+`)
 	`, status, time.Now().UTC(), id, userID, domain.WatchStatusDeleted, version)
 	if err != nil {
 		return err
@@ -1323,15 +1327,24 @@ func watchSelect() string {
 		check_interval_seconds, last_checked_at, last_success_at, last_error, created_at, updated_at, auto_book, config_version FROM watches`
 }
 
-var errStoredFilters = errors.New("unreadable stored watch filters")
+var errStoredFilters = model.ErrWatchFilters
 
-func scanWatches(rows *sql.Rows, limit int) ([]domain.Watch, error) {
+// watchFiltersUsable excludes searches quarantined by quarantineUnreadableWatches.
+const watchFiltersUsable = `last_error <> '` + model.WatchErrorInvalidFilters + `'`
+
+// scanWatches skips rows with unreadable filters. An owner listing instead
+// receives a display-only placeholder so the search can be found and deleted.
+func scanWatches(rows *sql.Rows, limit int, owned bool) ([]domain.Watch, error) {
 	var watches []domain.Watch
 	// Apply the limit after skipping corrupt rows so a broken watch cannot starve the queue.
 	for (limit <= 0 || len(watches) < limit) && rows.Next() {
 		watch, err := scanWatch(rows)
 		if errors.Is(err, errStoredFilters) {
-			slog.Warn("Skipping watch with unreadable filters", "watch_id", watch.ID)
+			if owned {
+				watches = append(watches, watch)
+			} else {
+				slog.Warn("Skipping watch with unreadable filters", "watch_id", watch.ID)
+			}
 			continue
 		}
 		if err != nil {
@@ -1342,6 +1355,8 @@ func scanWatches(rows *sql.Rows, limit int) ([]domain.Watch, error) {
 	return watches, rows.Err()
 }
 
+// scanWatch returns errStoredFilters with a placeholder that carries only
+// identity and display fields: paused, disarmed and without any search filter.
 func scanWatch(row scanner) (domain.Watch, error) {
 	var watch domain.Watch
 	var facilityIDs, facilityNames, timeWindows string
@@ -1352,12 +1367,69 @@ func scanWatch(row scanner) (domain.Watch, error) {
 		return domain.Watch{}, err
 	}
 	// A partial decode could broaden a search with automatic booking enabled.
-	if json.Unmarshal([]byte(facilityIDs), &watch.FacilityIDs) != nil ||
-		json.Unmarshal([]byte(facilityNames), &watch.FacilityNames) != nil ||
-		json.Unmarshal([]byte(timeWindows), &watch.TimeWindows) != nil {
-		return domain.Watch{ID: watch.ID}, errStoredFilters
+	if decodeWatchFilters(&watch, facilityIDs, facilityNames, timeWindows) != nil {
+		status := domain.WatchStatusPaused
+		if watch.Status == domain.WatchStatusDeleted {
+			status = watch.Status
+		}
+		return domain.Watch{
+			ID: watch.ID, UserID: watch.UserID, Name: watch.Name, Status: status,
+			CityName: watch.CityName, ServiceName: watch.ServiceName, DoctorName: watch.DoctorName,
+			LastError: model.WatchErrorInvalidFilters, CreatedAt: watch.CreatedAt, UpdatedAt: watch.UpdatedAt,
+			ConfigVersion: watch.ConfigVersion,
+		}, errStoredFilters
 	}
 	return watch, nil
+}
+
+func decodeWatchFilters(watch *domain.Watch, facilityIDs, facilityNames, timeWindows string) error {
+	return errors.Join(json.Unmarshal([]byte(facilityIDs), &watch.FacilityIDs),
+		json.Unmarshal([]byte(facilityNames), &watch.FacilityNames),
+		json.Unmarshal([]byte(timeWindows), &watch.TimeWindows))
+}
+
+// quarantineUnreadableWatches runs once while the owning instance opens the
+// database, never in a read path. It pauses and disarms searches whose filters
+// cannot be decoded, keeps the stored text unchanged so nothing is broadened,
+// and invalidates their results. Only the owner's delete or an edit that
+// rewrites the filters clears the marker.
+func quarantineUnreadableWatches(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT id, facility_ids, facility_names, time_windows FROM watches
+		WHERE status <> $1 AND (status <> $2 OR auto_book OR last_error <> $3)`,
+		domain.WatchStatusDeleted, domain.WatchStatusPaused, model.WatchErrorInvalidFilters)
+	if err != nil {
+		return err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		var facilityIDs, facilityNames, timeWindows string
+		if err := rows.Scan(&id, &facilityIDs, &facilityNames, &timeWindows); err != nil {
+			rows.Close()
+			return err
+		}
+		if decodeWatchFilters(&domain.Watch{}, facilityIDs, facilityNames, timeWindows) != nil {
+			ids = append(ids, id)
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `UPDATE watches SET status=$1, auto_book=FALSE, last_error=$2,
+			last_checked_at=NULL, updated_at=$3, config_version=config_version+1 WHERE id=$4`,
+			domain.WatchStatusPaused, model.WatchErrorInvalidFilters, now, id); err != nil {
+			return err
+		}
+		if err := invalidateWatchAvailability(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+	if len(ids) > 0 {
+		slog.Warn("Paused searches with unreadable filters", "count", len(ids))
+	}
+	return nil
 }
 
 const historyColumns = `id, watch_id, external_id, fingerprint, date_time, service_id, service_name, doctor_id, doctor_name,

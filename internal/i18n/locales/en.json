@@ -168,6 +168,7 @@
   "watch.paused": "Watch paused.",
   "watch.state_login": "Sign-in needed",
   "watch.days_unit": "days",
+  "watch.invalid_filters": "The saved filters cannot be read. This search is paused. Delete it and create a new one.",
   "watch.step_expired": "This step has expired.",
   "watch.resumed": "Watch resumed.",
   "watch.status.active": "Active",
