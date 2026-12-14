@@ -317,3 +317,31 @@ func TestProfileKeepsSuccessfulPreflightCookiesOnFailedConfirmation(t *testing.T
 		t.Fatal("preflight cookies lost or ambiguous confirmation marked safe to repeat")
 	}
 }
+
+func TestProfileSaveFailurePreservesPortalBackoff(t *testing.T) {
+	var file string
+	var b *Browser
+	b, file = profileFixture(t, time.Now().Unix()+300, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == XsrfTokenURL {
+			w.Header().Add("Set-Cookie", "RefreshToken=rotated; Path=/; Secure; Domain=luxmed.pl")
+			fmt.Fprint(w, `{"token":"synthetic"}`)
+			return
+		}
+		// Force atomic replacement to fail after loading the profile.
+		if r.URL.Path == confirmTermURL {
+			if err := os.Rename(file, file+".bak"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(file, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w.Header().Set("Retry-After", "90")
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+	_, err := b.Client().request(t.Context(), "POST", confirmTermURL, []byte("{}"))
+	status, ok := errors.AsType[*responseError](err)
+	if !ok || status.StatusCode != 429 || status.RetryAfter != 90*time.Second || status.bookingNotSent {
+		t.Fatal("profile error masked the portal response or allowed an unsafe retry")
+	}
+}

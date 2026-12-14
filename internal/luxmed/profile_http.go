@@ -156,8 +156,11 @@ func (t *profileTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	}
 	// fetch applies cookies only for successful responses. Keep a successful
 	// preflight's rotation even if the following booking POST fails.
-	if (changed || result.changed) && p.save(root) != nil {
-		return reply(502, "", nil)
+	if changed || result.changed {
+		// Preserve the original failure and Retry-After on a double failure.
+		if err := p.save(root); err != nil && result.status == http.StatusOK {
+			return reply(502, "", nil)
+		}
 	}
 	if req.URL.Path == "/session" {
 		result.data = nil
