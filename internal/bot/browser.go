@@ -102,7 +102,6 @@ type reconnectHTTP struct {
 	tgbotapi.HTTPClient
 	ctx                    context.Context
 	failedBeforeConnection bool
-	connectionAttempted    bool
 	status                 int
 	retryAfter             time.Duration
 }
@@ -124,8 +123,8 @@ func (c *reconnectHTTP) Do(req *http.Request) (*http.Response, error) {
 			}
 		}
 	}
-	c.connectionAttempted = started.Load()
-	c.failedBeforeConnection = err != nil && !connected.Load()
+	// A transport that emits no trace may already have sent the request.
+	c.failedBeforeConnection = err != nil && started.Load() && !connected.Load()
 	return res, err
 }
 

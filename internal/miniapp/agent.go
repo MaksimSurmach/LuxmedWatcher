@@ -175,8 +175,7 @@ func (a *app) session(w http.ResponseWriter, r *http.Request) {
 		InitData string `json:"initData"`
 		Ticket   string `json:"ticket"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&input); err != nil {
-		reply(w, http.StatusBadRequest, nil)
+	if !decodeRequest(w, r, &input, 16<<10) {
 		return
 	}
 	var proof viewerProof
@@ -352,7 +351,11 @@ func (a *app) viewer(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	r = r.WithContext(ctx)
 	go a.guardViewer(ctx, cancel, cookie, proof, browser, a.viewerRecheck)
-	workerToken, err := a.workerTicket(r.Context(), browser)
+	var workerKey string
+	if browser.shared {
+		workerKey = a.config.WorkerKey
+	}
+	workerToken, err := viewer.RequestTicket(ctx, a.client, browser.api+"/viewer", workerKey)
 	if err != nil {
 		reply(w, http.StatusServiceUnavailable, nil)
 		return
@@ -363,36 +366,20 @@ func (a *app) viewer(w http.ResponseWriter, r *http.Request) {
 	r.Header.Del("Authorization")
 	r.Header.Del("X-Telegram-Init-Data")
 	r.Header.Del(webBindingHeader)
-	if browser.shared {
-		r.Header.Set("Authorization", "Bearer "+a.config.WorkerKey)
+	if workerKey != "" {
+		r.Header.Set("Authorization", "Bearer "+workerKey)
 	}
 	browser.proxy.ServeHTTP(w, r)
 }
 
-func (a *app) workerTicket(ctx context.Context, browser *worker) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, browser.api+"/viewer", nil)
-	if err != nil {
-		return "", err
+// Require one complete JSON value within the limit before acting on it.
+func decodeRequest(w http.ResponseWriter, r *http.Request, target any, limit int64) bool {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil || json.Unmarshal(body, target) != nil {
+		reply(w, http.StatusBadRequest, nil)
+		return false
 	}
-	if browser.shared {
-		req.Header.Set("Authorization", "Bearer "+a.config.WorkerKey)
-	}
-	res, err := a.client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return "", errors.New("browser viewer is unavailable")
-	}
-	var t struct{ Ticket string }
-	if err := json.NewDecoder(io.LimitReader(res.Body, 512)).Decode(&t); err != nil || len(t.Ticket) != 64 {
-		return "", errors.New("invalid browser viewer ticket")
-	}
-	if _, err := hex.DecodeString(t.Ticket); err != nil {
-		return "", errors.New("invalid browser viewer ticket")
-	}
-	return t.Ticket, nil
+	return true
 }
 
 func reply(w http.ResponseWriter, status int, body any) {

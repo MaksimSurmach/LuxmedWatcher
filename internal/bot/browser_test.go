@@ -244,6 +244,7 @@ func TestNotifyLuxMedReconnectRetriesOnlyKnownUnsentRequests(t *testing.T) {
 		name      string
 		canceled  bool
 		connected bool
+		noTrace   bool
 		failure   error
 		retry     bool
 	}{
@@ -251,6 +252,7 @@ func TestNotifyLuxMedReconnectRetriesOnlyKnownUnsentRequests(t *testing.T) {
 		{name: "connection refused", failure: &net.OpError{Op: "dial", Err: errors.New("connection refused")}, retry: true},
 		{name: "canceled before connection", failure: context.Canceled, retry: true},
 		{name: "canceled after connection", connected: true, failure: context.Canceled},
+		{name: "untraced transport", noTrace: true, failure: errors.New("response lost")},
 		{name: "connection lost after send", connected: true, failure: &net.OpError{Op: "read", Err: errors.New("connection reset")}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -260,8 +262,11 @@ func TestNotifyLuxMedReconnectRetriesOnlyKnownUnsentRequests(t *testing.T) {
 				if test.canceled {
 					t.Error("attempted to send with an already canceled context")
 				}
-				if trace := httptrace.ContextClientTrace(req.Context()); trace != nil && test.connected {
-					trace.GotConn(httptrace.GotConnInfo{})
+				if trace := httptrace.ContextClientTrace(req.Context()); trace != nil && !test.noTrace {
+					trace.GetConn("fixture")
+					if test.connected {
+						trace.GotConn(httptrace.GotConnInfo{})
+					}
 				}
 				return nil, test.failure
 			})}

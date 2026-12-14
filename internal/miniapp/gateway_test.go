@@ -288,11 +288,11 @@ func TestGatewayServesLocalizedPagesAndBundledDictionaries(t *testing.T) {
 	if err := json.Unmarshal(res.Body.Bytes()[len(prefix):], &dictionaries); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/theme.js", "/features/schedule.js", "/features/schedule-model.js", "/features/schedule.css", "/features/", "/dashboard.html"} {
+	for _, path := range []string{"/i18n/pl", "/i18n/fr", "/theme.js", "/features/schedule.js", "/features/schedule-model.js", "/features/schedule.css", "/features/", "/dashboard.html"} {
 		res := httptest.NewRecorder()
 		handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, path, nil))
 		want := http.StatusOK
-		if path == "/features/" || path == "/dashboard.html" {
+		if path == "/features/" || path == "/dashboard.html" || path == "/i18n/fr" {
 			want = http.StatusNotFound
 		}
 		if res.Code != want {
@@ -336,5 +336,19 @@ func TestGatewayServesLocalizedPagesAndBundledDictionaries(t *testing.T) {
 	handler.ServeHTTP(res, req)
 	if !strings.Contains(res.Body.String(), `<html lang="uk">`) {
 		t.Error("expected the highest-ranked supported browser locale")
+	}
+}
+
+func TestViewerRejectsTrailingSessionData(t *testing.T) {
+	a := &app{config: Config{Origin: "https://app.example"}}
+	for _, tail := range []string{"{}", strings.Repeat(" ", 16<<10)} {
+		req := httptest.NewRequest(http.MethodPost, "/api/session", strings.NewReader("{}"+tail))
+		req.Header.Set("Origin", a.config.Origin)
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		a.session(res, req)
+		if res.Code != http.StatusBadRequest {
+			t.Fatalf("malformed viewer request accepted for authentication, status %d", res.Code)
+		}
 	}
 }

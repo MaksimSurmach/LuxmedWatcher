@@ -31,11 +31,10 @@ var ErrUnknownIdentity = errors.New("unknown web identity")
 // webCookies are the only cookies the gateway forwards to the dashboard API.
 var webCookies = []string{webauth.SessionCookie, "__Host-luxmed_oidc"}
 
-type webRequestKey struct{}
 type webIdentityKey struct{}
 
 func isWebRequest(r *http.Request) bool {
-	web, _ := r.Context().Value(webRequestKey{}).(bool)
+	_, web := r.Context().Value(webIdentityKey{}).(webauth.Identity)
 	return web
 }
 
@@ -155,7 +154,7 @@ func (d *dashboard) webHandler(mode webMode, action dashboardAction) http.Handle
 			return
 		}
 		ctx := context.WithValue(r.Context(), webIdentityKey{}, identity)
-		action(w, r.WithContext(context.WithValue(ctx, webRequestKey{}, true)), user)
+		action(w, r.WithContext(ctx), user)
 	}
 }
 

@@ -3,7 +3,6 @@ package viewer
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,32 +48,40 @@ func (m *Client) MiniAppURL() string {
 }
 
 func (m *Client) Link(ctx context.Context, profileKey int64) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.agent+"/ticket/"+strconv.FormatInt(profileKey, 10), nil)
+	ticket, err := RequestTicket(ctx, &m.client, m.agent+"/ticket/"+strconv.FormatInt(profileKey, 10), m.ticketKey)
 	if err != nil {
 		return "", err
 	}
-	if m.ticketKey != "" {
-		req.Header.Set("Authorization", "Bearer "+m.ticketKey)
+	link := m.public
+	link.Path = "/"
+	link.RawQuery = url.Values{"ticket": {ticket}}.Encode()
+	return link.String(), nil
+}
+
+// RequestTicket uses the same wire format for the private gateway and browser worker.
+func RequestTicket(ctx context.Context, client *http.Client, endpoint, key string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
+	if err != nil {
+		return "", err
 	}
-	res, err := m.client.Do(req)
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	res, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("Mini App agent status %d", res.StatusCode)
+		return "", fmt.Errorf("viewer ticket status %d", res.StatusCode)
 	}
+	const limit = 512
+	body, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	var parsed struct{ Ticket string }
-	if err := json.NewDecoder(io.LimitReader(res.Body, 512)).Decode(&parsed); err != nil || len(parsed.Ticket) != 64 {
+	if err != nil || len(body) > limit || json.Unmarshal(body, &parsed) != nil || !security.ValidTicketKey(parsed.Ticket) {
 		return "", errors.New("invalid viewer ticket response")
 	}
-	if _, err := hex.DecodeString(parsed.Ticket); err != nil {
-		return "", errors.New("invalid viewer ticket response")
-	}
-	link := m.public
-	link.Path = "/"
-	link.RawQuery = url.Values{"ticket": {parsed.Ticket}}.Encode()
-	return link.String(), nil
+	return parsed.Ticket, nil
 }
 
 func validOrigin(u *url.URL) bool {

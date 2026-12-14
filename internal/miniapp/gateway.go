@@ -30,21 +30,7 @@ func (a *app) public(web, vendor fs.FS) http.Handler {
 			http.ServeFileFS(w, r, web, file)
 		})
 	}
-	mux.HandleFunc("GET /i18n.js", serveDictionaries)
-	mux.HandleFunc("GET /i18n/{locale}", func(w http.ResponseWriter, r *http.Request) {
-		locale := r.PathValue("locale")
-		if !slices.Contains(i18n.SupportedLocales, locale) {
-			http.NotFound(w, r)
-			return
-		}
-		data, err := i18n.Web(locale)
-		if err != nil {
-			reply(w, http.StatusServiceUnavailable, nil)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Write(data)
-	})
+	registerDictionaries(mux)
 	for _, folder := range []string{"core", "vendor"} {
 		mux.Handle("GET /vendor/"+folder+"/", http.StripPrefix("/vendor/", http.FileServerFS(vendor)))
 	}
@@ -83,39 +69,47 @@ func (a *app) public(web, vendor fs.FS) http.Handler {
 	})
 }
 
-func serveDictionaries(w http.ResponseWriter, _ *http.Request) {
+// These dictionaries are embedded in the binary. Build the JS module once.
+func registerDictionaries(mux *http.ServeMux) {
 	dictionaries := make(map[string]json.RawMessage, len(i18n.SupportedLocales))
 	for _, locale := range i18n.SupportedLocales {
 		data, err := i18n.Web(locale)
-		if err != nil {
-			reply(w, http.StatusServiceUnavailable, nil)
-			return
+		if err == nil {
+			dictionaries[locale] = data
 		}
-		dictionaries[locale] = data
+		mux.HandleFunc("GET /i18n/"+locale, func(w http.ResponseWriter, _ *http.Request) {
+			if err != nil {
+				reply(w, http.StatusServiceUnavailable, nil)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.Write(data)
+		})
 	}
 	var source bytes.Buffer
 	source.WriteString("export default ")
-	if err := json.NewEncoder(&source).Encode(dictionaries); err != nil {
-		reply(w, http.StatusServiceUnavailable, nil)
-		return
-	}
-	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-	w.Write(source.Bytes())
+	err := json.NewEncoder(&source).Encode(dictionaries)
+	mux.HandleFunc("GET /i18n.js", func(w http.ResponseWriter, _ *http.Request) {
+		if err != nil || len(dictionaries) != len(i18n.SupportedLocales) {
+			reply(w, http.StatusServiceUnavailable, nil)
+			return
+		}
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Write(source.Bytes())
+	})
 }
 
 func localizedPage(web fs.FS, file string) http.HandlerFunc {
-	page, parseErr := template.ParseFS(web, file)
-	return func(w http.ResponseWriter, r *http.Request) {
-		if parseErr != nil {
-			http.NotFound(w, r)
-			return
-		}
-		locale := pageLocale(r)
+	page, err := template.ParseFS(web, file)
+	if err != nil {
+		return http.NotFound
+	}
+	pages := make(map[string][]byte, len(i18n.SupportedLocales))
+	for _, locale := range i18n.SupportedLocales {
 		data, err := i18n.Web(locale)
 		var labels map[string]string
 		if err != nil || json.Unmarshal(data, &labels) != nil {
-			reply(w, http.StatusServiceUnavailable, nil)
-			return
+			continue
 		}
 		var html bytes.Buffer
 		if err := page.Execute(&html, struct {
@@ -125,12 +119,18 @@ func localizedPage(web fs.FS, file string) http.HandlerFunc {
 			JavaScript:  labels["common.javascript_required"],
 			Loading:     labels["dashboard.loading"],
 			Unavailable: labels["error.unavailable"],
-		}); err != nil {
+		}); err == nil {
+			pages[locale] = html.Bytes()
+		}
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		page, ok := pages[pageLocale(r)]
+		if !ok {
 			reply(w, http.StatusServiceUnavailable, nil)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write(html.Bytes())
+		w.Write(page)
 	}
 }
 

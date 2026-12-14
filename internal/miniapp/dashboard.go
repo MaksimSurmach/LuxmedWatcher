@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -110,7 +109,7 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("POST "+dashboardPrefix+"credentials", dashboardDeadline(d.authorize(d.saveCredentials)))
 	mux.HandleFunc("POST "+dashboardPrefix+"forget-credentials", d.authorize(d.forgetCredentials))
 	mux.HandleFunc("POST "+dashboardPrefix+"account", dashboardDeadline(d.authorize(d.account)))
-	mux.HandleFunc("POST "+dashboardPrefix+"connect", d.browserLogin)
+	mux.HandleFunc("POST "+dashboardPrefix+"connect", d.authorize(d.selectBrowserLogin))
 	mux.HandleFunc("POST "+dashboardPrefix+"resume-viewer", d.authorize(d.resumeViewer))
 	mux.HandleFunc("POST "+dashboardPrefix+"viewer-access", d.viewerAccess)
 	d.webRoutes(mux)
@@ -202,18 +201,33 @@ type dashboardHistoryCursor struct {
 	Offset int
 }
 
+type workspace struct {
+	Watches        []domain.Watch
+	Locale         string
+	CityID         *int
+	CityName       string
+	MinimumMinutes int
+	DefaultMinutes int
+}
+
+func (d *dashboard) workspace(user domain.User, watches []domain.Watch) workspace {
+	return workspace{watches, user.Locale, user.PreferredCityID, user.PreferredCityName,
+		int((d.cfg.MinimumInterval + time.Minute - 1) / time.Minute),
+		int((d.cfg.DefaultInterval + time.Minute - 1) / time.Minute)}
+}
+
 func (d *dashboard) load(w http.ResponseWriter, r *http.Request, user domain.User) {
-	watches, access, err := d.db.WatchesWithReconnectState(r.Context(), user.ID)
+	watches, access, err := d.personal.WatchesWithReconnectState(r.Context(), user.ID)
 	if err != nil {
 		reply(w, http.StatusServiceUnavailable, nil)
 		return
 	}
-	available, err := d.db.AvailableHistoryCount(r.Context(), user.ID, time.Now())
+	available, err := d.personal.AvailableHistoryCount(r.Context(), user.ID, time.Now())
 	if err != nil {
 		reply(w, http.StatusServiceUnavailable, nil)
 		return
 	}
-	bookings, err := d.db.UserBookings(r.Context(), user.ID, time.Now())
+	bookings, err := d.personal.UserBookings(r.Context(), user.ID, time.Now())
 	if err != nil {
 		reply(w, http.StatusServiceUnavailable, nil)
 		return
@@ -226,20 +240,14 @@ func (d *dashboard) load(w http.ResponseWriter, r *http.Request, user domain.Use
 		HasCredentials         bool
 		CredentialRevision     int64
 		CredentialSaveRevision int64
-		Watches                []domain.Watch
-		AvailableSlots         int
-		Locale                 string
-		CityID                 *int
-		CityName               string
-		MinimumMinutes         int
-		DefaultMinutes         int
-		ReconnectRequired      bool
-		ReconnectEpisodeID     string `json:",omitempty"`
-		ConfirmedUnix          *int64
-		AccountStatus          store.LuxMedAccessStatus
-	}{user.Ratings, d.runner != nil, bookings, access.SavedLogin, access.HasCredentials, access.CredentialRevision, access.CredentialSaveRevision, watches, available, user.Locale, user.PreferredCityID, user.PreferredCityName,
-		int((d.cfg.MinimumInterval + time.Minute - 1) / time.Minute),
-		int((d.cfg.DefaultInterval + time.Minute - 1) / time.Minute), access.EpisodeID != "", access.EpisodeID, access.ConfirmedUnix, access.Status})
+		workspace
+		AvailableSlots     int
+		ReconnectRequired  bool
+		ReconnectEpisodeID string `json:",omitempty"`
+		ConfirmedUnix      *int64
+		AccountStatus      store.LuxMedAccessStatus
+	}{user.Ratings, d.runner != nil, bookings, access.SavedLogin, access.HasCredentials, access.CredentialRevision, access.CredentialSaveRevision,
+		d.workspace(user, watches), available, access.EpisodeID != "", access.EpisodeID, access.ConfirmedUnix, access.Status})
 }
 
 func (d *dashboard) history(w http.ResponseWriter, r *http.Request, user domain.User) {
@@ -330,7 +338,7 @@ func (d *dashboard) history(w http.ResponseWriter, r *http.Request, user domain.
 	}
 	var bookings *[]domain.Booking
 	if input.After == nil && d.runner != nil {
-		visits, err := d.db.UserBookings(r.Context(), user.ID, now)
+		visits, err := d.personal.UserBookings(r.Context(), user.ID, now)
 		if err != nil {
 			reply(w, http.StatusServiceUnavailable, nil)
 			return
@@ -389,7 +397,7 @@ func (d *dashboard) procedurePicks(w http.ResponseWriter, r *http.Request, user 
 	if !decodeDashboard(w, r, &input) {
 		return
 	}
-	picks, err := d.directory(user).ProcedurePicks(r.Context(), d.personal, input.CityID)
+	picks, err := d.directory(user).ProcedurePicks(r.Context(), d.db, input.CityID)
 	dashboardResult(w, picks, err)
 }
 
@@ -414,6 +422,10 @@ func (d *dashboard) settings(w http.ResponseWriter, r *http.Request, user domain
 		Ratings domain.RatingChanges
 	}
 	if !decodeDashboard(w, r, &input) {
+		return
+	}
+	if d.restricted && input.Ratings != (domain.RatingChanges{}) {
+		reply(w, http.StatusForbidden, nil)
 		return
 	}
 	err := core.SavePreferences(r.Context(), d.db, d.cfg.Ratings, user, input.Locale, input.CityID, input.Ratings)
@@ -568,21 +580,11 @@ func (d *dashboard) forgetCredentials(w http.ResponseWriter, r *http.Request, us
 	dashboardResult(w, nil, d.personal.ForgetCredentials(r.Context(), user))
 }
 
-func (d *dashboard) browserLogin(w http.ResponseWriter, r *http.Request) {
-	if d.usesWebSession(r) {
-		d.authorizeWeb(d.selectBrowserLogin)(w, r)
-		return
-	}
-	id, ok := d.sessions.verify(r.Header.Get("Authorization"), time.Now())
-	if !ok || r.Header.Get("Origin") != d.cfg.Origin ||
-		!authorizedUserWithMaxAge(r.Header.Get("X-Telegram-Init-Data"), d.cfg.BotID, id, time.Now(), dashboardSessionLifetime+5*time.Minute, d.key) {
+func (d *dashboard) selectBrowserLogin(w http.ResponseWriter, r *http.Request, user domain.User) {
+	if !d.recentTelegram(r, user) {
 		reply(w, http.StatusUnauthorized, nil)
 		return
 	}
-	d.withUser(d.selectBrowserLogin, func(*http.Request) (int64, bool) { return id, true })(w, r)
-}
-
-func (d *dashboard) selectBrowserLogin(w http.ResponseWriter, r *http.Request, user domain.User) {
 	token, ok := credentialAttemptID(r)
 	if !ok {
 		reply(w, http.StatusBadRequest, nil)
@@ -638,11 +640,7 @@ func (d *dashboard) issueViewerLink(w http.ResponseWriter, r *http.Request, user
 }
 
 func decodeDashboard(w http.ResponseWriter, r *http.Request, target any) bool {
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(target) != nil {
-		reply(w, http.StatusBadRequest, nil)
-		return false
-	}
-	return true
+	return decodeRequest(w, r, target, 32<<10)
 }
 
 func dashboardResult(w http.ResponseWriter, value any, err error) {

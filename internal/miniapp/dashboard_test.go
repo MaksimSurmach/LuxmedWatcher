@@ -147,6 +147,7 @@ func TestDashboardUsesTelegramIdentityAndExistingUserData(t *testing.T) {
 	}
 	token := session(signed)
 	otherToken := session(signTelegram(other.TelegramUserID, 12, time.Now(), priv))
+	request("connect", "{}", origin, otherToken, http.StatusUnauthorized)
 	// An open dashboard can reconnect after Telegram's launch proof expires.
 	oldProof := signTelegram(owner.TelegramUserID, 12, time.Now().Add(-10*time.Minute), priv)
 	for _, tc := range []struct {
@@ -488,6 +489,9 @@ func TestDashboardUsesTelegramIdentityAndExistingUserData(t *testing.T) {
 	}
 	request("load", "{}", origin, d.sessions.issue(owner.TelegramUserID, time.Now().Add(-2*time.Hour)), http.StatusUnauthorized)
 	request("load", "{}", origin, "", http.StatusUnauthorized)
+	for _, tail := range []string{"{}", strings.Repeat(" ", 32<<10)} {
+		request("settings", `{"Locale":"en","CityID":1}`+tail, origin, token, http.StatusBadRequest)
+	}
 	request("settings", `{"Locale":"pl","CityID":1}`, origin, token, http.StatusNoContent)
 	request("settings", `{"Locale":"fr","CityID":1}`, origin, token, http.StatusBadRequest)
 	request("settings", `{"Locale":"uk","CityID":999}`, origin, token, http.StatusNotFound)
