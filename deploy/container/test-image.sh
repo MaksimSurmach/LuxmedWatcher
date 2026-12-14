@@ -27,7 +27,7 @@ docker run --rm --security-opt no-new-privileges:true \
 
 # The real entrypoint, no external network, no host env file or persisted DB.
 app=$(docker run -d --network none --cap-drop ALL --security-opt no-new-privileges:true \
-  -e APP_MASTER_KEY="$(openssl rand -base64 32)" -e TELEGRAM_BOT_TOKEN=123:dummy \
+  -e HEALTH_ADDR=:18081 -e APP_MASTER_KEY="$(openssl rand -base64 32)" -e TELEGRAM_BOT_TOKEN=123:dummy \
   -e ADMIN_TELEGRAM_IDS=42 -e LUXMED_MINIAPP_URL=https://miniapp.test "$image")
 trap 'docker rm -fv "$cid" "$app" >/dev/null' EXIT
 for i in 1 2 3 4 5; do docker exec "$app" luxmed-healthcheck && break; sleep 1; done
@@ -37,8 +37,8 @@ docker exec "$app" node -e '
   assert.equal(fs.readFileSync("/proc/1/comm", "utf8").trim(), "luxmed-watcher");
   const sockets = ["tcp", "tcp6"].flatMap(f => fs.readFileSync("/proc/net/"+f, "utf8").split("\n"))
     .map(line => line.trim().split(/\s+/)).filter(row => row[3] === "0A");
-  assert.deepEqual(sockets.map(row => parseInt(row[1].split(":")[1],16)), [8080]);
-  const base = "http://127.0.0.1:8080/";
+  assert.deepEqual(sockets.map(row => parseInt(row[1].split(":")[1],16)), [18081]);
+  const base = "http://127.0.0.1:18081/";
   (async () => {
     for (const path of ["mini","features/schedule.js","vendor/core/rfb.js"]) {
       assert.equal((await fetch(base+path)).status,200,path);

@@ -2,7 +2,9 @@
 
 The bot sends a Mini App button in a private chat. Watcher validates fresh
 Telegram launch data and checks the user's status and assigned profile on
-every request. Sign-in links and 45-second viewer tickets are single use.
+every request. Only the authenticated app receives a single-use viewer ticket.
+It expires after 45 seconds. Chat links contain no ticket. An idle viewer
+closes after ten minutes and requires an explicit retry.
 One Go container serves both the Mini App and the web dashboard. Chromium
 runs only during interactive sign-in.
 
@@ -33,6 +35,13 @@ docker compose up -d --build
 
 Traefik forwards the whole origin to `10.250.183.2:19090`, including
 WebSocket upgrades for `/vnc`. Watcher obtains the bot ID from Telegram.
+
+For a new Telegram user, ask them to send `/id` in a private chat.
+Add the assigned profile key to `LUXMED_BROWSER_ACCOUNT_IDS` alongside
+existing keys and recreate the watcher. Invitations do not grant a profile.
+Keep `deploy/homelab/chromium-seccomp.json` beside the Compose project.
+Without `LUXMED_MINIAPP_URL` the built-in interactive viewer is unavailable.
+The startup log reports how many active Telegram accounts lack profiles.
 
 ## Optional external browser backends
 
@@ -81,7 +90,9 @@ On `contabo-main`, check a healthy response from the live Traefik pod before app
 sudo kubectl -n traefik exec deploy/traefik -c traefik -- \
   wget -S -q -O /dev/null -T 5 http://10.250.183.2:19090/healthz
 sudo kubectl apply -f deploy/miniapp/gateway.yaml
-curl -fsS -o /dev/null -w '%{http_code}\n' https://luxmed.ranus.site/healthz
+curl -fsS -o /dev/null -w '%{http_code}\n' https://luxmed.ranus.site/mini
+# Expect 404 on the public host. Both health routes stay on the private network.
+curl -sS -o /dev/null -w '%{http_code}\n' https://luxmed.ranus.site/healthz
 ```
 
 ## App and settings

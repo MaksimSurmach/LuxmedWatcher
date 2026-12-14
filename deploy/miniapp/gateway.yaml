@@ -44,8 +44,27 @@ spec:
       http:
         paths:
           - path: /
-            pathType: Prefix
-            backend:
+            pathType: Exact
+            backend: &watcher
               service:
                 name: luxmed-miniapp-home
                 port: {number: 80}
+          - {path: /app, pathType: Exact, backend: *watcher}
+          - {path: /mini, pathType: Exact, backend: *watcher}
+          - {path: /vnc, pathType: Exact, backend: *watcher}
+          - {path: /theme.js, pathType: Exact, backend: *watcher}
+          - {path: /loading.css, pathType: Exact, backend: *watcher}
+          - {path: /watcher-ticket.svg, pathType: Exact, backend: *watcher}
+          - {path: /boot.js, pathType: Exact, backend: *watcher}
+          - {path: /app.js, pathType: Exact, backend: *watcher}
+          - {path: /style.css, pathType: Exact, backend: *watcher}
+          - {path: /dashboard.js, pathType: Exact, backend: *watcher}
+          - {path: /dashboard.css, pathType: Exact, backend: *watcher}
+          - {path: /language.js, pathType: Exact, backend: *watcher}
+          - {path: /screencast.js, pathType: Exact, backend: *watcher}
+          - {path: /i18n.js, pathType: Exact, backend: *watcher}
+          - {path: /api, pathType: Prefix, backend: *watcher}
+          - {path: /i18n, pathType: Prefix, backend: *watcher}
+          - {path: /fonts, pathType: Prefix, backend: *watcher}
+          - {path: /features, pathType: Prefix, backend: *watcher}
+          - {path: /vendor, pathType: Prefix, backend: *watcher}
