@@ -323,7 +323,14 @@ func (b *Bot) handleUpdate(ctx context.Context, update tgbotapi.Update) {
 	}
 	message := update.Message
 	telegramID := message.From.ID
-	if b.linkCommand(ctx, message) || !b.permittedChat(ctx, telegramID) {
+	if b.linkCommand(ctx, message) {
+		return
+	}
+	if !b.permittedChat(ctx, telegramID) {
+		if message.IsCommand() {
+			locale := i18n.Normalize(message.From.LanguageCode, b.cfg.DefaultLocale)
+			_, _ = b.api.Send(tgbotapi.NewMessage(telegramID, b.catalog.T(locale, "flow.profile.required")))
+		}
 		return
 	}
 	defer b.deliverDeleteWarnings(telegramID, b.readyDeleteWarning(telegramID))
@@ -542,8 +549,12 @@ func (b *Bot) handleText(ctx context.Context, user domain.User, text string) {
 }
 
 func (b *Bot) handleCallback(ctx context.Context, cb *tgbotapi.CallbackQuery) {
-	if cb.Message == nil || !privateChat(cb.Message.Chat, cb.From) ||
-		!b.permittedChat(ctx, cb.From.ID) {
+	if cb.Message == nil || !privateChat(cb.Message.Chat, cb.From) {
+		return
+	}
+	if !b.permittedChat(ctx, cb.From.ID) {
+		locale := i18n.Normalize(cb.From.LanguageCode, b.cfg.DefaultLocale)
+		_, _ = b.api.Request(tgbotapi.NewCallback(cb.ID, b.catalog.T(locale, "flow.profile.required")))
 		return
 	}
 	defer b.deliverDeleteWarnings(cb.From.ID, b.readyDeleteWarning(cb.From.ID))
@@ -1921,6 +1932,9 @@ func (b *Bot) createInvite(ctx context.Context, user domain.User, args string) {
 		return
 	}
 	text := b.catalog.T(user.Locale, "flow.invite.code", code)
+	if b.cfg.Browsers != nil {
+		text += "\n" + b.catalog.T(user.Locale, "flow.invite.profile")
+	}
 	if username := b.username; username != "" {
 		text += "\nhttps://t.me/" + username + "?start=" + code
 	}

@@ -99,6 +99,8 @@
   "flow.city_results": "Wybierz miasto z wyników wyszukiwania.",
   "flow.city_search": "Wpisz nazwę miasta. Możesz użyć polskich znaków albo zwykłej łacinki.",
   "flow.invite.accepted": "Zaproszenie przyjęte. Witamy.",
+  "flow.profile.required": "Brak dostępu. Sprawdź swój identyfikator Telegram poleceniem /id i przekaż go administratorowi.",
+  "flow.invite.profile": "Przed użyciem zaproszenia przypisz odbiorcy profil na podstawie jego identyfikatora Telegram.",
   "flow.invite.code": "Kod zaproszenia: %s",
   "flow.invite.enter": "Wyślij kod zaproszenia.",
   "flow.invite.invalid": "Kod zaproszenia jest nieprawidłowy lub wygasł.",

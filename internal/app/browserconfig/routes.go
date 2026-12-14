@@ -23,7 +23,7 @@ func FromEnv() (map[int64]viewer.Route, error) {
 		return nil, errors.New("shared workers take account IDs from LUXMED_BROWSER_ACCOUNT_IDS")
 	}
 	return shared(strings.TrimSpace(os.Getenv("LUXMED_BROWSER_API_URL")), os.Getenv("LUXMED_BROWSER_VIEWER_URL"),
-		cmp.Or(os.Getenv("LUXMED_BROWSER_ACCOUNT_IDS"), os.Getenv("ADMIN_TELEGRAM_IDS")))
+		accountIDs())
 }
 
 func dedicated(raw string) (map[int64]viewer.Route, error) {
@@ -73,9 +73,13 @@ func dedicated(raw string) (map[int64]viewer.Route, error) {
 	return routes, nil
 }
 
+func accountIDs() string {
+	return cmp.Or(strings.TrimSpace(os.Getenv("LUXMED_BROWSER_ACCOUNT_IDS")), os.Getenv("ADMIN_TELEGRAM_IDS"))
+}
+
 // Local assigns the same validated profile keys without opening any worker ports.
 func Local() (map[int64]viewer.Route, error) {
-	return profiles(cmp.Or(os.Getenv("LUXMED_BROWSER_ACCOUNT_IDS"), os.Getenv("ADMIN_TELEGRAM_IDS")))
+	return profiles(accountIDs())
 }
 
 func shared(api, display, accountIDs string) (map[int64]viewer.Route, error) {
@@ -95,17 +99,33 @@ func shared(api, display, accountIDs string) (map[int64]viewer.Route, error) {
 	return routes, nil
 }
 
-func profiles(accountIDs string) (map[int64]viewer.Route, error) {
-	routes := make(map[int64]viewer.Route)
-	for value := range strings.SplitSeq(accountIDs, ",") {
+// ParseIDs accepts optional empty CSV fields, but never silently drops a malformed identity.
+func ParseIDs(name, raw string) (map[int64]bool, error) {
+	ids := make(map[int64]bool)
+	for value := range strings.SplitSeq(raw, ",") {
 		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
 		id, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || id <= 0 || id > 1<<53-1 || value != strconv.FormatInt(id, 10) {
-			return nil, errors.New("invalid shared browser account ID")
+		if err != nil || id <= 0 || id > 1<<53-1 || value != strconv.FormatInt(id, 10) || ids[id] {
+			return nil, errors.New(name + " must contain distinct positive numeric IDs")
 		}
-		if _, duplicate := routes[id]; duplicate {
-			return nil, errors.New("duplicate shared browser account ID")
-		}
+		ids[id] = true
+	}
+	return ids, nil
+}
+
+func profiles(raw string) (map[int64]viewer.Route, error) {
+	ids, err := ParseIDs("LUXMED_BROWSER_ACCOUNT_IDS", raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return nil, errors.New("set LUXMED_BROWSER_ACCOUNT_IDS or ADMIN_TELEGRAM_IDS for browser access")
+	}
+	routes := make(map[int64]viewer.Route, len(ids))
+	for id := range ids {
 		routes[id] = viewer.Route{}
 	}
 	return routes, nil

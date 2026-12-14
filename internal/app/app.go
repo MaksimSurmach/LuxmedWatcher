@@ -50,6 +50,7 @@ type applicationStore interface {
 	miniapp.DashboardStore
 	miniapp.ControlStore
 	ratings.Store
+	ActiveTelegramProfiles(context.Context) ([]int64, error)
 	Ping(context.Context) error
 	SetReconnectJournalDirectory(string) error
 	Close() error
@@ -93,6 +94,9 @@ func (a *App) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if os.Getenv("LUXMED_MINIAPP_AGENT_URL") != "" || os.Getenv("LUXMED_INTERNAL_KEY") != "" {
+		a.logger.Warn("remove obsolete LUXMED_MINIAPP_AGENT_URL and LUXMED_INTERNAL_KEY")
+	}
 	var api *tgbotapi.BotAPI
 	if a.cfg.TelegramToken != "" {
 		httpClient := &http.Client{
@@ -135,6 +139,21 @@ func (a *App) Run(ctx context.Context) error {
 				return err
 			}
 			browsers[id] = browser
+		}
+	}
+	if browsers != nil && api != nil {
+		keys, err := db.ActiveTelegramProfiles(ctx)
+		if err != nil {
+			return fmt.Errorf("check Telegram profile assignments: %w", err)
+		}
+		missing := 0
+		for _, key := range keys {
+			if browsers[key] == nil {
+				missing++
+			}
+		}
+		if missing > 0 {
+			a.logger.Warn("active Telegram accounts without browser access; check LUXMED_BROWSER_ACCOUNT_IDS or external routes", "count", missing)
 		}
 	}
 	launches := viewer.Launchers(browsers)

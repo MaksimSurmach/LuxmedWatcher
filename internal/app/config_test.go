@@ -46,3 +46,30 @@ func TestControlIdentitySelection(t *testing.T) {
 		})
 	}
 }
+
+func TestBrowserIDsMatchBotConfiguration(t *testing.T) {
+	for _, name := range []string{"LUXMED_BROWSER_MODE", "LUXMED_MINIAPP_LINK", "LUXMED_BROWSER_ACCOUNT_IDS", "LUXMED_BROWSER_ROUTES", "LUXMED_BROWSER_API_URL", "LUXMED_BROWSER_SHARED", "LUXMED_CONTROL_KEY", "WATCHER_IDENTITIES"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("APP_MASTER_KEY", strings.Repeat("x", 32))
+	for _, url := range []string{"", "https://app.test"} {
+		t.Setenv("LUXMED_MINIAPP_URL", url)
+		for _, ids := range []string{"42,", "42,,77", " 42 , 77 "} {
+			t.Setenv("ADMIN_TELEGRAM_IDS", ids)
+			c, err := LoadConfig()
+			if err != nil || !c.AdminTelegramIDs[42] || url != "" && len(c.BrowserRoutes) != len(c.AdminTelegramIDs) {
+				t.Fatalf("ids=%s url=%s err=%v", ids, url, err)
+			}
+		}
+		t.Setenv("ADMIN_TELEGRAM_IDS", "42,x")
+		if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "ADMIN_TELEGRAM_IDS") {
+			t.Fatal("missing invalid ID error")
+		}
+	}
+	t.Setenv("ADMIN_TELEGRAM_IDS", "42")
+	t.Setenv("LUXMED_MINIAPP_URL", "")
+	t.Setenv("LUXMED_BROWSER_MODE", "builtin")
+	if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "LUXMED_MINIAPP_URL") {
+		t.Fatal("missing interactive origin error")
+	}
+}

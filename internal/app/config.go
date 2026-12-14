@@ -55,7 +55,6 @@ func LoadConfig() (Config, error) {
 		DatabaseURL:          strings.TrimSpace(os.Getenv("DATABASE_URL")),
 		ReconnectJournalDir:  strings.TrimSpace(os.Getenv("RECONNECT_JOURNAL_DIR")),
 		DefaultLocale:        envString("DEFAULT_LOCALE", "ru"),
-		AdminTelegramIDs:     parseIDSet(os.Getenv("ADMIN_TELEGRAM_IDS")),
 		MinimumInterval:      envDuration("MIN_CHECK_INTERVAL", 2*time.Minute),
 		DefaultInterval:      envDuration("DEFAULT_CHECK_INTERVAL", 10*time.Minute),
 		NotificationCooldown: envDuration("NOTIFICATION_COOLDOWN", 6*time.Hour),
@@ -76,6 +75,10 @@ func LoadConfig() (Config, error) {
 		return Config{}, err
 	}
 	cfg.MasterKey = key
+	cfg.AdminTelegramIDs, err = browserconfig.ParseIDs("ADMIN_TELEGRAM_IDS", os.Getenv("ADMIN_TELEGRAM_IDS"))
+	if err != nil {
+		return Config{}, err
+	}
 	cfg.Bindings, err = parseBindings(os.Getenv("WATCHER_IDENTITIES"))
 	if err != nil {
 		return Config{}, err
@@ -165,6 +168,9 @@ func (cfg *Config) configureBrowser() error {
 		return nil
 	}
 	if cfg.MiniAppURL == "" {
+		if mode == "builtin" {
+			return fmt.Errorf("builtin interactive login requires LUXMED_MINIAPP_URL")
+		}
 		return nil
 	}
 	if mode == "external" {
@@ -264,21 +270,6 @@ func envDuration(key string, fallback time.Duration) time.Duration {
 		return fallback
 	}
 	return time.Duration(seconds) * time.Second
-}
-
-func parseIDSet(raw string) map[int64]bool {
-	ids := make(map[int64]bool)
-	for _, part := range strings.Split(raw, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		id, err := strconv.ParseInt(part, 10, 64)
-		if err == nil {
-			ids[id] = true
-		}
-	}
-	return ids
 }
 
 func parseMasterKey(raw string) ([]byte, error) {

@@ -57,6 +57,26 @@ func (db *DB) UserByID(ctx context.Context, id int64) (model.User, error) {
 	return scanUser(db.sql.QueryRowContext(ctx, userSelect+" WHERE u.id=$1", id))
 }
 
+// ActiveTelegramProfiles checks deployment coverage without exposing chat identities.
+func (db *DB) ActiveTelegramProfiles(ctx context.Context) ([]int64, error) {
+	rows, err := db.sql.QueryContext(ctx, `SELECT COALESCE(b.profile_key,0) FROM users u
+ JOIN user_identities i ON i.user_id=u.id AND i.issuer='telegram' AND i.revoked_at IS NULL
+ LEFT JOIN browser_bindings b ON b.user_id=u.id WHERE u.status=$1 AND u.role<>''`, model.UserStatusActive)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func (db *DB) UserByProfileKey(ctx context.Context, key int64) (model.User, error) {
 	return scanUser(db.sql.QueryRowContext(ctx, userSelect+" WHERE b.profile_key=$1", key))
 }

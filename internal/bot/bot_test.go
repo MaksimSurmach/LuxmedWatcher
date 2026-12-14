@@ -2048,3 +2048,22 @@ func (b *Bot) SetRunner(r *scheduler.Runner) {
 	}
 	b.runner = r
 }
+
+func TestActiveChatWithoutProfileGetsGuidanceOnly(t *testing.T) {
+	messages := make(chan string, 3)
+	b := testBotWithTelegram(t, func(w http.ResponseWriter, r *http.Request) {
+		messages <- r.FormValue("text")
+		fmt.Fprint(w, `{"ok":true,"result":{"message_id":77}}`)
+	})
+	u := createUser(t, b, 303, domain.UserStatusActive)
+	b.cfg.Browsers = views.Profiles{101: &luxmed.Browser{}}
+	loginMessage(b, t.Context(), u, "/start", 1)
+	loginMessage(b, t.Context(), u, "plain text", 2)
+	if len(messages) != 1 || !strings.Contains(<-messages, "/id") || b.permittedChat(t.Context(), 303) {
+		t.Fatal("expected assignment instructions without profile access")
+	}
+	profiles, err := b.testDB().ActiveTelegramProfiles(t.Context())
+	if err != nil || len(profiles) != 1 || profiles[0] != u.ProfileKey {
+		t.Fatal("cannot detect missing assignment", err)
+	}
+}
