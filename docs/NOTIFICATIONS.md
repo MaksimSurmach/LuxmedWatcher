@@ -5,7 +5,7 @@ All channels are optional. Watcher uses the existing delivery queue and one serv
 ## Choose a channel
 
 1. Configure any required server settings below. Keep credentials outside version control and restart the service after changing operator configuration.
-2. Sign in to **Web → Notifications** with the corresponding Watcher account. Connect each desired channel explicitly. The authenticated web browser is required for enrollment. Telegram Mini App sessions cannot register recipients.
+2. Sign in to **Web → Notifications** with the corresponding Watcher account. Connect each desired channel explicitly. The [local CLI](CLI.md) can also enroll configured destinations for its owner. Web Push requires the browser permission prompt. Telegram Mini App sessions cannot register recipients.
 3. Choose event types per destination. They start enabled for new destinations. Disconnecting invalidates queued messages. Reconnecting the same target preserves prior event preferences.
 
 The device and mailbox receive a generic update. Chat notices can include the update type and available slot count. Choose private recipients. The existence and timing of a notification can itself be sensitive. Messages already delivered cannot be recalled.
@@ -26,7 +26,7 @@ WATCHER_PUSH_KEY_FILE=/run/secrets/watcher-push.pem
 
 The contact is the operator's email for the browser push service. A PKCS#8 private key stays on the server. Watcher sends the public key to the authenticated dashboard. Clicking **Enable notifications on this device** registers a service worker, requests browser consent and stores the encrypted subscription linked to the current identity. The browser vendor receives an encrypted message with a two-minute lifetime. The worker opens `/app` and does not cache private pages.
 
-Allowed HTTPS push hosts are `fcm.googleapis.com`, `updates.push.services.mozilla.com` and `web.push.apple.com`. Other hosts and redirects are refused. Browser support varies. Signing out of the web dashboard does not revoke a subscription. Disconnect the device before sharing it. Disconnecting removes the subscription from Watcher. If local browser storage was cleared or the device was disconnected remotely, also revoke site notifications in that browser. After replacing the server key, disconnect and resubscribe.
+Allowed HTTPS push hosts are `fcm.googleapis.com`, `updates.push.services.mozilla.com` and `web.push.apple.com`. Other hosts and redirects are refused. Browser support varies. Signing out of the web dashboard does not revoke a subscription. Disconnect the device before sharing it. Disconnecting removes the subscription from Watcher. If local browser storage was cleared or the device was disconnected remotely, also revoke site notifications in that browser. After replacing the server key or losing a browser subscription, disconnect the old device and resubscribe. A rejected push is not automatically retried.
 
 ## Operator-verified destinations
 

@@ -42,6 +42,12 @@ func TestPushRoundTrip(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	resolve := s.subscription
+	s.subscription = func(context.Context, delivery.Destination) (string, error) { return "", context.DeadlineExceeded }
+	if got := s.Deliver(t.Context(), delivery.Destination{}, delivery.Message{}); got.Outcome != delivery.ProvenUnsent {
+		t.Fatal("failed lookup must be safe to retry")
+	}
+	s.subscription = resolve
 	for status, outcome := range map[int]delivery.Outcome{201: delivery.Accepted, 410: delivery.Rejected, 429: delivery.ProvenUnsent, 500: delivery.Unknown} {
 		s.client = webpush.NewClient(webpush.Config{HTTPClient: provider{t, status}})
 		if got := s.Deliver(t.Context(), delivery.Destination{}, delivery.Message{}); got.Outcome != outcome {

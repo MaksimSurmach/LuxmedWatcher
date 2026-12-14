@@ -67,7 +67,10 @@ func Endpoint(raw string) (string, error) {
 func (s *Sender) Deliver(ctx context.Context, d delivery.Destination, _ delivery.Message) delivery.Result {
 	raw, err := s.subscription(ctx, d)
 	if err != nil {
-		return delivery.Result{Outcome: delivery.Rejected}
+		if errors.Is(err, delivery.ErrInvalidDestination) {
+			return delivery.Result{Outcome: delivery.Rejected}
+		}
+		return delivery.Result{Outcome: delivery.ProvenUnsent, RetryAfter: time.Minute}
 	}
 	sub, err := parse(raw)
 	if err != nil {

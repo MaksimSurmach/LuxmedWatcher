@@ -1,11 +1,13 @@
 package bot
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 
+	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
 	"github.com/maksimsurmach/luxmed-watcher/internal/luxmed"
 	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
@@ -58,5 +60,45 @@ func TestMiniAppOffPreservesSavedLoginAndAllowsPasswordOnlyChats(t *testing.T) {
 		}
 	default:
 		t.Fatal("no recovery action was offered")
+	}
+}
+
+type operatorModes struct{ commands []string }
+
+func (m *operatorModes) Set(name string, enabled bool) error {
+	m.commands = append(m.commands, fmt.Sprintf("%s %t", name, enabled))
+	return nil
+}
+func (*operatorModes) Watch(string) (context.Context, <-chan struct{}) { return nil, nil }
+func (*operatorModes) Status() map[string]string {
+	return map[string]string{"web": "on", "mini": "off"}
+}
+
+func TestTelegramInterfaceControlRequiresPrivatePrimaryAdmin(t *testing.T) {
+	b := testBot(t)
+	modes := &operatorModes{}
+	b.cfg.Modes = modes
+	b.cfg.AdminTelegramIDs = map[int64]bool{101: true}
+	primary := false
+	b.cfg.IsPrimary = func(context.Context, int64, string, string) (bool, error) { return primary, nil }
+	send := func(chat string, id int64, args string) {
+		b.handleUpdate(t.Context(), tgbotapi.Update{Message: &tgbotapi.Message{
+			From: &tgbotapi.User{ID: id}, Chat: &tgbotapi.Chat{ID: id, Type: chat},
+			Text: "/interfaces " + args, Entities: []tgbotapi.MessageEntity{{Type: "bot_command", Length: len("/interfaces")}},
+		}})
+	}
+	send("private", 101, "web on confirm")
+	primary = true
+	send("group", 101, "web on confirm")
+	send("private", 102, "web on confirm")
+	send("private", 101, "web on")
+	send("private", 101, "telegram off confirm")
+	if len(modes.commands) > 0 {
+		t.Fatal("unconfirmed or unauthorized switch")
+	}
+	send("private", 101, "web on confirm")
+	send("private", 101, "mini off confirm")
+	if strings.Join(modes.commands, ",") != "web true,mini false" {
+		t.Fatal(modes.commands)
 	}
 }

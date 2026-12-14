@@ -6,7 +6,7 @@ LuxmedWatcher checks appointment availability and coordinates bookings through t
 
 ## Start locally
 
-Copy the example environment on a fresh install and set only `APP_MASTER_KEY` to the output of `openssl rand -base64 32`. Keep the key and database volume across restarts. Then run
+Copy `.env.example` to `.env` on a fresh install and set only `APP_MASTER_KEY` to the output of `openssl rand -base64 32`. Keep the key and database volume across restarts. Then run
 
 ```sh
 docker compose up -d --build

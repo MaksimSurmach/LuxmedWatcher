@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -114,6 +115,9 @@ func registerNotifications(db notificationStore, cryptor *security.Cryptor, send
 		}
 		sender, err := push.New(pem, contact, func(ctx context.Context, d delivery.Destination) (string, error) {
 			sealed, err := db.BrowserPush(ctx, d)
+			if errors.Is(err, sql.ErrNoRows) {
+				return "", delivery.ErrInvalidDestination
+			}
 			if err != nil {
 				return "", err
 			}
