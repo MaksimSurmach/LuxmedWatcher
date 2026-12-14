@@ -51,7 +51,7 @@ func (b *Bot) NotifyLuxMedReconnect(ctx context.Context, user domain.User) error
 		return errors.New("reconnect recipient has no private chat")
 	}
 	button := b.actionButton(user, "button.connect_luxmed", "account")
-	if b.cfg.MiniApp != nil && b.cfg.Browsers[user.ProfileKey] != nil {
+	if b.hasMiniApp() && b.cfg.Browsers[user.ProfileKey] != nil {
 		button = newMiniAppButton(button.Text, b.dashboardURL(user, "settings"))
 	}
 	msg := tgbotapi.NewMessage(user.TelegramChatID, "<b>"+html.EscapeString(b.catalog.T(user.Locale, "notification.reconnect_title"))+
@@ -169,6 +169,11 @@ func (b *Bot) withAccountRecovery(
 	return markup
 }
 
+// Only external browser workers can issue a standalone viewer URL.
+func (b *Bot) chromeAvailable(user domain.User) bool {
+	return b.cfg.Browsers[user.ProfileKey] != nil && (!b.cfg.BuiltinBrowser || b.hasMiniApp())
+}
+
 func (b *Bot) showAccount(ctx context.Context, user domain.User) {
 	if b.cfg.Browsers == nil {
 		b.setFlow(user.TelegramUserID, &flow{Kind: flowAccountLogin})
@@ -180,8 +185,12 @@ func (b *Bot) showAccount(ctx context.Context, user domain.User) {
 		return
 	}
 	b.clearCredentialFlow(user.TelegramUserID)
-	if b.cfg.MiniApp != nil {
+	if b.hasMiniApp() {
 		b.sendMiniApp(user, "flow.browser.open", "button.sign_in", b.cfg.MiniApp.Origin()+"/?lang="+i18n.Normalize(user.Locale, "pl"))
+		return
+	}
+	if b.cfg.BuiltinBrowser {
+		b.showConnect(ctx, user)
 		return
 	}
 	link, err := browser.ViewerLink(ctx, i18n.Normalize(user.Locale, b.cfg.DefaultLocale))

@@ -33,6 +33,8 @@ type Commands interface {
 	WithLuxMedClient(context.Context, domain.User, func(portal.Client) error) error
 }
 type DashboardConfig struct {
+	Notifications    Notifications
+	BrowserOff       bool
 	Logger           *slog.Logger
 	ControlUser      func(context.Context) (domain.User, error)
 	Engine           *watcher.Engine
@@ -84,18 +86,26 @@ func Dashboard(
 }
 
 type DashboardRoutes struct {
+	RevokeMini func()
 	http.Handler
 	viewerProfile func(*http.Request) (viewerGrant, int)
 }
 
 func (d *dashboard) handler() *DashboardRoutes {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST "+dashboardPrefix+"auth", d.authorizeTelegram(func(w http.ResponseWriter, _ *http.Request, user domain.User) {
-		reply(w, http.StatusOK, map[string]string{"token": d.sessions.issue(user.TelegramUserID, time.Now())})
+	mux.HandleFunc("POST "+dashboardPrefix+"auth", d.authorizeTelegram(func(w http.ResponseWriter, r *http.Request, user domain.User) {
+		token := d.sessions.issue(user.TelegramUserID, time.Now())
+		// If a switch raced with authentication, never return a token from the next activation.
+		if lifetime, ok := r.Context().Value(lifetimeKey{}).(context.Context); ok && lifetime.Err() != nil {
+			http.NotFound(w, r)
+			return
+		}
+		reply(w, http.StatusOK, map[string]string{"token": token})
 	}))
 	mux.HandleFunc("POST "+dashboardPrefix+"load", d.authorize(d.load))
 	mux.HandleFunc("POST "+dashboardPrefix+"history", d.authorize(d.history))
 	mux.HandleFunc("POST "+dashboardPrefix+"schedule", d.authorize(d.schedule))
+	mux.HandleFunc("POST "+dashboardPrefix+"place", d.authorize(d.place))
 	mux.HandleFunc("POST "+dashboardPrefix+"cities", d.authorize(d.cities))
 	mux.HandleFunc("POST "+dashboardPrefix+"procedures", d.authorize(d.procedures))
 	mux.HandleFunc("POST "+dashboardPrefix+"procedure-picks", d.authorize(d.procedurePicks))
@@ -114,10 +124,12 @@ func (d *dashboard) handler() *DashboardRoutes {
 	mux.HandleFunc("POST "+dashboardPrefix+"credentials", dashboardDeadline(d.authorize(d.saveCredentials)))
 	mux.HandleFunc("POST "+dashboardPrefix+"forget-credentials", d.authorize(d.forgetCredentials))
 	mux.HandleFunc("POST "+dashboardPrefix+"account", dashboardDeadline(d.authorize(d.account)))
-	mux.HandleFunc("POST "+dashboardPrefix+"connect", d.authorize(d.selectBrowserLogin))
-	mux.HandleFunc("POST "+dashboardPrefix+"resume-viewer", d.authorize(d.resumeViewer))
+	if !d.cfg.BrowserOff {
+		mux.HandleFunc("POST "+dashboardPrefix+"connect", d.authorize(d.selectBrowserLogin))
+		mux.HandleFunc("POST "+dashboardPrefix+"resume-viewer", d.authorize(d.resumeViewer))
+	}
 	d.webRoutes(mux)
-	return &DashboardRoutes{mux, d.viewerProfile}
+	return &DashboardRoutes{Handler: mux, viewerProfile: d.viewerProfile, RevokeMini: d.sessions.revokeAll}
 }
 
 // Leave room in the gateway's write deadline for the response.
@@ -184,7 +196,7 @@ func (d *dashboard) telegramUser(r *http.Request, launch bool) (domain.User, int
 }
 
 func (d *dashboard) assignedStatus(user domain.User, err error) int {
-	if errors.Is(err, sql.ErrNoRows) || err == nil && (!user.IsActive() || d.browsers[d.profileKey(user)] == nil) {
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (!user.IsActive() || (d.restricted || !d.cfg.BrowserOff) && d.browsers[d.profileKey(user)] == nil) {
 		return http.StatusForbidden
 	}
 	if err != nil {
@@ -213,6 +225,7 @@ type dashboardHistoryCursor struct {
 }
 
 type workspace struct {
+	BrowserOff     bool `json:",omitempty"`
 	Watches        []domain.Watch
 	Locale         string
 	CityID         *int
@@ -222,7 +235,7 @@ type workspace struct {
 }
 
 func (d *dashboard) workspace(user domain.User, watches []domain.Watch) workspace {
-	return workspace{watches, user.Locale, user.PreferredCityID, user.PreferredCityName,
+	return workspace{d.cfg.BrowserOff, watches, user.Locale, user.PreferredCityID, user.PreferredCityName,
 		int((d.cfg.MinimumInterval + time.Minute - 1) / time.Minute),
 		int((d.cfg.DefaultInterval + time.Minute - 1) / time.Minute)}
 }
@@ -679,6 +692,7 @@ type watchInput struct {
 	CityID        int
 	ServiceID     int
 	DoctorID      int
+	DoctorRules   *model.DoctorRules
 	FacilityIDs   []int
 	DateFrom      string
 	DateTo        string
@@ -737,10 +751,15 @@ func (d *dashboard) saveWatch(w http.ResponseWriter, r *http.Request, user domai
 	watch.CityID, watch.CityName = city.ID, city.Name
 	watch.ServiceID, watch.ServiceName = service.ID, service.Name
 	watch.DoctorMode, watch.FacilityMode = domain.DoctorModeAny, domain.FacilityModeAll
-	if input.DoctorID != 0 || len(input.FacilityIDs) != 0 {
+	// Do not let an old client silently discard the doctor's restrictions.
+	if input.DoctorRules == nil && previous.DoctorRules.Active() {
+		reply(w, http.StatusPreconditionRequired, nil)
+		return
+	}
+	if input.DoctorID != 0 || watch.DoctorRules.Active() || len(input.FacilityIDs) != 0 {
 		if previous.CityID == city.ID && previous.ServiceID == service.ID &&
 			(previous.DoctorID == nil && input.DoctorID == 0 || previous.DoctorID != nil && *previous.DoctorID == input.DoctorID) &&
-			sameFacilitySelection(previous.FacilityIDs, input.FacilityIDs) {
+			previous.DoctorRules.Equal(watch.DoctorRules) && sameFacilitySelection(previous.FacilityIDs, input.FacilityIDs) {
 			watch.DoctorID, watch.DoctorName, watch.DoctorMode = previous.DoctorID, previous.DoctorName, previous.DoctorMode
 			watch.FacilityIDs, watch.FacilityNames, watch.FacilityMode = previous.FacilityIDs, previous.FacilityNames, previous.FacilityMode
 		} else {
@@ -786,6 +805,19 @@ func sameFacilitySelection(a, b []int) bool {
 }
 
 func (input watchInput) applyProviders(watch *domain.Watch, data domain.DoctorsAndFacilities) bool {
+	if watch.DoctorRules.Active() {
+		known := make(map[int]bool, len(data.Doctors))
+		for _, doctor := range data.Doctors {
+			known[doctor.ID] = true
+		}
+		for _, ids := range [][]int{watch.DoctorRules.Favorites, watch.DoctorRules.Excluded} {
+			for _, id := range ids {
+				if !known[id] {
+					return false
+				}
+			}
+		}
+	}
 	if input.DoctorID != 0 {
 		for _, doctor := range data.Doctors {
 			if doctor.ID == input.DoctorID {
@@ -816,6 +848,12 @@ func (input watchInput) schedule(minimum time.Duration, now time.Time) (domain.W
 	var watch domain.Watch
 	if input.ID < 0 || input.CheckMinutes < 1 || input.CheckMinutes > 1440 || input.DoctorID < 0 {
 		return watch, false
+	}
+	if input.DoctorRules != nil {
+		watch.DoctorRules = *input.DoctorRules
+		if input.DoctorID != 0 && watch.DoctorRules.Active() {
+			return watch, false
+		}
 	}
 	watch.CheckIntervalSeconds = input.CheckMinutes * 60
 	if input.DateFrom != "" || input.DateTo != "" {

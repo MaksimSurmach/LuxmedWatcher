@@ -92,6 +92,8 @@ main {
   padding-right: max(16px, env(safe-area-inset-right, 0px));
 }
 main[data-screen="searches"] { max-width: 1302px; }
+main[data-screen="login"] { max-width: 34rem; padding-top: max(var(--top), 8vh); }
+#code-login code { display: block; padding: 12px; border: 1px solid var(--perf); border-radius: 8px; overflow-wrap: anywhere; user-select: all; line-height: 1.55; }
 .title { margin: 28px 0 18px; font-size: 1.75rem; font-weight: 750; letter-spacing: -.02em; }
 .topbar {
   position: sticky; top: 0; z-index: 4; display: flex; align-items: center; gap: 16px;
@@ -391,3 +393,10 @@ details[open] > summary { margin-bottom: 8px; }
   .appearance input:checked + span { border: 3px double Highlight; }
   .appearance input:focus-visible + span { outline-color: CanvasText; }
 }
+
+.place-details { margin: 8px 22px 0; border-top: 1px solid var(--perf); }
+.place-details nav, .doctor-actions { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.place-details nav .flat { padding-inline: 0; min-height: 44px; color: var(--act); }
+.place-details .geo, .doctor-lists { display: grid; gap: 8px; margin-block: 10px; }
+.place-details output { color: var(--slot-ink); font-weight: 650; }
+.doctor-lists .chip { text-align: start; white-space: normal; overflow-wrap: anywhere; }

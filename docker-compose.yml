@@ -11,6 +11,7 @@ services:
         required: false
     environment:
       HEALTH_ADDR: ":8080"
+      LUXMED_HEALTH_PORT: "${LUXMED_HEALTH_PORT:-8080}"
     volumes:
       - luxmed-watcher-data:/app/data
     ports:

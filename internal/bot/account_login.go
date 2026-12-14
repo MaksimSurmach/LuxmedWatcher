@@ -90,7 +90,7 @@ func (b *Bot) selectChrome(ctx context.Context, telegramID int64, action string)
 		return nil
 	}
 	owner, err := b.db.UserByTelegramID(ctx, telegramID)
-	if err != nil || !owner.IsActive() || b.cfg.Browsers[owner.ProfileKey] == nil {
+	if err != nil || !owner.IsActive() || !b.chromeAvailable(owner) {
 		return nil
 	}
 	return b.db.SelectBrowserLogin(owner.ID, "", *revisions, mode == "switch")

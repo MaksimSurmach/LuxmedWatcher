@@ -23,6 +23,7 @@ var registeredCommands = []struct{ name, descriptionKey string }{
 	{"new", "button.new_watch"},
 	{"watches", "button.my_watches"},
 	{"history", "button.history"},
+	{"places", "command.locations"},
 	{"book", "button.book_portal"},
 	{"settings", "button.settings"},
 	{"language", "button.language"},
@@ -31,11 +32,18 @@ var registeredCommands = []struct{ name, descriptionKey string }{
 	{"cancel", "button.cancel"},
 }
 
+func (b *Bot) canOpenMini(user domain.User) bool {
+	return b.hasMiniApp() && (b.cfg.Browsers == nil || b.cfg.Browsers[user.ProfileKey] != nil)
+}
+
 func (b *Bot) registerCommands() {
 	scope := tgbotapi.NewBotCommandScopeAllPrivateChats()
 	for _, language := range append([]string{""}, i18n.SupportedLocales...) {
 		commands := make([]tgbotapi.BotCommand, 0, len(registeredCommands))
 		for _, command := range registeredCommands {
+			if command.name == "app" && (!b.hasMiniApp() || b.cfg.AllowUnassigned) {
+				continue
+			}
 			commands = append(commands, tgbotapi.BotCommand{
 				Command: command.name, Description: b.catalog.T(language, command.descriptionKey),
 			})
@@ -48,7 +56,7 @@ func (b *Bot) registerCommands() {
 
 // SyncAppMenu refreshes the persistent Telegram menu from the saved preferences.
 func (b *Bot) SyncAppMenu(ctx context.Context, userID int64) {
-	if b.cfg.MiniApp == nil {
+	if b.cfg.MiniApp == nil || !b.enabled("telegram") {
 		return
 	}
 	lock, _ := b.appMenuLocks.LoadOrStore(userID, &sync.Mutex{})
@@ -65,18 +73,21 @@ func (b *Bot) SyncAppMenu(ctx context.Context, userID int64) {
 	if !user.IsActive() || user.TelegramChatID <= 0 || user.TelegramChatID != user.TelegramUserID {
 		return
 	}
-	button, err := json.Marshal(struct {
-		Type   string            `json:"type"`
-		Text   string            `json:"text"`
-		WebApp map[string]string `json:"web_app"`
-	}{
-		Type:   "web_app",
-		Text:   b.catalog.T(user.Locale, "button.open_app"),
-		WebApp: map[string]string{"url": b.dashboardURL(user, "")},
-	})
-	if err != nil {
-		b.logger.Warn("encode Telegram chat menu failed")
-		return
+	button := []byte(`{"type":"commands"}`)
+	if b.canOpenMini(user) {
+		button, err = json.Marshal(struct {
+			Type   string            `json:"type"`
+			Text   string            `json:"text"`
+			WebApp map[string]string `json:"web_app"`
+		}{
+			Type:   "web_app",
+			Text:   b.catalog.T(user.Locale, "button.open_app"),
+			WebApp: map[string]string{"url": b.dashboardURL(user, "")},
+		})
+		if err != nil {
+			b.logger.Warn("encode Telegram chat menu failed")
+			return
+		}
 	}
 	api := *b.api
 	if b.cfg.MenuClient != nil {
@@ -116,11 +127,11 @@ func (b *Bot) dashboardURL(user domain.User, tab string) string {
 }
 
 func (b *Bot) showApp(ctx context.Context, user domain.User, tab string) {
-	if b.cfg.MiniApp == nil {
+	b.SyncAppMenu(ctx, user.ID)
+	if !b.canOpenMini(user) {
 		b.showMenu(user)
 		return
 	}
-	b.SyncAppMenu(ctx, user.ID)
 	b.sendMiniApp(user, "flow.browser.dashboard", "button.open_app", b.dashboardURL(user, tab))
 }
 
@@ -134,7 +145,7 @@ func (b *Bot) showStart(ctx context.Context, user domain.User, invited bool) {
 	}
 	b.SyncAppMenu(ctx, user.ID)
 	body := b.catalog.T(user.Locale, "widget.start")
-	if b.cfg.Browsers != nil {
+	if b.chromeAvailable(user) {
 		body += "\n\n" + b.catalog.T(user.Locale, "widget.start_connect")
 	}
 	if invited {
@@ -147,7 +158,7 @@ func (b *Bot) showStart(ctx context.Context, user domain.User, invited bool) {
 	newWatch := b.actionButton(user, "button.new_watch", "new")
 	history := b.actionButton(user, "button.history", "history")
 	actions := [][]miniAppButton{{connect}, {newWatch, watches}, {history, settings}, {language}}
-	if b.cfg.MiniApp != nil {
+	if b.canOpenMini(user) {
 		app := newMiniAppButton(b.catalog.T(user.Locale, "button.open_app"), b.dashboardURL(user, ""))
 		app.WidgetAction = "app"
 		actions = [][]miniAppButton{{app}, {connect, language}, {newWatch, watches}, {history, settings}}
@@ -179,15 +190,16 @@ func (b *Bot) showConnect(ctx context.Context, user domain.User) {
 		b.send(user, b.catalog.T(user.Locale, "errors.generic"), nil)
 		return
 	}
-	mode, label := "chrome", "button.chrome"
-	if saved {
-		mode, label = "switch", "button.chrome_switch"
+	var actions [][]miniAppButton
+	if b.chromeAvailable(user) {
+		mode, label := "chrome", "button.chrome"
+		if saved {
+			mode, label = "switch", "button.chrome_switch"
+		}
+		action := credentialAction(mode, revisions)
+		actions = append(actions, []miniAppButton{b.actionButton(user, label, action)})
 	}
-	action := credentialAction(mode, revisions)
-	actions := [][]miniAppButton{
-		{b.actionButton(user, label, action)},
-		{b.actionButton(user, "button.saved_login", "connect:password")},
-	}
+	actions = append(actions, []miniAppButton{b.actionButton(user, "button.saved_login", "connect:password")})
 	if stored {
 		actions = append(actions, []miniAppButton{b.actionButton(user, "button.delete_credentials", credentialAction("forget", revisions))})
 	}

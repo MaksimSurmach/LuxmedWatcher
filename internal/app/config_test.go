@@ -57,7 +57,7 @@ func TestBrowserIDsMatchBotConfiguration(t *testing.T) {
 		for _, ids := range []string{"42,", "42,,77", " 42 , 77 "} {
 			t.Setenv("ADMIN_TELEGRAM_IDS", ids)
 			c, err := LoadConfig()
-			if err != nil || !c.AdminTelegramIDs[42] || url != "" && len(c.BrowserRoutes) != len(c.AdminTelegramIDs) {
+			if err != nil || !c.AdminTelegramIDs[42] || len(c.BrowserRoutes) != len(c.AdminTelegramIDs)+1 {
 				t.Fatalf("ids=%s url=%s err=%v", ids, url, err)
 			}
 		}
@@ -69,7 +69,7 @@ func TestBrowserIDsMatchBotConfiguration(t *testing.T) {
 	t.Setenv("ADMIN_TELEGRAM_IDS", "42")
 	t.Setenv("LUXMED_MINIAPP_URL", "")
 	t.Setenv("LUXMED_BROWSER_MODE", "builtin")
-	if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "LUXMED_MINIAPP_URL") {
-		t.Fatal("missing interactive origin error")
+	if cfg, err := LoadConfig(); err != nil || !cfg.LocalLogin {
+		t.Fatal("builtin mode should work without a public URL")
 	}
 }

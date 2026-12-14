@@ -245,6 +245,21 @@ func (b *Bot) previewWatch(ctx context.Context, user domain.User, state *flow, i
 func (b *Bot) watchSummary(user domain.User, watch domain.Watch) string {
 	tr := func(key string, args ...any) string { return b.catalog.T(user.Locale, key, args...) }
 	doctor := watch.DoctorName
+	rules := watch.DoctorRules
+	if rules.Active() {
+		var labels []string
+		if len(rules.Favorites) > 0 {
+			key := "places.favorites"
+			if rules.OnlyFavorites {
+				key = "places.only"
+			}
+			labels = append(labels, tr(key, len(rules.Favorites)))
+		}
+		if len(rules.Excluded) > 0 {
+			labels = append(labels, tr("places.excluded", len(rules.Excluded)))
+		}
+		doctor = strings.Join(labels, ", ")
+	}
 	if doctor == "" {
 		doctor = tr("button.any_doctor")
 	}
@@ -324,6 +339,11 @@ func (b *Bot) finishWatch(ctx context.Context, user domain.User, token string) {
 }
 
 func (b *Bot) editWatch(ctx context.Context, user domain.User, watch domain.Watch) {
+	// The single-doctor chat wizard cannot edit a list without losing restrictions.
+	if watch.DoctorRules.Active() {
+		b.send(user, b.catalog.T(user.Locale, "places.edit_lists"), mainKeyboard(b.catalog, user.Locale))
+		return
+	}
 	watch.AutoBook = false
 	state := &flow{Kind: flowWatchCity, Watch: watch}
 	b.setFlow(user.TelegramUserID, state)

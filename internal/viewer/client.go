@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 
@@ -18,10 +19,15 @@ type Client struct {
 	issue  func(context.Context, int64) (string, error)
 }
 
+// LoopbackHTTP is the only cleartext exception for a standalone dashboard.
+func LoopbackHTTP(u *url.URL) bool {
+	return u.Scheme == "http" && (u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback())
+}
+
 // New builds links with a ticket issuer owned by the host.
 func New(public string, issue func(context.Context, int64) (string, error)) (*Client, error) {
 	p, err := url.Parse(public)
-	if err != nil || p.Scheme != "https" || p.Hostname() == "" || p.User != nil ||
+	if err != nil || p.Scheme != "https" && !LoopbackHTTP(p) || p.Hostname() == "" || p.User != nil ||
 		(p.Path != "" && p.Path != "/") || p.RawQuery != "" || p.ForceQuery || p.Fragment != "" || issue == nil {
 		return nil, errors.New("invalid Mini App settings")
 	}

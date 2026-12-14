@@ -48,5 +48,21 @@ docker exec "$app" node -e '
     assert.equal((await fetch(base+"v1/status")).status,404);
   })()'
 test "$(docker top "$app" -eo pid,comm | awk 'NR>1 {print $2}')" = "luxmed-watcher"
+# Toggle all surfaces without starting a second engine or restarting PID 1.
+ctl() { docker exec "$app" luxmed-watcher ctl "$@"; }
+ctl telegram off >/dev/null
+ctl mini off >/dev/null
+ctl web off >/dev/null
+ctl watches list >/dev/null
+docker exec "$app" node -e '
+  const assert = require("node:assert/strict");
+  (async () => {
+    for (const path of ["app", "mini"]) {
+      assert.equal((await fetch("http://127.0.0.1:18081/"+path)).status,404);
+    }
+  })()'
+ctl web on >/dev/null
+ctl login >/dev/null
+ctl telegram on >/dev/null
 docker stop -t 25 "$app" >/dev/null
 test "$(docker inspect --format '{{.State.ExitCode}}' "$app")" = 0

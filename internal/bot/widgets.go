@@ -141,7 +141,7 @@ type widgetPass struct {
 // newWidgetCard starts a card in the user's language with the Mini App link and the tap failure note.
 func (b *Bot) newWidgetCard(locale string, actions [][]miniAppButton) widgetCard {
 	card := widgetCard{Locale: locale, Actions: actions, Failure: b.catalog.T(locale, "widget.error")}
-	if b.cfg.MiniApp != nil {
+	if b.hasMiniApp() {
 		card.AppLink = b.cfg.MiniAppLink
 	}
 	return card
@@ -164,7 +164,7 @@ func (b *Bot) newWidgetSlot(user domain.User, item domain.AppointmentHistory) wi
 		Place:   truncateMessage(place, 64),
 		URL:     portalURL(item.BookingURL),
 	}
-	if b.cfg.MiniApp != nil && b.cfg.MiniAppLink != "" && b.cfg.Browsers[user.ProfileKey] != nil && item.ID > 0 {
+	if b.hasMiniApp() && b.cfg.MiniAppLink != "" && b.cfg.Browsers[user.ProfileKey] != nil && item.ID > 0 {
 		slot.AppURL = b.cfg.MiniAppLink + "?startapp=slot-" + strconv.FormatInt(item.ID, 10) + "-" + local.Format(time.DateOnly)
 		slot.Book = b.catalog.T(locale, "button.book")
 	}

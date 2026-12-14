@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,9 +17,16 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/internal/i18n"
 	"github.com/maksimsurmach/luxmed-watcher/internal/security"
 	"github.com/maksimsurmach/luxmed-watcher/internal/viewer"
+	"github.com/maksimsurmach/luxmed-watcher/internal/webauth"
 )
 
+const localProfile int64 = 1<<53 - 1
+
 type Config struct {
+	Origin                 string
+	LocalLogin             bool
+	BrowserOff             bool
+	InterfaceModes         map[string]string
 	Bindings               []Binding
 	RecoverEpoch           int64
 	TelegramToken          string
@@ -60,7 +69,7 @@ func LoadConfig() (Config, error) {
 		NotificationCooldown: envDuration("NOTIFICATION_COOLDOWN", 6*time.Hour),
 		PollTimeout:          envInt("TELEGRAM_POLL_TIMEOUT", 30),
 		LogLevel:             parseLogLevel(envString("LOG_LEVEL", "INFO")),
-		HealthAddr:           envString("HEALTH_ADDR", ":8080"),
+		HealthAddr:           envString("HEALTH_ADDR", "127.0.0.1:8080"),
 		BrowserAPIURL:        strings.TrimSpace(os.Getenv("LUXMED_BROWSER_API_URL")),
 		BrowserViewerURL:     envString("LUXMED_VIEWER_URL", "http://localhost:18769"),
 		BrowserWorkerKey:     strings.TrimSpace(os.Getenv("LUXMED_WORKER_KEY")),
@@ -70,7 +79,18 @@ func LoadConfig() (Config, error) {
 	}
 	cfg.EnableRawLuxMedPayload = envBool("ENABLE_RAW_LUXMED_PAYLOAD", false)
 
-	key, err := parseMasterKey(os.Getenv("APP_MASTER_KEY"))
+	rawKey := os.Getenv("APP_MASTER_KEY")
+	if path := os.Getenv("APP_MASTER_KEY_FILE"); path != "" {
+		if rawKey != "" {
+			return Config{}, fmt.Errorf("set only one of APP_MASTER_KEY and APP_MASTER_KEY_FILE")
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return Config{}, fmt.Errorf("read APP_MASTER_KEY_FILE: %w", err)
+		}
+		rawKey = string(data)
+	}
+	key, err := parseMasterKey(rawKey)
 	if err != nil {
 		return Config{}, err
 	}
@@ -90,6 +110,9 @@ func LoadConfig() (Config, error) {
 		}
 	}
 
+	if err := cfg.configureInterfaces(); err != nil {
+		return Config{}, err
+	}
 	if err := cfg.configureBrowser(); err != nil {
 		return Config{}, err
 	}
@@ -98,7 +121,7 @@ func LoadConfig() (Config, error) {
 		return Config{}, fmt.Errorf("LUXMED_MINIAPP_LINK must be a t.me Mini App link without a query, used with LUXMED_MINIAPP_URL")
 	}
 	if cfg.BrowserRoutes != nil {
-		adminAssigned := false
+		adminAssigned := cfg.LocalLogin || cfg.ProfileDir != ""
 		for _, b := range cfg.Bindings {
 			if b.Profile == 0 {
 				continue
@@ -112,10 +135,13 @@ func LoadConfig() (Config, error) {
 			_, assigned := cfg.BrowserRoutes[id]
 			adminAssigned = adminAssigned || assigned
 		}
-		if cfg.MiniAppURL == "" || !adminAssigned {
-			return Config{}, fmt.Errorf("browser routes require the Mini App and an assigned browser profile")
+		if !adminAssigned {
+			return Config{}, fmt.Errorf("browser routes require an assigned browser profile")
 		}
 	}
+	// The private CLI always has its own identity, even with externally
+	// hosted browser profiles. Never borrow an operator or Telegram profile.
+	cfg.Bindings = append(cfg.Bindings, localBinding())
 	if err := cfg.configureControl(); err != nil {
 		return Config{}, err
 	}
@@ -142,9 +168,8 @@ func (cfg *Config) configureBrowser() error {
 	switch mode {
 	case "off":
 		cfg.BrowserAPIURL = ""
-		if cfg.MiniAppURL != "" {
-			return fmt.Errorf("dashboard sign-in requires browser support")
-		}
+		cfg.BrowserOff = true
+		cfg.LocalLogin = !webauth.EnabledFromEnv()
 		return nil
 	case "", "builtin", "external":
 	default:
@@ -164,13 +189,10 @@ func (cfg *Config) configureBrowser() error {
 		if routes == nil && len(cfg.AdminTelegramIDs) != 1 {
 			return fmt.Errorf("browser mode requires exactly one admin Telegram ID")
 		}
-		cfg.BrowserRoutes = routes
-		return nil
-	}
-	if cfg.MiniAppURL == "" {
-		if mode == "builtin" {
-			return fmt.Errorf("builtin interactive login requires LUXMED_MINIAPP_URL")
+		if _, exists := routes[localProfile]; exists {
+			return fmt.Errorf("reserved local browser profile")
 		}
+		cfg.BrowserRoutes = routes
 		return nil
 	}
 	if mode == "external" {
@@ -180,8 +202,63 @@ func (cfg *Config) configureBrowser() error {
 	if err != nil {
 		return err
 	}
-	cfg.BrowserRoutes, err = browserconfig.Local()
-	return err
+	cfg.BrowserRoutes = make(map[int64]viewer.Route)
+	if strings.TrimSpace(os.Getenv("LUXMED_BROWSER_ACCOUNT_IDS")) != "" || strings.TrimSpace(os.Getenv("ADMIN_TELEGRAM_IDS")) != "" {
+		cfg.BrowserRoutes, err = browserconfig.Local()
+		if err != nil {
+			return err
+		}
+	}
+	if _, exists := cfg.BrowserRoutes[localProfile]; exists {
+		return fmt.Errorf("reserved local browser profile")
+	}
+	cfg.LocalLogin = !webauth.EnabledFromEnv()
+	cfg.BrowserRoutes[localProfile] = viewer.Route{}
+	return nil
+}
+
+func localBinding() Binding {
+	return Binding{Issuer: webauth.LocalIssuer, Subject: webauth.LocalSubject, Profile: localProfile}
+}
+
+func (cfg *Config) configureInterfaces() error {
+	for _, b := range cfg.Bindings {
+		if b.Issuer == webauth.LocalIssuer || b.Profile == localProfile {
+			return fmt.Errorf("reserved local owner in WATCHER_IDENTITIES")
+		}
+	}
+	if cfg.AdminTelegramIDs[localProfile] {
+		return fmt.Errorf("reserved local profile in ADMIN_TELEGRAM_IDS")
+	}
+	cfg.InterfaceModes = make(map[string]string)
+	for name, env := range map[string]string{"web": "WATCHER_WEB", "mini": "WATCHER_MINIAPP", "telegram": "WATCHER_TELEGRAM"} {
+		switch mode := envString(env, "on"); mode {
+		case "on", "off", "disabled":
+			cfg.InterfaceModes[name] = mode
+		default:
+			return fmt.Errorf("%s must be on, off or disabled", env)
+		}
+	}
+	cfg.Origin = strings.TrimRight(envString("WATCHER_WEB_ORIGIN", cfg.MiniAppURL), "/")
+	if cfg.MiniAppURL != "" && cfg.MiniAppURL != cfg.Origin {
+		return fmt.Errorf("WATCHER_WEB_ORIGIN and LUXMED_MINIAPP_URL must use one origin")
+	}
+	if cfg.Origin == "" {
+		_, port, err := net.SplitHostPort(cfg.HealthAddr)
+		if err != nil {
+			return fmt.Errorf("invalid HEALTH_ADDR: %w", err)
+		}
+		port = envString("LUXMED_HEALTH_PORT", port)
+		cfg.Origin = "http://127.0.0.1:" + port
+	}
+	u, err := url.Parse(cfg.Origin)
+	if err != nil || u.Hostname() == "" || u.Path != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Scheme != "https" && !viewer.LoopbackHTTP(u) {
+		return fmt.Errorf("use an HTTPS origin or HTTP on loopback for Watcher")
+	}
+	if cfg.MiniAppURL != "" && u.Scheme != "https" {
+		return fmt.Errorf("LUXMED_MINIAPP_URL requires HTTPS")
+	}
+	return nil
 }
 
 // A provider subject is opaque. Never normalize it, parse it as a Telegram ID,

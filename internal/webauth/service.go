@@ -86,6 +86,7 @@ type Service struct {
 	// Single process ownership makes this the authoritative session list.
 	// Store only cookie digests and expiry. Restart invalidates old logins.
 	sessionsMu sync.Mutex
+	generation string
 	active     map[[32]byte]int64
 
 	keysMu      sync.Mutex
@@ -156,6 +157,7 @@ func New(cfg Config) (*Service, error) {
 	}
 	originText := strings.ToLower(origin.Scheme + "://" + origin.Host)
 	return &Service{
+		generation:   randomToken(),
 		issuer:       cfg.Issuer,
 		clientID:     cfg.ClientID,
 		clientSecret: cfg.ClientSecret,
@@ -248,11 +250,12 @@ func (s *Service) Origin() string { return s.origin }
 func (s *Service) now() time.Time { return s.clock() }
 
 type loginState struct {
-	Previous [32]byte `json:"previous"`
-	State    string   `json:"s"`
-	Nonce    string   `json:"n"`
-	Verifier string   `json:"v"`
-	Expires  int64    `json:"e"`
+	Generation string   `json:"g"`
+	Previous   [32]byte `json:"previous"`
+	State      string   `json:"s"`
+	Nonce      string   `json:"n"`
+	Verifier   string   `json:"v"`
+	Expires    int64    `json:"e"`
 }
 
 type sessionClaims struct {
@@ -270,6 +273,9 @@ func (s *Service) Login(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusMethodNotAllowed)
 		return
 	}
+	s.sessionsMu.Lock()
+	generation := s.generation
+	s.sessionsMu.Unlock()
 	provider, err := s.discover(r.Context())
 	if err != nil {
 		log.Printf("webauth: login: %v", err)
@@ -281,7 +287,7 @@ func (s *Service) Login(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadGateway)
 		return
 	}
-	st := loginState{State: randomToken(), Nonce: randomToken(), Verifier: randomToken(), Expires: s.now().Add(stateLifetime).Unix()}
+	st := loginState{Generation: generation, State: randomToken(), Nonce: randomToken(), Verifier: randomToken(), Expires: s.now().Add(stateLifetime).Unix()}
 	if old, err := r.Cookie(SessionCookie); err == nil {
 		st.Previous = sha256.Sum256([]byte(old.Value))
 	}
@@ -324,8 +330,11 @@ func (s *Service) Callback(w http.ResponseWriter, r *http.Request) {
 	// The state is single use whatever the outcome.
 	expireCookie(w, stateCookie, http.SameSiteLaxMode)
 	var st loginState
+	s.sessionsMu.Lock()
+	generation := s.generation
+	s.sessionsMu.Unlock()
 	q := r.URL.Query()
-	if !s.states.open(stateCookie, cookie.Value, &st) || st.State == "" ||
+	if !s.states.open(stateCookie, cookie.Value, &st) || st.Generation != generation || st.State == "" ||
 		s.now().Unix() >= st.Expires ||
 		subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(st.State)) != 1 {
 		fail(w, http.StatusBadRequest)
@@ -373,7 +382,7 @@ func (s *Service) Callback(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError)
 		return
 	}
-	if !s.register(st.Previous, sealed, now.Unix(), expires.Unix()) {
+	if !s.register(st, sealed, now.Unix(), expires.Unix()) {
 		fail(w, http.StatusServiceUnavailable)
 		return
 	}
@@ -384,9 +393,13 @@ func (s *Service) Callback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, s.afterLogin, http.StatusSeeOther)
 }
 
-func (s *Service) register(previous [32]byte, token string, now, expires int64) bool {
+func (s *Service) register(st loginState, token string, now, expires int64) bool {
 	s.sessionsMu.Lock()
 	defer s.sessionsMu.Unlock()
+	// A callback started before a disable must not create a new session after re-enable.
+	if st.Generation != s.generation {
+		return false
+	}
 	if s.active == nil {
 		s.active = make(map[[32]byte]int64)
 	}
@@ -395,7 +408,7 @@ func (s *Service) register(previous [32]byte, token string, now, expires int64) 
 			delete(s.active, id)
 		}
 	}
-	delete(s.active, previous)
+	delete(s.active, st.Previous)
 	if len(s.active) >= 4096 {
 		return false
 	}
@@ -499,4 +512,12 @@ func localPath(p string) bool {
 	}
 	u, err := url.Parse(p)
 	return err == nil && u.Scheme == "" && u.Host == ""
+}
+
+// RevokeAll ends active logins when the operator disables web access.
+func (s *Service) RevokeAll() {
+	s.sessionsMu.Lock()
+	defer s.sessionsMu.Unlock()
+	s.generation = randomToken()
+	clear(s.active)
 }

@@ -44,6 +44,8 @@ import (
 // applicationStore collects the capabilities used by the bundled executable.
 // An embedded engine only needs store.EngineBackend.
 type applicationStore interface {
+	notificationStore
+	interfaceStore
 	store.EngineBackend
 	bindingStore
 	bot.Store
@@ -109,11 +111,12 @@ func (a *App) Run(ctx context.Context) error {
 		prefix, secret, ok := strings.Cut(a.cfg.TelegramToken, ":")
 		id, parseErr := strconv.ParseInt(prefix, 10, 64)
 		if !ok || secret == "" || parseErr != nil || id <= 0 {
-			return errors.New("invalid TELEGRAM_BOT_TOKEN")
+			a.logger.Error("Telegram is unavailable: invalid TELEGRAM_BOT_TOKEN")
+		} else {
+			api = &tgbotapi.BotAPI{Token: a.cfg.TelegramToken, Self: tgbotapi.User{ID: id},
+				Client: telegramHTTP{ctx: ctx, client: httpClient}}
+			api.SetAPIEndpoint(tgbotapi.APIEndpoint)
 		}
-		api = &tgbotapi.BotAPI{Token: a.cfg.TelegramToken, Self: tgbotapi.User{ID: id},
-			Client: telegramHTTP{ctx: ctx, client: httpClient}}
-		api.SetAPIEndpoint(tgbotapi.APIEndpoint)
 	}
 
 	var browsers map[int64]*luxmed.Browser
@@ -160,11 +163,23 @@ func (a *App) Run(ctx context.Context) error {
 		}
 	}
 	launches := viewer.Launchers(browsers)
+	var status observability.Adapters
+	for _, name := range []string{"telegram", "dashboard", "oidc", "control", "webhook"} {
+		status.Set(name, "disabled")
+	}
+	runtimeCfg := a.cfg
+	if api == nil {
+		runtimeCfg.TelegramToken = ""
+	}
+	interfaces, err := newInterfaces(ctx, runtimeCfg, db, &status)
+	if err != nil {
+		return err
+	}
 	var miniApp *viewer.Client
 	var wrap func(*miniapp.DashboardRoutes) http.Handler
-	if a.cfg.MiniAppURL != "" {
-		cfg := miniapp.Config{Origin: a.cfg.MiniAppURL, Workers: routes, WorkerKey: a.cfg.BrowserWorkerKey,
-			ViewerOrigin: a.cfg.BrowserViewerURL, WebAuth: webauth.EnabledFromEnv()}
+	if a.cfg.LocalLogin || webauth.EnabledFromEnv() || a.cfg.MiniAppURL != "" && api != nil {
+		cfg := miniapp.Config{Origin: a.cfg.Origin, Lifetime: interfaces.Lifetime, BrowserOff: a.cfg.BrowserOff, Workers: routes, WorkerKey: a.cfg.BrowserWorkerKey,
+			ViewerOrigin: a.cfg.BrowserViewerURL, WebAuth: a.cfg.LocalLogin || webauth.EnabledFromEnv()}
 		if api != nil {
 			cfg.BotID = api.Self.ID
 		}
@@ -176,10 +191,6 @@ func (a *App) Run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-	}
-	var status observability.Adapters
-	for _, name := range []string{"telegram", "dashboard", "oidc", "control", "webhook"} {
-		status.Set(name, "disabled")
 	}
 	profiles := ratings.New(ctx, db, &znanylekarz.Client{})
 	opts := engine.Options{
@@ -195,14 +206,28 @@ func (a *App) Run(ctx context.Context) error {
 		profiles.Close()
 		return err
 	}
-	if len(opts.Senders) > 0 {
-		status.Set("webhook", "ready")
+	notifications, err := registerNotifications(db, cryptor, opts.Senders)
+	if err != nil {
+		profiles.Close()
+		return err
+	}
+	for route := range opts.Senders {
+		status.Set(route.Channel, "ready")
 	}
 	var tgConfig bot.Config
 	if api != nil {
-		status.Set("telegram", "starting")
+		var telegramMini *viewer.Client
+		if a.cfg.MiniAppURL != "" && a.cfg.InterfaceModes["mini"] != "disabled" {
+			telegramMini = miniApp
+		}
+		transport := api.Client.(telegramHTTP)
+		transport.lifetime = func() context.Context { return interfaces.Lifetime("telegram") }
+		api.Client = transport
 		tgConfig = bot.Config{
-			ReportState:      func(state string) { status.Set("telegram", state) },
+			BuiltinBrowser: login.dir != "",
+			AllowUnassigned: login.dir != "" && strings.TrimSpace(os.Getenv("LUXMED_BROWSER_ACCOUNT_IDS")) == "" &&
+				(telegramMini == nil || len(launches) == 1 && launches[localProfile] != nil),
+			Modes:            interfaces,
 			Ratings:          profiles,
 			DefaultLocale:    a.cfg.DefaultLocale,
 			AdminTelegramIDs: a.cfg.AdminTelegramIDs,
@@ -210,7 +235,7 @@ func (a *App) Run(ctx context.Context) error {
 			DefaultInterval:  a.cfg.DefaultInterval,
 			PollTimeout:      a.cfg.PollTimeout,
 			Browsers:         launches,
-			MiniApp:          miniApp,
+			MiniApp:          telegramMini,
 			MiniAppLink:      a.cfg.MiniAppLink,
 			MenuClient:       telegramHTTP{ctx: ctx, client: &http.Client{Timeout: 3 * time.Second}},
 		}
@@ -237,6 +262,9 @@ func (a *App) Run(ctx context.Context) error {
 	if err = a.provision(ctx, db); err != nil {
 		return err
 	}
+	if err := reconcileNotifications(ctx, db, a.cfg.Bindings, opts.Senders); err != nil {
+		return fmt.Errorf("reconcile configured notification targets: %w", err)
+	}
 	runner := host.Runner
 	var tgBot *bot.Bot
 	if api != nil {
@@ -244,10 +272,16 @@ func (a *App) Run(ctx context.Context) error {
 
 		tgConfig.Engine = facade
 		tgConfig.Commands = runner
+		tgConfig.ReportState = func(state string) {
+			if state != "stopped" && interfaces.Lifetime("telegram") != nil {
+				status.Set("telegram", state)
+			}
+		}
 		tgBot = bot.New(api, db, catalog, tgConfig, a.logger)
 	}
 	dashboardCfg := miniapp.DashboardConfig{
-		Logger: a.logger,
+		Notifications: notifications,
+		Logger:        a.logger, BrowserOff: a.cfg.BrowserOff,
 		Engine: facade, IsPrimary: db.IsPrimaryIdentity, AdminTelegramIDs: a.cfg.AdminTelegramIDs,
 		Ratings:         profiles,
 		MinimumInterval: a.cfg.MinimumInterval,
@@ -268,10 +302,15 @@ func (a *App) Run(ctx context.Context) error {
 		if web != nil {
 			status.Set("oidc", "ready")
 			dashboardCfg.WebAuth = web
-			dashboardCfg.ResolveIdentity = a.resolveWeb(db)
+			interfaces.states["web"].revoke = web.RevokeAll
+		} else if interfaces.local != nil {
+			dashboardCfg.WebAuth = interfaces.local
+			interfaces.states["web"].revoke = interfaces.local.RevokeAll
 		}
-		status.Set("dashboard", "ready")
-		dashboard = duringOwnership(host, wrap(miniapp.Dashboard(dashboardCfg, db, launches, miniApp, runner)))
+		dashboardCfg.ResolveIdentity = a.resolveWeb(db)
+		handlers := miniapp.Dashboard(dashboardCfg, db, launches, miniApp, runner)
+		interfaces.states["mini"].revoke = handlers.RevokeMini
+		dashboard = duringOwnership(host, wrap(handlers))
 	}
 	listener, err := net.Listen("tcp", a.cfg.HealthAddr)
 	if err != nil {
@@ -292,7 +331,7 @@ func (a *App) Run(ctx context.Context) error {
 		} else if browsers[a.cfg.ControlTelegramID] == nil {
 			return errors.New("control API user needs an assigned browser")
 		}
-		listener, err := controlListener()
+		listener, err := security.ListenControl()
 		if err != nil {
 			return fmt.Errorf("listen for private control API: %w", err)
 		}
@@ -315,6 +354,12 @@ func (a *App) Run(ctx context.Context) error {
 			}
 		})
 	}
+	cli := cliServer{facade: facade, modes: interfaces, notifications: notifications, resolve: a.resolveWeb(db)}
+	if err := cli.serve(ctx, &workers); err != nil {
+		stop()
+		workers.Wait()
+		return err
+	}
 	var serveErr error
 	workers.Go(func() {
 		serveErr = observability.Serve(ctx, listener, db.Ping, dashboard, &status)
@@ -324,9 +369,20 @@ func (a *App) Run(ctx context.Context) error {
 	})
 	if tgBot != nil {
 		workers.Go(func() {
-			if err := tgBot.Run(ctx); err != nil {
-				status.Set("telegram", "failed")
-				a.logger.Warn("Telegram polling stopped", "err", err)
+			for ctx.Err() == nil {
+				life, changed := interfaces.Watch("telegram")
+				if life != nil {
+					// Preserve the poll offset and any pending private credential prompt.
+					if err := tgBot.Run(life); err != nil {
+						tgConfig.ReportState("failed")
+						a.logger.Warn("Telegram polling stopped", "err", err)
+					}
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-changed:
+				}
 			}
 		})
 	}
@@ -382,14 +438,22 @@ func postgresReconnectJournal(databaseURL string) (string, error) {
 }
 
 type telegramHTTP struct {
-	ctx    context.Context
-	client *http.Client
+	ctx      context.Context
+	client   *http.Client
+	lifetime func() context.Context
 }
 
 func (c telegramHTTP) Do(req *http.Request) (*http.Response, error) {
 	// Bot API requests have no context unless the caller supplies one.
+	life := c.ctx
+	if c.lifetime != nil {
+		life = c.lifetime()
+		if life == nil {
+			return nil, context.Canceled
+		}
+	}
 	if req.Context() == context.Background() {
-		req = req.WithContext(c.ctx)
+		req = req.WithContext(life)
 	}
 	return c.client.Do(req)
 }

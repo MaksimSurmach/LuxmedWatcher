@@ -25,6 +25,10 @@ import (
 )
 
 type Config struct {
+	// Lifetime is nil in statically configured gateways. Otherwise a nil
+	// result means the named transport is disabled.
+	Lifetime             func(string) context.Context
+	BrowserOff           bool
 	Origin, ViewerOrigin string
 	WorkerKey            string
 	BotID                int64
@@ -36,12 +40,13 @@ type Config struct {
 }
 
 type ticket struct {
-	token   string
-	expires time.Time
+	lifetime context.Context
+	token    string
+	expires  time.Time
 }
 
 func (t ticket) valid(token string) bool {
-	return t.token != "" && time.Now().Before(t.expires) &&
+	return (t.lifetime == nil || t.lifetime.Err() == nil) && t.token != "" && time.Now().Before(t.expires) &&
 		subtle.ConstantTimeCompare([]byte(t.token), []byte(token)) == 1
 }
 
@@ -55,6 +60,7 @@ func newTicket(ttl time.Duration) ticket {
 // Only the dashboard receives authentication material. Web clients must
 // present the matching cookie again on the WebSocket request.
 type viewerProof struct {
+	lifetime                context.Context
 	binding                 string
 	telegramID              int64
 	initData, authorization string
@@ -101,8 +107,10 @@ func NewEmbedded(cfg Config, web, vendor fs.FS, view func(http.ResponseWriter, *
 }
 
 func gateway(cfg Config, view func(http.ResponseWriter, *http.Request, int64)) (*app, error) {
-	if !validURL(cfg.Origin, "https", "") || (view == nil && !validURL(cfg.ViewerOrigin, "http", "")) ||
-		cfg.BotID < 0 || cfg.BotID == 0 && !cfg.WebAuth || len(cfg.Workers) == 0 {
+	origin, err := url.Parse(cfg.Origin)
+	localHTTP := err == nil && viewer.LoopbackHTTP(origin) && validURL(cfg.Origin, "http", "") && cfg.WebAuth
+	if (!localHTTP && !validURL(cfg.Origin, "https", "")) || (!cfg.BrowserOff && view == nil && !validURL(cfg.ViewerOrigin, "http", "")) ||
+		cfg.BotID < 0 || cfg.BotID == 0 && !cfg.WebAuth || !cfg.BrowserOff && len(cfg.Workers) == 0 {
 		return nil, errors.New("invalid Mini App settings")
 	}
 	a := &app{
@@ -169,6 +177,7 @@ func (a *app) launch(ctx context.Context, id int64) (string, error) {
 	browser.view = ticket{}
 	browser.proof = viewerProof{}
 	browser.launch = newTicket(5 * time.Minute)
+	browser.launch.lifetime, _ = ctx.Value(lifetimeKey{}).(context.Context)
 	return browser.launch.token, nil
 }
 
@@ -206,6 +215,17 @@ func (a *app) session(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		proof.telegramID, proof.initData = id, input.InitData
+	}
+	if a.config.Lifetime != nil {
+		name := "mini"
+		if proof.binding != "" {
+			name = "web"
+		}
+		proof.lifetime = a.config.Lifetime(name)
+		if proof.lifetime == nil {
+			http.NotFound(w, r)
+			return
+		}
 	}
 	id, status := a.access(r.Context(), cookie, proof)
 	if status != http.StatusOK {
@@ -250,6 +270,9 @@ func (a *app) exchange(w http.ResponseWriter, id int64, launch string, proof vie
 // access trusts profile selection only after the dashboard validates the
 // same Telegram identity or the same cookie and tab binding.
 func (a *app) access(ctx context.Context, cookie string, proof viewerProof) (int64, int) {
+	if proof.lifetime != nil && proof.lifetime.Err() != nil {
+		return 0, http.StatusUnauthorized
+	}
 	headers := make(http.Header)
 	headers.Set("Origin", a.config.Origin)
 	if proof.telegramID != 0 {
@@ -337,6 +360,9 @@ func (a *app) viewer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, cancel := context.WithCancel(r.Context())
+	if proof.lifetime != nil {
+		defer context.AfterFunc(proof.lifetime, cancel)()
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

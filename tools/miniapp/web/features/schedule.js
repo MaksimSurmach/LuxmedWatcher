@@ -57,6 +57,8 @@ export function conditions(watch) {
     watch.DateFrom && watch.DateTo ? `${shortDate(watch.DateFrom)} — ${shortDate(watch.DateTo)}` : t('watches.period_days', { days: watch.NextDays }),
     (watch.TimeWindows ?? []).map(window => `${days[window.weekday]} ${window.from}–${window.to}`).join(', '),
     watch.DoctorName,
+    watch.DoctorRules?.Favorites?.length && (t(watch.DoctorRules.OnlyFavorites ? 'doctor.only' : 'doctor.favorites') + ' (' + watch.DoctorRules.Favorites.length + ')'),
+    watch.DoctorRules?.Excluded?.length && (t('doctor.excluded') + ' (' + watch.DoctorRules.Excluded.length + ')'),
     (watch.FacilityNames ?? []).join(', '),
   ].filter(Boolean).join(' · ');
 }
@@ -455,12 +457,12 @@ export function mountSchedule(root, ctx) {
     return `<button type="button" class="time" data-slot="${Number(slot.ID)}" aria-label="${escape(label)}"${bookable() ? '' : ' disabled'}><time datetime="${escape(slot.DateTime)}">${escape(time)}</time></button>`;
   }
 
-  function dayMarkup(day, totals) {
+  function dayMarkup(day, totals, watch) {
     const total = totals.get(day.date) ?? day.rows.reduce((sum, row) => sum + row.slots.length, 0);
     return `<section class="day" aria-labelledby="day-${day.date}">
       <h3 class="day-head" id="day-${day.date}"><span>${escape(longDay(day.date))}</span><span class="day-count">${escape(count('schedule.places', total))}</span></h3>
       <ul class="rows">${day.rows.map(row => {
-        const doctor = row.slot.Doctor || t('history.no_doctor');
+        const doctor = (watch.DoctorRules?.Favorites?.includes(row.slot.DoctorID) ? '★ ' : '') + (row.slot.Doctor || t('history.no_doctor'));
         const place = row.slot.Address || row.slot.Facility || t('schedule.no_facility');
         return `<li class="row"><div class="who"><p class="doctor">${escape(doctor)}</p><p class="place">${escape(place)}</p>${ctx.ratingLink(row.slot.Rating)}</div>
           <div class="times">${row.slots.map(slot => timeButton(slot, doctor, day.date)).join('')}</div></li>`;
@@ -476,7 +478,7 @@ export function mountSchedule(root, ctx) {
     const slots = displayed();
     if (slots.length) {
       const totals = new Map((data.Days ?? []).map(day => [day.Date, day.Count]));
-      return groupSlots(slots).map(day => dayMarkup(day, totals)).join('');
+      return groupSlots(slots).map(day => dayMarkup(day, totals, watch)).join('');
     }
     if (filtersActive(selection)) {
       return `<div class="empty"><h3>${text('schedule.filtered_empty')}</h3><button type="button" class="secondary" data-reset>${text('schedule.reset_filters')}</button></div>`;

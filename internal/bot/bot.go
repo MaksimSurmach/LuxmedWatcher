@@ -32,7 +32,16 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
 )
 
+type InterfaceModes interface {
+	Status() map[string]string
+	Set(name string, enabled bool) error
+	Watch(name string) (context.Context, <-chan struct{})
+}
+
 type Config struct {
+	AllowUnassigned  bool // Password-only Telegram onboarding without an explicit browser allowlist.
+	BuiltinBrowser   bool
+	Modes            InterfaceModes
 	ReportState      func(string)
 	Engine           *watcher.Engine
 	Commands         Commands
@@ -51,6 +60,8 @@ type Config struct {
 }
 
 type Bot struct {
+	nextUpdate      int
+	placeRequests   sync.Map
 	username        string
 	api             *tgbotapi.BotAPI
 	db              Store
@@ -151,7 +162,8 @@ func (b *Bot) Run(ctx context.Context) error {
 	}
 	report("running")
 	b.registerCommands()
-	config := tgbotapi.NewUpdate(0)
+	config := tgbotapi.NewUpdate(b.nextUpdate)
+	defer func() { b.nextUpdate = config.Offset }()
 	config.Timeout = b.cfg.PollTimeout
 	config.AllowedUpdates = []string{"message", "callback_query", "widget_query", "my_chat_member"}
 	var delay time.Duration
@@ -231,7 +243,7 @@ func (b *Bot) NotifyAppointments(ctx context.Context, user domain.User, watch do
 	if count > min(shown, notificationCoupons) {
 		options = append(options, b.actionButton(user, "button.all_options", fmt.Sprintf("options:%d:0", watch.ID)))
 	}
-	if b.cfg.MiniApp != nil && b.cfg.Browsers[user.ProfileKey] != nil {
+	if b.hasMiniApp() && b.cfg.Browsers[user.ProfileKey] != nil {
 		results := newMiniAppButton(b.catalog.T(user.Locale, "button.slot_results"), b.dashboardURL(user, "history"))
 		results.WidgetAction = "app:history"
 		options = append(options, results)
@@ -336,6 +348,9 @@ func (b *Bot) handleUpdate(ctx context.Context, update tgbotapi.Update) {
 	defer b.deliverDeleteWarnings(telegramID, b.readyDeleteWarning(telegramID))
 	state := b.getFlow(telegramID)
 	command := b.messageCommand(message, state)
+	if command != "" && command != "cancel" {
+		b.placeRequests.Delete(telegramID)
+	}
 	if command == "cancel" {
 		b.deletePrompts.Delete(telegramID)
 		if b.cancelLogin(ctx, telegramID, state) {
@@ -383,6 +398,12 @@ func (b *Bot) handleUpdate(ctx context.Context, update tgbotapi.Update) {
 			value = strings.TrimSpace(value)
 		}
 		b.handleText(ctx, user, value)
+		return
+	}
+	if command == "cancel" && b.cancelPlaces(user) {
+		return
+	}
+	if user.IsActive() && message.Location != nil && b.sharedLocation(ctx, user, message) {
 		return
 	}
 	if command != "" {
@@ -438,6 +459,10 @@ func (b *Bot) handleCommand(ctx context.Context, user domain.User, msg *tgbotapi
 		return
 	}
 	switch command {
+	case "interfaces":
+		b.manageInterfaces(ctx, user, msg.CommandArguments())
+	case "places":
+		b.placesCommand(ctx, user, msg)
 	case "start":
 		arg := strings.TrimSpace(msg.CommandArguments())
 		if arg != "" && !user.IsActive() {
@@ -479,7 +504,7 @@ func (b *Bot) handleCommand(ctx context.Context, user domain.User, msg *tgbotapi
 			return
 		}
 		key := "flow.account.removed"
-		if b.cfg.Browsers != nil {
+		if b.cfg.Browsers[user.ProfileKey] != nil {
 			key = "flow.browser.logout"
 		}
 		b.send(user, b.catalog.T(user.Locale, key), mainKeyboard(b.catalog, user.Locale))
@@ -653,7 +678,7 @@ func (b *Bot) handleAction(ctx context.Context, telegramID int64, data string, a
 	case strings.HasPrefix(data, "login:retry:"):
 		b.retryCredentialLogin(user, strings.TrimPrefix(data, "login:retry:"))
 	case data == "connect:password":
-		if b.cfg.MiniApp != nil {
+		if b.canOpenMini(user) {
 			b.clearCredentialFlow(user.TelegramUserID)
 			b.showApp(ctx, user, "settings")
 		} else {
@@ -661,7 +686,9 @@ func (b *Bot) handleAction(ctx context.Context, telegramID int64, data string, a
 			b.send(user, b.catalog.T(user.Locale, "flow.account.login"), cancelKeyboard(b.catalog, user.Locale))
 		}
 	case credentialMode == "open" || credentialMode == "chrome" || credentialMode == "switch":
-		if b.cfg.Browsers[user.ProfileKey] == nil {
+		// The operator may have disabled Mini App after this button was sent.
+		if !b.chromeAvailable(user) {
+			b.showConnect(ctx, user)
 			return
 		}
 		err := b.db.ChooseBrowserLogin(ctx, user, attempt)
@@ -675,7 +702,7 @@ func (b *Bot) handleAction(ctx context.Context, telegramID int64, data string, a
 		}
 		b.showAccount(ctx, user)
 	case credentialMode == "forget":
-		if b.cfg.Browsers[user.ProfileKey] == nil {
+		if !b.cfg.AllowUnassigned && b.cfg.Browsers[user.ProfileKey] == nil {
 			return
 		}
 		if revisions == nil || *revisions != user.CredentialRevisions() {
@@ -1941,7 +1968,7 @@ func (b *Bot) createInvite(ctx context.Context, user domain.User, args string) {
 		return
 	}
 	text := b.catalog.T(user.Locale, "flow.invite.code", code)
-	if b.cfg.Browsers != nil {
+	if b.cfg.Browsers != nil && !b.cfg.AllowUnassigned {
 		text += "\n" + b.catalog.T(user.Locale, "flow.invite.profile")
 	}
 	if username := b.username; username != "" {
