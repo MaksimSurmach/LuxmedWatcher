@@ -1,4 +1,6 @@
+import { channelName, downloadVisit, mountNotifications } from '/features/channels.js';
 import { initialLanguage, language, languages, setLanguage, t } from '/language.js';
+import { mountPlace } from '/features/place.js';
 import { conditions, mountSchedule, selectWatch } from '/features/schedule.js';
 
 const telegram = window.Telegram?.WebApp;
@@ -186,6 +188,7 @@ async function failureKey(action, response) {
     return 'error.reopen';
   }
   if (action === 'link-telegram' && [400, 403, 409].includes(status)) return 'channels.rejected';
+  if (status === 400 && action === 'connect-notification') return 'channels.push_error';
   if (status === 403) return 'error.access_denied';
   if ([409, 429].includes(status) && ['link-telegram', 'unlink-telegram', 'subscription', 'channels'].includes(action)) {
     return status === 429 ? 'channels.retry' : 'channels.conflict';
@@ -248,7 +251,7 @@ function accountSection() {
       <dl class="account-activity">${accountActivity()}</dl></div>
     <button class="secondary" id="relogin" aria-expanded="false" aria-controls="login-methods"${connected ? '' : ' hidden'}>${text('account.relogin')}</button>
     <div class="stack" id="login-methods"${connected ? ' hidden' : ''}>
-      <button type="button" class="primary" id="connect">${text('account.without_password')}</button>
+      <button type="button" class="primary" id="connect"${state.BrowserOff ? ' hidden' : ''}>${text('account.without_password')}</button>
       <button type="button" class="secondary" id="password-mode" aria-expanded="false" aria-controls="credentials">${text('account.with_password')}</button>
       <form id="credentials" method="post" class="stack" hidden>
         <label class="field">${text('account.login')}<input name="login" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" required></label>
@@ -365,7 +368,7 @@ function bindAccount() {
   relogin.onclick = () => {
     methods.hidden = !methods.hidden;
     relogin.setAttribute('aria-expanded', String(!methods.hidden));
-    if (!methods.hidden) connect.focus();
+    if (!methods.hidden) (state.BrowserOff ? passwordMode : connect).focus();
   };
   connect.onclick = () => void run(connect, () => chooseChrome(async (id) => {
     let current = revisions;
@@ -603,6 +606,15 @@ function watchSheet(watch, opener) {
   dialog.showModal();
 }
 
+function doctorLists(favorites, excluded, onlyFavorites, names) {
+  return [[favorites, onlyFavorites ? 'doctor.only' : 'doctor.favorites'], [excluded, 'doctor.excluded']]
+    .map(([ids, label]) => {
+      const entries = Array.from(ids ?? [], id => names?.get(id) || '#' + id);
+      return entries.length ? t(label) + ' (' + entries.length + ') · ' + entries.join(', ') : '';
+    })
+    .filter(Boolean).join(' · ');
+}
+
 // Auto-booking acts on the user's behalf, so it needs an explicit confirmation of what it will do.
 function autoBookDialog(button, watch) {
   const dialog = document.querySelector('#booking');
@@ -612,8 +624,18 @@ function autoBookDialog(button, watch) {
   dialog.querySelector('h2').textContent = t('watches.autobook_title');
   // Use the settings layout for conditions. Only a specific time needs large numerals.
   dialog.querySelector('dl').className = 'sheet-facts';
-  dialog.querySelector('dl').innerHTML = [[t('editor.service'), watch.ServiceName || watch.Name], [t('schedule.conditions'), conditions(watch)]]
-    .map(([name, value]) => `<div><dt>${escape(name)}</dt><dd>${escape(value)}</dd></div>`).join('');
+  const { DoctorName, DoctorID, DoctorRules, FacilityIDs, FacilityNames, ...schedule } = watch;
+  const rules = doctorLists(DoctorRules?.Favorites, DoctorRules?.Excluded, DoctorRules?.OnlyFavorites);
+  const doctor = DoctorID ? DoctorName || '#' + DoctorID : DoctorRules?.OnlyFavorites ? '' : t('editor.any_doctor');
+  const clinics = FacilityIDs?.length ? FacilityIDs.map((id, i) => FacilityNames?.[i] || '#' + id).join(', ') : t('editor.all_clinics');
+  const facts = [
+    ['editor.service', watch.ServiceName || watch.Name],
+    ['schedule.conditions', conditions(schedule)],
+    ['editor.doctor', [doctor, rules].filter(Boolean).join(' · ')],
+    ['editor.clinics', clinics],
+  ];
+  dialog.querySelector('dl').innerHTML = facts.map(([key, value]) =>
+    `<div><dt>${text(key)}</dt><dd>${escape(value)}</dd></div>`).join('');
   const note = dialog.querySelector('#booking-note');
   note.className = 'muted note';
   note.removeAttribute('role');
@@ -731,10 +753,14 @@ function renderBookings(target) {
       <strong>${escape(visit.Service)}</strong>
       <time datetime="${escape(visit.DateTime)}">${escape(timeOf(visit.DateTime))}</time>
       <p class="muted">${escape([visit.Doctor, visit.Place].filter(Boolean).join(' · '))}</p>
-      ${confirmed ? `<button type="button" class="secondary" data-reminders="${Number(visit.ID)}"></button>` :
+      ${confirmed ? `<button type="button" class="secondary" data-reminders="${Number(visit.ID)}"></button>
+        <button type="button" class="flat" data-calendar="${Number(visit.ID)}">${text('booking.calendar')}</button>` :
         `<a class="flat" href="${portal}">${text('history.confirm_open')}</a>`}
     </article>`;
   }).join('')}`;
+  for (const button of target.querySelectorAll('[data-calendar]')) {
+    button.onclick = () => downloadVisit(visits.find(item => item.ID === Number(button.dataset.calendar)));
+  }
   for (const button of target.querySelectorAll('[data-reminders]')) {
     bindReminder(button, visits.find(item => item.ID === Number(button.dataset.reminders)));
   }
@@ -766,6 +792,7 @@ function bookingDialog(slot, options) {
     [slot.Doctor || t('history.no_doctor'), slot.Facility],
     [slot.Address, ''],
   ].filter(([a]) => a).map(([a, b]) => `<div><dt>${escape(a)}</dt>${b ? `<dd>${escape(b)}</dd>` : ''}</div>`).join('');
+  mountPlace(dialog, slot, api, errorText);
   const rating = ratingLink(slot.Rating);
   if (rating) dialog.querySelector('dl').insertAdjacentHTML('beforeend',
     `<div><dt>${text('settings.ratings')}</dt><dd>${rating}</dd></div>`);
@@ -1033,10 +1060,11 @@ function telegramSettings({ telegramID, telegramEnabled, canLink }) {
 function subscriptions({ id, channel, instance, enabled }) {
   const events = ['slots_found', 'confirmed', 'confirmed_watch_kept', 'unknown', 'day', 'two_hours', 'reconnect_required'];
   return `<fieldset>
-    <legend>${channel === 'telegram' ? 'Telegram' : escape(channel)} · ${escape(instance)} · #${escape(id)}</legend>
+    <legend>${escape(channelName(channel))}${['configured', 'browser'].includes(instance) ? '' : ' · ' + escape(instance)} · #${escape(id)}</legend>
     ${events.filter(kind => typeof enabled[kind] === 'boolean').map(kind =>
       `<label class="option"><input type="checkbox" id="channel-${escape(id)}-${kind}" data-id="${escape(id)}" value="${kind}"
         ${enabled[kind] ? 'checked' : ''}>${text('channels.' + kind)}</label>`).join('')}
+    ${['configured', 'browser'].includes(instance) ? `<button type="button" class="flat danger" data-disconnect="${Number(id)}">${text('channels.disconnect')}</button>` : ''}
   </fieldset>`;
 }
 
@@ -1062,7 +1090,7 @@ function mountChannels(panel, id) {
     }
   };
 
-  async function request(action, payload, toggle) {
+  async function request(action, payload, toggle, saved) {
     if (!current() || refresh.disabled) return;
     clearLinkProof();
     refresh.disabled = true;
@@ -1070,7 +1098,8 @@ function mountChannels(panel, id) {
     error.textContent = '';
     try {
       if (action) {
-        await api(action, payload);
+        const result = await api(action, payload);
+        await saved?.(result);
         if (!current()) return;
         // A failed refresh must not offer a stale unlink or undo a saved choice.
         if (toggle) toggle.defaultChecked = payload.enabled;
@@ -1083,6 +1112,7 @@ function mountChannels(panel, id) {
       routes.innerHTML = telegramSettings(data) + (destinations.length ?
         `<p class="muted">${text('channels.auto')}</p>` + destinations.map(subscriptions).join('') :
         `<p class="muted">${text('channels.empty')}</p>`);
+      mountNotifications(routes, data, (action, payload, saved) => request(action, payload, null, saved), error);
       const form = routes.querySelector('form');
       if (form) form.onsubmit = event => {
         event.preventDefault();
@@ -1263,6 +1293,11 @@ async function editor(watch, focusPicks = false) {
   const city = watch ? { ID: watch.CityID, Name: watch.CityName } : preferredCity(options) ?? {};
   let service = watch ? { ID: watch.ServiceID, Name: watch.ServiceName } : null;
   let doctor = watch?.DoctorID ?? 0;
+  let favorites = new Set(watch?.DoctorRules?.Favorites);
+  let excluded = new Set(watch?.DoctorRules?.Excluded);
+  let onlyFavorites = Boolean(watch?.DoctorRules?.OnlyFavorites);
+  const doctorNames = new Map();
+  const ruleSummary = () => doctorLists(favorites, excluded, onlyFavorites, doctorNames);
   let facilities = new Set(watch?.FacilityIDs);
   const existingHours = new Map((watch?.TimeWindows ?? []).map((window) => [window.weekday, window]));
   const presetDays = ['14', '30', '90'];
@@ -1315,8 +1350,7 @@ async function editor(watch, focusPicks = false) {
     <section class="step" data-step="3" hidden>
       <h2 tabindex="-1" id="summary-heading">${text('editor.summary')}</h2>
       <dl id="summary" class="summary"></dl>
-      ${state.Booking ? `<label class="option"><input type="checkbox" name="autoBook" aria-describedby="auto-book-note">${text('watches.autobook_enable')}</label>
-        <p class="muted" id="auto-book-note">${text('watches.autobook_note')}</p>` : ''}
+      ${state.Booking ? `<p class="muted">${text('watches.autobook_after_save')}</p>` : ''}
       <div class="advanced" id="advanced" hidden>
         <div class="stack">
           <button type="button" class="secondary" id="providers">${text('editor.choose_providers')}</button>
@@ -1357,7 +1391,7 @@ async function editor(watch, focusPicks = false) {
 
   function providerSummary() {
     const select = providerOptions.querySelector('select');
-    const doctorName = !doctor ? t('editor.any_doctor')
+    const doctorName = !doctor ? ruleSummary() || t('editor.any_doctor')
       : select ? select.selectedOptions[0]?.textContent : watch?.DoctorName;
     const boxes = [...providerOptions.querySelectorAll('[data-facility]:checked')];
     const clinics = !facilities.size ? t('editor.all_clinics')
@@ -1398,8 +1432,8 @@ async function editor(watch, focusPicks = false) {
     picked.textContent = service ? t('editor.selected_service', { service: service.Name }) : t('editor.choose_service');
     picked.dataset.set = String(Boolean(service));
     providers.disabled = !service;
-    if (service && (doctor || facilities.size) && !providerOptions.querySelector('select')) {
-      providerOptions.textContent = [watch?.DoctorName, ...(watch?.FacilityNames ?? [])].filter(Boolean).join(' · ');
+    if (service && (doctor || favorites.size || excluded.size || facilities.size) && !providerOptions.querySelector('select')) {
+      providerOptions.textContent = [ruleSummary(), watch?.DoctorName, ...(watch?.FacilityNames ?? [])].filter(Boolean).join(' · ');
     }
     for (const button of quickPicks?.querySelectorAll('[data-service]') ?? []) {
       button.setAttribute('aria-pressed', String(Number(button.dataset.service) === service?.ID));
@@ -1408,6 +1442,10 @@ async function editor(watch, focusPicks = false) {
   }
   function resetProviders() {
     doctor = 0;
+    favorites.clear();
+    excluded.clear();
+    doctorNames.clear();
+    onlyFavorites = false;
     facilities = new Set();
     providerOptions.replaceChildren();
   }
@@ -1548,6 +1586,13 @@ async function editor(watch, focusPicks = false) {
         ${option(0, t('editor.any_doctor'))}${(Doctors ?? []).map((person) => option(person.ID, [person.AcademicTitle, person.FirstName, person.LastName].filter(Boolean).join(' '))).join('')}
         </select></label>
         <div data-rating aria-live="polite" hidden></div>
+        <div class="doctor-lists" data-list>
+          <div class="doctor-actions"><button type="button" class="secondary" data-favorite>☆ ${text('doctor.favorite')}</button>
+            <button type="button" class="secondary" data-exclude>${text('doctor.exclude')}</button></div>
+          <p class="muted">${text('doctor.hint')}</p>
+          <div class="chips" data-selected></div>
+          <label class="option"><input type="checkbox" data-only>${text('doctor.only')}</label>
+        </div>
         <div><p class="muted">${text('editor.facilities_hint')}</p>
         <div class="options">${(Facilities ?? []).map(({ ID, Name, Address }) => `<label class="option">
           <input type="checkbox" data-facility="${ID}" data-name="${escape(Name)}" ${facilities.has(ID) ? 'checked' : ''}><span>${escape(Name)}${Address ? `<br><span class="muted">${escape(Address)}</span>` : ''}</span></label>`).join('')}</div></div>`;
@@ -1566,10 +1611,52 @@ async function editor(watch, focusPicks = false) {
         rating.innerHTML = ratingLink(result?.Rating);
         rating.hidden = !rating.firstChild;
       }
+      for (const opt of fields.doctor.options) doctorNames.set(Number(opt.value), opt.textContent);
+      const favorite = providerOptions.querySelector('[data-favorite]');
+      const exclude = providerOptions.querySelector('[data-exclude]');
+      const only = providerOptions.querySelector('[data-only]');
+      const selected = providerOptions.querySelector('[data-selected]');
+      function renderRules() {
+        fields.doctor.value = doctor;
+        if (!favorites.size) onlyFavorites = false;
+        only.checked = onlyFavorites;
+        only.disabled = !favorites.size;
+        selected.replaceChildren();
+        for (const set of [favorites, excluded]) {
+          for (const id of set) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'chip';
+            button.textContent = (set === favorites ? '★ ' : '− ') + (doctorNames.get(id) || '#' + id) + ' ×';
+            button.setAttribute('aria-label', t('doctor.remove') + ' ' + button.textContent);
+            button.onclick = () => { set.delete(id); renderRules(); };
+            selected.append(button);
+          }
+        }
+        // A selected individual cannot silently override an existing list.
+        fields.doctor.setCustomValidity(doctor && (favorites.size || excluded.size) ? t('doctor.conflict') : '');
+        favorite.disabled = exclude.disabled = !doctor ||
+          (favorites.size + excluded.size >= 100 && !favorites.has(doctor) && !excluded.has(doctor));
+        summarize();
+      }
+      function addToList(target) {
+        favorites.delete(doctor);
+        excluded.delete(doctor);
+        target.add(doctor);
+        doctor = 0;
+        void showRating(doctor);
+        renderRules();
+        fields.doctor.focus();
+      }
+      favorite.onclick = () => addToList(favorites);
+      exclude.onclick = () => addToList(excluded);
+      only.onchange = () => { onlyFavorites = only.checked; renderRules(); };
       fields.doctor.onchange = () => {
         doctor = Number(fields.doctor.value);
         void showRating(doctor);
+        renderRules();
       };
+      renderRules();
       void showRating(doctor);
       for (const checkbox of providerOptions.querySelectorAll('[data-facility]')) {
         checkbox.onchange = () => {
@@ -1728,20 +1815,9 @@ async function editor(watch, focusPicks = false) {
       form.inert = true;
       try {
         const saved = await api('watch', { ID: watch?.ID ?? 0, ConfigVersion: watch?.ConfigVersion ?? 0, ReturnVersion: true, CityID: Number(fields.city.value), ServiceID: service.ID, DoctorID: doctor,
+          DoctorRules: { Favorites: [...favorites], Excluded: [...excluded], OnlyFavorites: onlyFavorites },
           FacilityIDs: [...facilities], DateFrom: range ? fields.from.value : '', DateTo: range ? fields.to.value : '',
           NextDays: range ? 0 : Number(fields.days.value), TimeWindows: windows, CheckMinutes: Number(fields.minutes.value) });
-        if (fields.autoBook?.checked) {
-          try {
-            await api('autobook', { ID: saved.ID, ConfigVersion: saved.ConfigVersion, Enabled: true });
-          } catch (failure) {
-            // The search was already saved. Avoid creating a duplicate if the
-            // separate consent request lost a race or the response was lost.
-            selectWatch(saved.ID);
-            await switchTab('searches');
-            flash(errorText(failure));
-            return;
-          }
-        }
         selectWatch(saved.ID);
       } catch (failure) {
         return recoverConflict(failure);
@@ -1861,6 +1937,41 @@ function endWebTab() {
   location.replace('/app?session=changed');
 }
 
+function codeLogin() {
+  topbar.hidden = true;
+  show('Luxmed Watcher', `<form id="code-login" class="card stack" method="post">
+    <p>${text('web.code_hint')}</p>
+    <code>docker compose exec luxmed-watcher luxmed-watcher ctl code</code>
+    <label class="field">${text('web.code')}
+      <input type="password" name="code" autocomplete="one-time-code" maxlength="128" required>
+    </label>
+    <p role="alert" class="error" hidden></p>
+    <button class="primary" type="submit">${escape(webText('sign_in'))}</button>
+  </form>`, true, 'login');
+  const form = main.querySelector('#code-login');
+  const error = form.querySelector('[role="alert"]');
+  const button = form.querySelector('button');
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (button.disabled) return;
+    button.disabled = true;
+    error.hidden = true;
+    try {
+      const response = await fetch('/api/dashboard/web/login', {
+        method: 'POST', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(10_000),
+        body: form.elements.code.value.trim(),
+      });
+      if (response.status === 204) return location.reload();
+      error.textContent = t(response.status === 401 ? 'web.code_invalid' : 'error.unavailable');
+    } catch {
+      error.textContent = t('error.unavailable');
+    }
+    error.hidden = false;
+    button.disabled = false;
+    form.elements.code.select();
+  };
+}
+
 function webLogin(denied = false) {
   topbar.hidden = true;
   show('Luxmed Watcher', `<div class="card stack">
@@ -1883,6 +1994,7 @@ async function startWebSession() {
     });
     if (response.status === 401) {
       if (webBinding) endWebTab();
+      else if (response.headers.get('X-Watcher-Login') === 'code') codeLogin();
       else webLogin();
       return false;
     }

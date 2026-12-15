@@ -23,7 +23,7 @@ func (db *DB) ListAvailableSlots(ctx context.Context, userID int64, w store.Slot
 		return "$" + strconv.Itoa(len(args))
 	}
 	dt := db.dateTimeSQL("date_time")
-	filter := db.availableScheduleFilter()
+	filter := db.availableHistoryFilter()
 	if !w.From.IsZero() {
 		filter += " AND " + dt + ">=" + db.dateTimeSQL(bind(w.From.UTC()))
 	}

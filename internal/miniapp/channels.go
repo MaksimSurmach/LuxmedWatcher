@@ -1,6 +1,8 @@
 package miniapp
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -12,6 +14,14 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
 )
 
+// Notifications exposes only operator-verified channels and the public push key.
+type Notifications struct {
+	PublicKey  string
+	Available  func(webauth.Identity) []string
+	Connect    func(context.Context, int64, webauth.Identity, string, json.RawMessage) (int64, error)
+	Disconnect func(context.Context, int64, int64) error
+}
+
 type channelView struct {
 	ID       int64           `json:"id"`
 	Channel  string          `json:"channel"`
@@ -20,7 +30,7 @@ type channelView struct {
 }
 
 func (d *dashboard) channelRoutes(mux *http.ServeMux) {
-	for _, name := range []string{"channels", "link-telegram", "unlink-telegram", "subscription"} {
+	for _, name := range []string{"channels", "link-telegram", "unlink-telegram", "subscription", "connect-notification", "disconnect-notification"} {
 		mux.HandleFunc("POST "+dashboardPrefix+name, d.authorizeWeb(func(w http.ResponseWriter, r *http.Request, u domain.User) {
 			identity, ok := r.Context().Value(webIdentityKey{}).(webauth.Identity)
 			if !ok || d.cfg.IsPrimary == nil {
@@ -38,24 +48,45 @@ func (d *dashboard) channelRoutes(mux *http.ServeMux) {
 				dashboardResult(w, nil, err)
 				return
 			}
-			d.channelAction(w, r, name, session, primary)
+			d.channelAction(w, r, name, session, primary, u.ID, identity)
 		}))
 	}
 }
 
-func (d *dashboard) channelAction(w http.ResponseWriter, r *http.Request, name string, s *watcher.Session, primary bool) {
+func (d *dashboard) channelAction(w http.ResponseWriter, r *http.Request, name string, s *watcher.Session, primary bool, userID int64, identity webauth.Identity) {
 	ctx := r.Context()
 	var input struct {
-		TelegramID string
-		ID         int64
-		Kind       string
-		Enabled    *bool
+		Channel      string
+		Subscription json.RawMessage
+		TelegramID   string
+		ID           int64
+		Kind         string
+		Enabled      *bool
 	}
 	if !decodeDashboard(w, r, &input) {
 		return
 	}
 	var err error
+	notifications := d.cfg.Notifications
+	telegramEnabled := d.cfg.BotID > 0 && (d.cfg.TelegramEnabled == nil || d.cfg.TelegramEnabled())
 	switch name {
+	case "connect-notification":
+		if notifications.Connect == nil {
+			dashboardResult(w, nil, watches.ErrForbidden)
+			return
+		}
+		id, e := notifications.Connect(ctx, userID, identity, input.Channel, input.Subscription)
+		if errors.Is(e, delivery.ErrInvalidDestination) {
+			e = watches.ErrInvalid
+		}
+		dashboardResult(w, map[string]int64{"id": id}, e)
+		return
+	case "disconnect-notification":
+		if notifications.Disconnect == nil || input.ID <= 0 {
+			err = watches.ErrInvalid
+		} else {
+			err = notifications.Disconnect(ctx, userID, input.ID)
+		}
 	case "channels":
 		id, e := s.LinkedTelegram(ctx)
 		if e != nil {
@@ -75,7 +106,11 @@ func (d *dashboard) channelAction(w http.ResponseWriter, r *http.Request, name s
 		for _, row := range rows {
 			views = append(views, channelView{row.ID, row.Channel, row.Instance, row.Enabled})
 		}
-		reply(w, http.StatusOK, map[string]any{"canLink": primary, "telegramEnabled": d.cfg.BotID > 0, "telegramID": telegram, "destinations": views})
+		var available []string
+		if notifications.Available != nil {
+			available = notifications.Available(identity)
+		}
+		reply(w, http.StatusOK, map[string]any{"available": available, "pushKey": notifications.PublicKey, "canLink": primary, "telegramEnabled": telegramEnabled, "telegramID": telegram, "destinations": views})
 		return
 	case "link-telegram", "unlink-telegram":
 		id, valid := canonicalPositive(input.TelegramID, maxTelegramID)
@@ -84,7 +119,7 @@ func (d *dashboard) channelAction(w http.ResponseWriter, r *http.Request, name s
 			return
 		}
 		if name == "link-telegram" {
-			if d.cfg.BotID == 0 || d.cfg.AdminTelegramIDs[id] {
+			if !telegramEnabled || d.cfg.AdminTelegramIDs[id] {
 				reply(w, http.StatusForbidden, nil)
 				return
 			}

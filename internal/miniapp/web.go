@@ -28,7 +28,7 @@ type WebAuthenticator interface {
 var ErrUnknownIdentity = errors.New("unknown web identity")
 
 // webCookies are the only cookies the gateway forwards to the dashboard API.
-var webCookies = []string{webauth.SessionCookie, "__Host-luxmed_oidc"}
+var webCookies = []string{webauth.SessionCookie, "__Host-luxmed_oidc", webauth.LocalCookie, webauth.SecureLocalCookie}
 
 type webIdentityKey struct{}
 
@@ -63,11 +63,15 @@ func (d *dashboard) webRoutes(mux *http.ServeMux) {
 	if !d.webEnabled() {
 		return
 	}
-	mux.HandleFunc("GET "+dashboardPrefix+"web/login", d.cfg.WebAuth.Login)
+	if _, local := d.cfg.WebAuth.(*webauth.Local); local {
+		mux.HandleFunc("POST "+dashboardPrefix+"web/login", d.cfg.WebAuth.Login)
+	} else {
+		mux.HandleFunc("GET "+dashboardPrefix+"web/login", d.cfg.WebAuth.Login)
+		mux.HandleFunc("GET "+dashboardPrefix+"web/callback", d.cfg.WebAuth.Callback)
+	}
 	if d.cfg.Engine != nil {
 		d.channelRoutes(mux)
 	}
-	mux.HandleFunc("GET "+dashboardPrefix+"web/callback", d.cfg.WebAuth.Callback)
 	mux.HandleFunc("POST "+dashboardPrefix+"web/logout", d.webHandler(webLogout, nil))
 	mux.HandleFunc("POST "+dashboardPrefix+"web/session", d.webHandler(webBootstrap, nil))
 }
@@ -114,7 +118,11 @@ func (d *dashboard) resolveWeb(r *http.Request, mode webMode) (webLogin, int) {
 	if !d.usesWebSession(r) || !sameOrigin(r, d.cfg.Origin) {
 		return webLogin{}, http.StatusUnauthorized
 	}
-	cookie, err := r.Cookie(webauth.SessionCookie)
+	name := webauth.SessionCookie
+	if local, ok := d.cfg.WebAuth.(*webauth.Local); ok {
+		name = local.CookieName()
+	}
+	cookie, err := r.Cookie(name)
 	if err != nil || cookie.Value == "" {
 		return webLogin{}, http.StatusUnauthorized
 	}
@@ -136,7 +144,7 @@ func (d *dashboard) resolveWeb(r *http.Request, mode webMode) (webLogin, int) {
 		return webLogin{}, http.StatusUnauthorized
 	}
 	login := webLogin{user, identity, binding}
-	if mode != webLogout && (userID <= 0 || profile <= 0 || d.browsers[profile] == nil) {
+	if mode != webLogout && (userID <= 0 || profile <= 0 || !d.cfg.BrowserOff && d.browsers[profile] == nil) {
 		return login, http.StatusForbidden
 	}
 	return login, http.StatusOK
@@ -146,6 +154,9 @@ func (d *dashboard) webHandler(mode webMode, action dashboardAction) http.Handle
 	return func(w http.ResponseWriter, r *http.Request) {
 		login, status := d.resolveWeb(r, mode)
 		if status != http.StatusOK {
+			if _, local := d.cfg.WebAuth.(*webauth.Local); local && mode == webBootstrap {
+				w.Header().Set("X-Watcher-Login", "code")
+			}
 			if mode == webBootstrap && status == http.StatusForbidden {
 				reply(w, status, map[string]string{"binding": login.binding})
 			} else {

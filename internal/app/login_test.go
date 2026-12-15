@@ -28,7 +28,7 @@ func TestLocalProfilesNeedNoWorker(t *testing.T) {
 	if err := cfg.configureBrowser(); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.ProfileDir != dir || len(cfg.BrowserRoutes) != 2 || cfg.BrowserWorkerKey != "" {
+	if cfg.ProfileDir != dir || len(cfg.BrowserRoutes) != 3 || cfg.BrowserWorkerKey != "" {
 		t.Fatal("missing local profile routes")
 	}
 	for _, route := range cfg.BrowserRoutes {

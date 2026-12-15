@@ -278,6 +278,16 @@ func requestWith(c *http.Cookie) *http.Request {
 	return req
 }
 
+func TestDisablingWebInvalidatesPendingSignIn(t *testing.T) {
+	f := newFakeIdP(t)
+	s := f.service(t, nil)
+	state, cookie := f.login(t, s)
+	s.RevokeAll()
+	if res := callback(s, okQuery(state), cookie); res.StatusCode != http.StatusBadRequest || findCookie(res, SessionCookie) != nil {
+		t.Fatalf("pre-disable login survived, status %d", res.StatusCode)
+	}
+}
+
 func TestHappyPath(t *testing.T) {
 	for _, tc := range []struct {
 		name string

@@ -98,6 +98,7 @@ CREATE TABLE IF NOT EXISTS watches (
 	doctor_id INTEGER,
 	doctor_name TEXT NOT NULL DEFAULT '',
 	doctor_mode TEXT NOT NULL,
+	doctor_rules TEXT NOT NULL DEFAULT '{}',
 	facility_mode TEXT NOT NULL,
 	facility_ids TEXT NOT NULL DEFAULT '[]',
 	facility_names TEXT NOT NULL DEFAULT '[]',

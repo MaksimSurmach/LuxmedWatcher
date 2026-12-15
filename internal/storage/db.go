@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -304,8 +305,8 @@ func (db *DB) CreateWatch(ctx context.Context, watch domain.Watch) (int64, error
 		INSERT INTO watches (
 			name, city_id, city_name, service_id, service_name, doctor_id, doctor_name, doctor_mode,
 			facility_mode, facility_ids, facility_names, date_from, date_to, next_days, time_windows,
-			check_interval_seconds, user_id, status, created_at, updated_at, auto_book
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $19, $20)
+			check_interval_seconds, doctor_rules, user_id, status, created_at, updated_at, auto_book
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $20, $21)
 		RETURNING id
 	`, append(watchParameters(watch), watch.UserID, domain.WatchStatusActive, now, watch.AutoBook)...).Scan(&id)
 	return id, err
@@ -328,11 +329,11 @@ func (db *DB) UpdateWatch(ctx context.Context, watch domain.Watch) error {
 	res, err := tx.ExecContext(ctx, `
 		UPDATE watches SET name=$1, city_id=$2, city_name=$3, service_id=$4, service_name=$5, doctor_id=$6,
 			doctor_name=$7, doctor_mode=$8, facility_mode=$9, facility_ids=$10, facility_names=$11, date_from=$12,
-			date_to=$13, next_days=$14, time_windows=$15, check_interval_seconds=$16, updated_at=$17,
+			date_to=$13, next_days=$14, time_windows=$15, check_interval_seconds=$16, doctor_rules=$17, updated_at=$18,
 			last_checked_at=NULL, last_success_at=NULL, auto_book=FALSE, config_version=config_version+1,
-			last_error=CASE WHEN `+watchSignInError+` AND NOT `+hasAccountTermsRequirement("$19")+`
+			last_error=CASE WHEN `+watchSignInError+` AND NOT `+hasAccountTermsRequirement("$20")+`
 				THEN last_error ELSE '' END
-		WHERE id=$18 AND user_id=$19 AND status <> $20 AND config_version=$21
+		WHERE id=$19 AND user_id=$20 AND status <> $21 AND config_version=$22
 	`, append(watchParameters(watch), time.Now().UTC(), watch.ID, watch.UserID, domain.WatchStatusDeleted, watch.ConfigVersion)...)
 	if err = requireOneRow(res, err); err != nil {
 		return watchWriteError(err)
@@ -353,9 +354,10 @@ func watchParameters(watch domain.Watch) []any {
 	facilityIDs, _ := json.Marshal(watch.FacilityIDs)
 	facilityNames, _ := json.Marshal(watch.FacilityNames)
 	timeWindows, _ := json.Marshal(watch.TimeWindows)
+	doctorRules, _ := json.Marshal(watch.DoctorRules)
 	return []any{watch.Name, watch.CityID, watch.CityName, watch.ServiceID, watch.ServiceName,
 		watch.DoctorID, watch.DoctorName, watch.DoctorMode, watch.FacilityMode, string(facilityIDs), string(facilityNames),
-		watch.DateFrom, watch.DateTo, watch.NextDays, string(timeWindows), watch.CheckIntervalSeconds}
+		watch.DateFrom, watch.DateTo, watch.NextDays, string(timeWindows), watch.CheckIntervalSeconds, string(doctorRules)}
 }
 
 func (db *DB) WatchesByUser(ctx context.Context, userID int64) ([]domain.Watch, error) {
@@ -639,10 +641,13 @@ func (db *DB) RecentHistory(ctx context.Context, userID int64, limit, offset int
 	return db.WatchHistory(ctx, userID, 0, limit, offset)
 }
 
-// Only running watches can confirm availability. Overlapping searches can observe the same slot.
+// Match the original slot ID for legacy fingerprints and the current
+// fingerprint for overlapping watches. Every booking outcome blocks the slot.
 func (db *DB) availableHistoryFilter() string {
 	return `watch_id IN (SELECT id FROM watches WHERE user_id=$1 AND status='active')
-		AND status NOT IN ('expired','hidden') AND ` + db.dateTimeSQL("date_time") + " > " + db.dateTimeSQL("$2")
+		AND status NOT IN ('expired','hidden') AND ` + db.dateTimeSQL("date_time") + " > " + db.dateTimeSQL("$2") + `
+		AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.user_id=$1
+			AND (b.slot_id=appointment_history.id OR b.fingerprint=appointment_history.fingerprint))`
 }
 
 func (db *DB) AvailableHistoryCount(ctx context.Context, userID int64, asOf time.Time) (int, error) {
@@ -673,7 +678,7 @@ func (db *DB) AvailableHistoryIndex(ctx context.Context, userID int64, asOf time
 	return slots, rows.Err()
 }
 
-// HistoryByIDs loads current slot data in the requested order, omitting hidden or removed slots.
+// HistoryByIDs loads current slot data in the requested order, omitting hidden, booked or removed slots.
 func (db *DB) HistoryByIDs(ctx context.Context, userID int64, asOf time.Time, ids []int64) ([]domain.AppointmentHistory, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -723,8 +728,7 @@ type NotificationOptionsCursor = model.NotificationOptionsCursor
 // A message ID is local to one Telegram chat. Recheck the current identity
 // and original destination, including when a delayed callback hides a slot.
 func (db *DB) telegramOptionFilter(owner model.User, watchID, messageID int64, now time.Time) (string, []any) {
-	filter := `watch_id=$2 AND status NOT IN ('hidden','expired')
-   AND ` + db.dateTimeSQL("date_time") + ` > ` + db.dateTimeSQL("$3") + `
+	filter := db.availableHistoryFilter() + ` AND watch_id=$3
    AND EXISTS (
     SELECT 1 FROM notification_history n
     JOIN watches w ON w.id=n.watch_id AND w.config_version=n.config_version AND w.status='active'
@@ -733,12 +737,11 @@ func (db *DB) telegramOptionFilter(owner model.User, watchID, messageID int64, n
     JOIN user_identities i ON i.user_id=d.user_id AND i.issuer=d.channel AND i.subject=d.address
     WHERE u.id=$1 AND u.status='active' AND u.role<>'' AND d.channel='telegram'
      AND d.instance='default' AND d.enabled AND i.revoked_at IS NULL
-     AND n.watch_id=$2 AND n.appointment_fingerprint=appointment_history.fingerprint
+     AND n.watch_id=$3 AND n.appointment_fingerprint=appointment_history.fingerprint
      AND n.appointment_history_id=appointment_history.id AND n.message_id=$4 AND n.status='sent'
      AND d.address=$5 AND i.subject=$6 AND u.credential_revision=$7
-     AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.user_id=$1 AND b.fingerprint=n.appointment_fingerprint)
    )`
-	return filter, []any{owner.ID, watchID, now.UTC(), messageID, strconv.FormatInt(owner.TelegramChatID, 10),
+	return filter, []any{owner.ID, now.UTC(), watchID, messageID, strconv.FormatInt(owner.TelegramChatID, 10),
 		strconv.FormatInt(owner.TelegramUserID, 10), owner.CredentialRevision}
 }
 
@@ -1324,7 +1327,7 @@ func scanUser(row scanner) (domain.User, error) {
 func watchSelect() string {
 	return `SELECT id, user_id, name, status, city_id, city_name, service_id, service_name, doctor_id, doctor_name, doctor_mode,
 		facility_mode, facility_ids, facility_names, date_from, date_to, next_days, time_windows,
-		check_interval_seconds, last_checked_at, last_success_at, last_error, created_at, updated_at, auto_book, config_version FROM watches`
+		check_interval_seconds, last_checked_at, last_success_at, last_error, created_at, updated_at, auto_book, config_version, doctor_rules FROM watches`
 }
 
 var errStoredFilters = model.ErrWatchFilters
@@ -1359,15 +1362,15 @@ func scanWatches(rows *sql.Rows, limit int, owned bool) ([]domain.Watch, error) 
 // identity and display fields: paused, disarmed and without any search filter.
 func scanWatch(row scanner) (domain.Watch, error) {
 	var watch domain.Watch
-	var facilityIDs, facilityNames, timeWindows string
+	var facilityIDs, facilityNames, timeWindows, doctorRules string
 	err := row.Scan(&watch.ID, &watch.UserID, &watch.Name, &watch.Status, &watch.CityID, &watch.CityName, &watch.ServiceID, &watch.ServiceName,
 		&watch.DoctorID, &watch.DoctorName, &watch.DoctorMode, &watch.FacilityMode, &facilityIDs, &facilityNames, &watch.DateFrom, &watch.DateTo, &watch.NextDays,
-		&timeWindows, &watch.CheckIntervalSeconds, &watch.LastCheckedAt, &watch.LastSuccessAt, &watch.LastError, &watch.CreatedAt, &watch.UpdatedAt, &watch.AutoBook, &watch.ConfigVersion)
+		&timeWindows, &watch.CheckIntervalSeconds, &watch.LastCheckedAt, &watch.LastSuccessAt, &watch.LastError, &watch.CreatedAt, &watch.UpdatedAt, &watch.AutoBook, &watch.ConfigVersion, &doctorRules)
 	if err != nil {
 		return domain.Watch{}, err
 	}
 	// A partial decode could broaden a search with automatic booking enabled.
-	if decodeWatchFilters(&watch, facilityIDs, facilityNames, timeWindows) != nil {
+	if decodeWatchFilters(&watch, facilityIDs, facilityNames, timeWindows, doctorRules) != nil {
 		status := domain.WatchStatusPaused
 		if watch.Status == domain.WatchStatusDeleted {
 			status = watch.Status
@@ -1382,7 +1385,14 @@ func scanWatch(row scanner) (domain.Watch, error) {
 	return watch, nil
 }
 
-func decodeWatchFilters(watch *domain.Watch, facilityIDs, facilityNames, timeWindows string) error {
+func decodeWatchFilters(watch *domain.Watch, facilityIDs, facilityNames, timeWindows, doctorRules string) error {
+	var rules *model.DoctorRules
+	decoder := json.NewDecoder(strings.NewReader(doctorRules))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&rules) != nil || decoder.Decode(new(any)) != io.EOF || rules == nil || !rules.Valid(watch.DoctorID) {
+		return errStoredFilters
+	}
+	watch.DoctorRules = *rules
 	return errors.Join(json.Unmarshal([]byte(facilityIDs), &watch.FacilityIDs),
 		json.Unmarshal([]byte(facilityNames), &watch.FacilityNames),
 		json.Unmarshal([]byte(timeWindows), &watch.TimeWindows))
@@ -1394,7 +1404,7 @@ func decodeWatchFilters(watch *domain.Watch, facilityIDs, facilityNames, timeWin
 // and invalidates their results. Only the owner's delete or an edit that
 // rewrites the filters clears the marker.
 func quarantineUnreadableWatches(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, `SELECT id, facility_ids, facility_names, time_windows FROM watches
+	rows, err := tx.QueryContext(ctx, `SELECT id, facility_ids, facility_names, time_windows, doctor_rules, doctor_id FROM watches
 		WHERE status <> $1 AND (status <> $2 OR auto_book OR last_error <> $3)`,
 		domain.WatchStatusDeleted, domain.WatchStatusPaused, model.WatchErrorInvalidFilters)
 	if err != nil {
@@ -1403,12 +1413,13 @@ func quarantineUnreadableWatches(ctx context.Context, tx *sql.Tx) error {
 	var ids []int64
 	for rows.Next() {
 		var id int64
-		var facilityIDs, facilityNames, timeWindows string
-		if err := rows.Scan(&id, &facilityIDs, &facilityNames, &timeWindows); err != nil {
+		var facilityIDs, facilityNames, timeWindows, doctorRules string
+		var watch domain.Watch
+		if err := rows.Scan(&id, &facilityIDs, &facilityNames, &timeWindows, &doctorRules, &watch.DoctorID); err != nil {
 			rows.Close()
 			return err
 		}
-		if decodeWatchFilters(&domain.Watch{}, facilityIDs, facilityNames, timeWindows) != nil {
+		if decodeWatchFilters(&watch, facilityIDs, facilityNames, timeWindows, doctorRules) != nil {
 			ids = append(ids, id)
 		}
 	}

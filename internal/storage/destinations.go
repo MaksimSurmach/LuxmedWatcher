@@ -24,16 +24,16 @@ var routePart = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,62}$`)
 // Re-registering the same address is idempotent and preserves previous opt-outs.
 // A revoked address may only be re-verified by its original owner.
 func (db *DB) RegisterDestination(ctx context.Context, userID int64, route delivery.Route, address string) (int64, error) {
-	return db.registerDestination(ctx, userID, route, address, route.Channel, address, false)
+	return db.registerDestination(ctx, userID, route, address, route.Channel, address, false, "")
 }
 
 // RegisterLinkedDestination binds a separately verified address to a login
 // even when the channel or recipient differs from its issuer or subject.
 func (db *DB) RegisterLinkedDestination(ctx context.Context, userID int64, route delivery.Route, address, issuer, subject string) (int64, error) {
-	return db.registerDestination(ctx, userID, route, address, issuer, subject, true)
+	return db.registerDestination(ctx, userID, route, address, issuer, subject, true, "")
 }
 
-func (db *DB) registerDestination(ctx context.Context, userID int64, route delivery.Route, address, issuer, subject string, requireIdentity bool) (int64, error) {
+func (db *DB) registerDestination(ctx context.Context, userID int64, route delivery.Route, address, issuer, subject string, requireIdentity bool, pushSubscription string) (int64, error) {
 	if route.Channel == "telegram" || route.Channel == "webhook" || !routePart.MatchString(route.Channel) || !routePart.MatchString(route.Instance) ||
 		address == "" || len(address) > 1024 || !utf8.ValidString(address) || strings.TrimSpace(address) != address || strings.IndexFunc(address, unicode.IsControl) >= 0 {
 		return 0, delivery.ErrInvalidDestination
@@ -77,6 +77,12 @@ func (db *DB) registerDestination(ctx context.Context, userID int64, route deliv
  RETURNING id`, userID, route.Channel, route.Instance, address, time.Now().UTC(), linkedIssuer, linkedSubject).Scan(&id)
 	if err != nil {
 		return 0, err
+	}
+	if pushSubscription != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO browser_push(destination_id,subscription) VALUES($1,$2)
+         ON CONFLICT(destination_id) DO UPDATE SET subscription=excluded.subscription`, id, pushSubscription); err != nil {
+			return 0, err
+		}
 	}
 	return id, tx.Commit()
 }

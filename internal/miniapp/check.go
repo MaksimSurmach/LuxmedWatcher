@@ -6,13 +6,11 @@ import (
 	"time"
 
 	"github.com/maksimsurmach/luxmed-watcher/internal/domain"
-	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/portal"
 	"github.com/maksimsurmach/luxmed-watcher/watcher/watches"
 )
 
-// check uses the normal account cooldown. The dashboard deadline is shorter
-// than the minimum booking budget, so this request only checks availability.
+// ManualCheck refreshes availability under the normal account cooldown.
 // An armed search remains armed for its next scheduled check.
 func (d *dashboard) check(w http.ResponseWriter, r *http.Request, user domain.User) {
 	var input struct{ ID, ConfigVersion int64 }
@@ -27,7 +25,7 @@ func (d *dashboard) check(w http.ResponseWriter, r *http.Request, user domain.Us
 	case input.ConfigVersion <= 0:
 		dashboardResult(w, nil, watches.ErrVersionRequired)
 		return
-	case input.ConfigVersion != watch.ConfigVersion || watch.Status != domain.WatchStatusActive || !model.SearchWindowOpen(watch, time.Now()):
+	case input.ConfigVersion != watch.ConfigVersion || !watch.CanCheck(time.Now()):
 		dashboardResult(w, nil, watches.ErrStale)
 		return
 	}

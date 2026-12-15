@@ -2,6 +2,7 @@ package miniapp
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -24,7 +25,7 @@ func (a *app) public(web, vendor fs.FS) http.Handler {
 	mux.HandleFunc("GET /mini", dashboard)
 	for _, file := range []string{
 		"theme.js", "loading.css", "watcher-ticket.svg", "boot.js", "app.js", "style.css", "dashboard.js", "dashboard.css", "language.js", "screencast.js",
-		"features/schedule.js", "features/schedule-model.js", "features/schedule.css",
+		"features/channels.js", "watcher-push.js", "features/place.js", "features/schedule.js", "features/schedule-model.js", "features/schedule.css",
 		"fonts/azeret-mono-latin.woff2", "fonts/azeret-mono-latin-ext.woff2", "fonts/OFL.txt",
 	} {
 		mux.HandleFunc("GET /"+file, func(w http.ResponseWriter, r *http.Request) {
@@ -54,6 +55,24 @@ func (a *app) public(web, vendor fs.FS) http.Handler {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		socketOrigin := "wss:" + strings.TrimPrefix(a.config.Origin, "https:")
+		if host, local := strings.CutPrefix(a.config.Origin, "http://"); local {
+			if !strings.EqualFold(host, r.Host) {
+				http.NotFound(w, r)
+				return
+			}
+			socketOrigin = "ws://" + host
+		}
+		if a.config.Lifetime != nil {
+			lifetime := a.requestLifetime(r)
+			if lifetime == nil {
+				http.NotFound(w, r)
+				return
+			}
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			defer context.AfterFunc(lifetime, cancel)()
+			r = r.WithContext(context.WithValue(ctx, lifetimeKey{}, lifetime))
+		}
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self' "+socketOrigin+"; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; frame-src 'self'; frame-ancestors 'self' https://web.telegram.org")
 		if r.Header.Get("Cookie") != "" {
 			r = r.Clone(r.Context())
@@ -65,6 +84,30 @@ func (a *app) public(web, vendor fs.FS) http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+type lifetimeKey struct{}
+
+// The same transport selection is used by dashboard.authorize. Viewer
+// exchanges inspect their verified proof, since a WebSocket has no bearer.
+func (a *app) requestLifetime(r *http.Request) context.Context {
+	path := r.URL.Path
+	switch {
+	case path == "/app" || strings.HasPrefix(path, dashboardPrefix+"web/"):
+		return a.config.Lifetime("web")
+	case path == "/mini" || path == dashboardPrefix+"auth":
+		return a.config.Lifetime("mini")
+	case strings.HasPrefix(path, dashboardPrefix):
+		if r.Header.Get("Authorization") != "" || r.Header.Get("X-Telegram-Init-Data") != "" {
+			return a.config.Lifetime("mini")
+		}
+		return a.config.Lifetime("web")
+	default:
+		if a.config.Lifetime("web") == nil && a.config.Lifetime("mini") == nil {
+			return nil
+		}
+		return context.Background()
+	}
 }
 
 // These dictionaries are embedded in the binary. Build the JS module once.

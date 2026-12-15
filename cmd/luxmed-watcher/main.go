@@ -9,6 +9,17 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "ctl":
+			os.Exit(app.RunCLI(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+		case "-h", "--help", "help":
+			os.Exit(app.RunCLI(nil, os.Stdin, os.Stdout, os.Stderr))
+		default:
+			slog.Error("unknown command, run luxmed-watcher --help")
+			os.Exit(2)
+		}
+	}
 	cfg, err := app.LoadConfig()
 	if err != nil {
 		slog.Error("load config failed", "err", err)

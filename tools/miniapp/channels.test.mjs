@@ -142,3 +142,75 @@ test('Link refusals give recovery instructions and never reveal an old command',
   assert.equal(await dialog.locator('code').textContent(), '');
   assert.equal(await dialog.isVisible(), false);
 });
+
+test('Connect a verified target, disconnect it and download only confirmed calendar events', async t => {
+  const { page, channels, handlers, refresh } = await dashboard(t);
+  channels.available = ['email'];
+  handlers['connect-notification'] = ({ channel }) => {
+    assert.equal(channel, 'email');
+    channels.destinations.push({ id: 8, channel, instance: 'configured', enabled: { day: true } });
+    return { id: 8 };
+  };
+  handlers['disconnect-notification'] = ({ id }) => {
+    assert.equal(id, 8);
+    channels.destinations.pop();
+    return { ok: true };
+  };
+  await refresh();
+  const connect = page.getByRole('button', { name: 'Connect Email' });
+  await connect.click();
+  await page.locator('#channels [data-disconnect]').click();
+  await connect.waitFor();
+
+  const load = handlers.load;
+  const visit = { ID: 16, Status: 'confirmed', DateTime: '2034-05-01T10:00:00+02:00', Service: 'A,B',
+    Doctor: 'line\r\nBEGIN:VEVENT', Place: 'Ł'.repeat(80) };
+  handlers.load = () => ({ ...load(), Bookings: [visit, { ...visit, ID: 17, Status: 'unknown' }] });
+  await page.goto('https://watcher.test/app?tab=visits');
+  const download = page.waitForEvent('download');
+  await page.locator('[data-calendar]').click();
+  assert.equal(await page.locator('[data-calendar]').count(), 1);
+  const stream = await (await download).createReadStream();
+  let ics = '';
+  stream.setEncoding('utf8');
+  for await (const chunk of stream) ics += chunk;
+  assert.ok(ics.includes('DTSTART:20340501T080000Z\r\n'));
+  assert.ok(ics.includes('SUMMARY:A\\,B\r\n'));
+  assert.ok(ics.includes('DESCRIPTION:line\\nBEGIN:VEVENT\r\n'));
+  assert.ok(ics.split('\r\n').every(line => Buffer.byteLength(line) <= 75));
+});
+
+test('Web Push offers to reconnect a lost browser subscription without prompting on load', async t => {
+  const { page, channels, handlers } = await dashboardPage(t);
+  channels.pushKey = 'AQID';
+  channels.destinations.push({ id: 8, channel: 'webpush', instance: 'browser', enabled: { day: true } });
+  await page.addInitScript(() => {
+    localStorage.setItem('watcher.push.destination', '8');
+    window.prompts = 0;
+    Notification.requestPermission = async () => { window.prompts++; return 'granted'; };
+    let subscription = null;
+    const registration = { pushManager: {
+      getSubscription: async () => subscription,
+      subscribe: async () => subscription = {
+        toJSON: () => ({ endpoint: 'fixture', keys: {} }),
+        options: { applicationServerKey: new Uint8Array([1, 2, 3]).buffer },
+      },
+    } };
+    Object.defineProperty(navigator, 'serviceWorker', { value: {
+      getRegistration: async () => registration, register: async () => registration, ready: Promise.resolve(registration),
+    } });
+  });
+  handlers['connect-notification'] = ({ channel, subscription }) => {
+    assert.equal(channel, 'webpush');
+    assert.equal(subscription.endpoint, 'fixture');
+    return { id: 8 };
+  };
+  await page.goto('https://watcher.test/app?tab=notifications');
+  const enable = page.getByRole('button', { name: words.en['channels.push'], exact: true });
+  await enable.waitFor();
+  assert.equal(await page.evaluate(() => window.prompts), 0);
+  await enable.click();
+  await page.locator('#channel-8-day').waitFor();
+  await enable.waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => window.prompts), 1);
+});

@@ -202,15 +202,22 @@ func TestAutoBookingDoesNotReleaseHeldBatchOnPartialSearch(t *testing.T) {
 	if err := db.SetWatchAutoBook(ctx, watch.UserID, watch.ID, watch.ConfigVersion, true); err != nil {
 		t.Fatal(err)
 	}
-	slot := domain.Appointment{Fingerprint: "partial", DateTime: time.Now().Add(28 * time.Hour)}
+	slot := domain.Appointment{Fingerprint: "partial", BookingDetails: []byte("{}"), DateTime: time.Now().Add(28 * time.Hour)}
 	var partial = true
 	runner.newClient = func(bool) luxmed.Client {
-		return &fakeLuxMed{search: func(context.Context) ([]domain.Appointment, error) {
-			if partial {
-				return []domain.Appointment{slot}, luxmed.ErrPartialResults
-			}
-			return []domain.Appointment{slot}, nil
-		}}
+		return &bookingTestClient{
+			fakeLuxMed: fakeLuxMed{search: func(context.Context) ([]domain.Appointment, error) {
+				if partial {
+					return []domain.Appointment{slot}, luxmed.ErrPartialResults
+				}
+				slot.BookingDetails = nil
+				return []domain.Appointment{slot}, nil
+			}},
+			book: func(domain.Appointment) (string, error) {
+				t.Error("attempted to reserve a slot before checking all days")
+				return "unexpected", nil
+			},
+		}
 	}
 	if err := runner.CheckWatch(ctx, watch); !errors.Is(err, luxmed.ErrPartialResults) {
 		t.Fatalf("partial search: %v", err)
@@ -269,5 +276,57 @@ func TestBookingMatchesLegacyFingerprintOnlyAtSameAddress(t *testing.T) {
 	fresh.Address = " Street   12 "
 	if !matchesBookingSlot(slot, fresh) {
 		t.Fatal("same clinic did not match a legacy slot")
+	}
+}
+
+func TestManualCheckLeavesBookingDecisionToScheduledCheck(t *testing.T) {
+	for _, timeout := range []time.Duration{20 * time.Second, 3 * time.Minute} {
+		t.Run(timeout.String(), func(t *testing.T) {
+			runner, db, watch := testRunner(t, nil)
+			ctx := t.Context()
+			watch.NextDays, watch.CheckIntervalSeconds = 7, 3600
+			requireNoError(t, db.UpdateWatch(ctx, watch))
+			watch = refreshedWatch(t, db, watch.ID)
+			requireNoError(t, db.SetWatchAutoBook(ctx, watch.UserID, watch.ID, watch.ConfigVersion, true))
+			watch = refreshedWatch(t, db, watch.ID)
+			slot := domain.Appointment{Fingerprint: "manual", BookingDetails: []byte("{}"), DateTime: time.Now().Add(28 * time.Hour)}
+			bookings := 0
+			refreshErr := errors.New("refresh failed")
+			runner.newClient = func(bool) luxmed.Client {
+				return &bookingTestClient{
+					fakeLuxMed: fakeLuxMed{search: func(context.Context) ([]domain.Appointment, error) {
+						if refreshErr != nil {
+							return nil, refreshErr
+						}
+						return []domain.Appointment{slot}, nil
+					}},
+					book: func(domain.Appointment) (string, error) {
+						bookings++
+						return "confirmed", nil
+					},
+				}
+			}
+			manual, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+			if _, err := runner.ManualCheck(manual, watch); !errors.Is(err, refreshErr) {
+				t.Fatalf("manual error lost: %v", err)
+			}
+			if current := refreshedWatch(t, db, watch.ID); current.LastCheckedAt != nil || current.LastError != "" {
+				t.Fatal("manual failure replaced the scheduled status")
+			}
+			refreshErr = nil
+			if count, err := runner.ManualCheck(manual, watch); err != nil || count != 1 || bookings != 0 {
+				t.Fatalf("manual check: count=%d bookings=%d err=%v", count, bookings, err)
+			}
+			if _, items := claimSlots(t, db, time.Now(), delivery.Accepted); len(items) != 0 {
+				t.Fatal("manual check released slots before the booking decision")
+			}
+			if current := refreshedWatch(t, db, watch.ID); !current.AutoBook || current.ConfigVersion != watch.ConfigVersion {
+				t.Fatal("manual check changed consent")
+			}
+			if err := runner.CheckWatch(ctx, watch); err != nil || bookings != 1 {
+				t.Fatalf("scheduled check: bookings=%d err=%v", bookings, err)
+			}
+		})
 	}
 }

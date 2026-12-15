@@ -90,7 +90,7 @@ func (b *Bot) selectChrome(ctx context.Context, telegramID int64, action string)
 		return nil
 	}
 	owner, err := b.db.UserByTelegramID(ctx, telegramID)
-	if err != nil || !owner.IsActive() || b.cfg.Browsers[owner.ProfileKey] == nil {
+	if err != nil || !owner.IsActive() || !b.chromeAvailable(owner) {
 		return nil
 	}
 	return b.db.SelectBrowserLogin(owner.ID, "", *revisions, mode == "switch")
@@ -129,7 +129,18 @@ func (b *Bot) retryLoginNotice(telegramID int64, state *flow) {
 	}
 }
 
-func (b *Bot) retryCredentialLogin(user domain.User, token string) {
+func (b *Bot) startPasswordLogin(ctx context.Context, user domain.User) {
+	b.cancelPlaces(user)
+	if b.canOpenMini(user) {
+		b.clearCredentialFlow(user.TelegramUserID)
+		b.showApp(ctx, user, "settings")
+		return
+	}
+	b.setFlow(user.TelegramUserID, &flow{Kind: flowAccountLogin})
+	b.send(user, b.catalog.T(user.Locale, "flow.account.login"), cancelKeyboard(b.catalog, user.Locale))
+}
+
+func (b *Bot) retryCredentialLogin(ctx context.Context, user domain.User, token string) {
 	telegramID := user.TelegramUserID
 	b.flowMu.Lock()
 	current := b.credentialFlows[telegramID]
@@ -150,10 +161,16 @@ func (b *Bot) retryCredentialLogin(user domain.User, token string) {
 		b.send(user, b.catalog.T(user.Locale, "flow.account.retry_expired"), nil)
 		return
 	}
+	if b.canOpenMini(user) {
+		b.flowMu.Unlock()
+		b.startPasswordLogin(ctx, user)
+		return
+	}
 	next := &flow{Kind: flowAccountLogin}
 	b.replaceCredentialFlowLocked(telegramID, next)
 	b.flowMu.Unlock()
 
+	b.cancelPlaces(user)
 	result := b.deliverLoginNotice(&loginNotice{user: user, key: "flow.account.login", retry: next})
 	if result != next {
 		b.finishLogin(telegramID, next, result, false)

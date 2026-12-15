@@ -8,13 +8,6 @@ import (
 	"github.com/maksimsurmach/luxmed-watcher/watcher/model"
 )
 
-// availableScheduleFilter adds the booking exclusion of ListAvailableSlots so
-// schedule counts and buttons use one visibility rule.
-func (db *DB) availableScheduleFilter() string {
-	return db.availableHistoryFilter() + `
- AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.user_id=$1 AND b.fingerprint=appointment_history.fingerprint)`
-}
-
 const scheduleSelect = `SELECT id, watch_id, fingerprint, date_time, doctor_id, doctor_name,
 	facility_id, facility_name, address, city_id, city_name, service_id, service_name, status
 	FROM appointment_history WHERE `
@@ -39,7 +32,7 @@ func (db *DB) ScheduleIndex(ctx context.Context, userID int64, asOf time.Time) (
 	if err != nil {
 		return nil, nil, err
 	}
-	rows, err := tx.QueryContext(ctx, scheduleSelect+db.availableScheduleFilter()+`
+	rows, err := tx.QueryContext(ctx, scheduleSelect+db.availableHistoryFilter()+`
 		ORDER BY `+db.dateTimeSQL("date_time")+`, id`, userID, asOf.UTC())
 	if err != nil {
 		return nil, nil, err
@@ -62,5 +55,5 @@ func (db *DB) ScheduleIndex(ctx context.Context, userID int64, asOf time.Time) (
 // ScheduleSlot checks a notification against the same ownership, visibility
 // and booking rules as the schedule, even for an overlapping watch.
 func (db *DB) ScheduleSlot(ctx context.Context, userID, slotID int64, asOf time.Time) (model.AppointmentHistory, error) {
-	return scanSchedule(db.sql.QueryRowContext(ctx, scheduleSelect+db.availableScheduleFilter()+` AND id=$3`, userID, asOf.UTC(), slotID))
+	return scanSchedule(db.sql.QueryRowContext(ctx, scheduleSelect+db.availableHistoryFilter()+` AND id=$3`, userID, asOf.UTC(), slotID))
 }

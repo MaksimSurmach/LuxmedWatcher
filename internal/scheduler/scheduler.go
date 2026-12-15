@@ -203,16 +203,13 @@ func (r *Runner) checkWithAccount(ctx context.Context, requested domain.Watch, m
 	if err != nil {
 		return 0, fmt.Errorf("load watch: %w", err)
 	}
-	if watch.UserID != requested.UserID || watch.Status != domain.WatchStatusActive {
+	if watch.UserID != requested.UserID || !watch.CanCheck(time.Now()) {
 		return 0, ErrInactive
 	}
 	// Revalidate after acquiring capacity. The settings may have changed
 	// while this manual request was waiting for another search to finish.
 	if manual && requested.ConfigVersion > 0 && watch.ConfigVersion != requested.ConfigVersion {
 		return 0, model.ErrWatchChanged
-	}
-	if !model.SearchWindowOpen(watch, time.Now()) {
-		return 0, nil
 	}
 	interval := max(time.Duration(watch.CheckIntervalSeconds)*time.Second, r.minimumInterval)
 	if manual {
@@ -243,7 +240,7 @@ func (r *Runner) checkWithAccount(ctx context.Context, requested domain.Watch, m
 			return 0, ErrRateLimited
 		}
 	}
-	count, err = r.run(ctx, user, watch, state, started)
+	count, err = r.run(ctx, user, watch, state, started, manual)
 	if errors.Is(err, errAutoBooked) {
 		r.mu.Lock()
 		state.next = time.Now().Add(r.minimumInterval)
@@ -307,6 +304,12 @@ func (r *Runner) checkWithAccount(ctx context.Context, requested domain.Watch, m
 			return count, errors.Join(err, fmt.Errorf("save LuxMed reconnect status: %w", beginErr))
 		}
 	}
+	// For an armed search the timestamp and error describe the same scheduled
+	// attempt. A refresh reports its own result to the caller without moving
+	// that deadline. Account backoff and sign-in recovery still apply.
+	if manual && watch.AutoBook && !authFailed {
+		return count, err
+	}
 	recordCtx, stop := context.WithTimeout(parent, 5*time.Second)
 	defer stop()
 	if writeErr := r.db.MarkWatchCheckedForMode(recordCtx, user, watch, err == nil, status); errors.Is(writeErr, sql.ErrNoRows) || errors.Is(writeErr, store.ErrCredentialsChanged) {
@@ -317,7 +320,7 @@ func (r *Runner) checkWithAccount(ctx context.Context, requested domain.Watch, m
 	return count, err
 }
 
-func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, state *accountCheck, started time.Time) (int, error) {
+func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, state *accountCheck, started time.Time, manual bool) (int, error) {
 	client, account, err := r.searchClient(ctx, user, state)
 	if err != nil {
 		return 0, err
@@ -354,6 +357,9 @@ func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, 
 	seen := make(map[string]struct{}, len(appointments))
 	distinct := make([]domain.Appointment, 0, len(appointments))
 	for _, appointment := range filterAppointmentsByTimeWindows(appointments, watch.TimeWindows) {
+		if !watch.DoctorRules.Allows(appointment.DoctorID) {
+			continue
+		}
 		if _, exists := seen[appointment.Fingerprint]; exists {
 			continue
 		}
@@ -379,19 +385,13 @@ func (r *Runner) run(ctx context.Context, user domain.User, watch domain.Watch, 
 		return len(seen), errors.Join(searchErr, fmt.Errorf("save search history: %w", err))
 	}
 	defer r.dispatcher.Wake()
-	if watch.AutoBook && !errors.Is(searchErr, portal.ErrUnavailable) && !errors.Is(searchErr, portal.ErrBrowserBusy) {
-		bookErr := r.autoBook(ctx, user, watch, distinct, client, state)
-		if errors.Is(bookErr, errAutoBooked) {
-			return len(seen), bookErr
+	// Manual checks and reconnect probes only refresh availability. A complete
+	// scheduled search owns both the booking decision and release of held events.
+	if !manual && watch.AutoBook && result.Checked && searchErr == nil {
+		if err := r.autoBook(ctx, user, watch, distinct, client, state); err != nil {
+			return len(seen), err
 		}
-		searchErr = errors.Join(searchErr, bookErr)
-	}
-	// Only a complete response can release a held batch left by a previous
-	// crash. Partial results may omit a day whose slots have since disappeared.
-	if watch.AutoBook && result.Checked && searchErr == nil {
-		if err := r.db.ResolveSlotEvents(ctx, watch); err != nil {
-			return len(seen), errors.Join(searchErr, err)
-		}
+		return len(seen), r.db.ResolveSlotEvents(ctx, watch)
 	}
 	return len(seen), searchErr
 }
@@ -687,7 +687,7 @@ func (r *Runner) checkReconnectSearch(ctx context.Context, user domain.User, sta
 	}
 	hasSearch := false
 	for _, watch := range watches {
-		if watch.Status == domain.WatchStatusActive && model.SearchWindowOpen(watch, now) {
+		if watch.CanCheck(now) {
 			hasSearch = true
 			// Use the same authenticated search and persisted cooldown as a normal check.
 			_, err := r.checkWithAccount(ctx, watch, true, state)

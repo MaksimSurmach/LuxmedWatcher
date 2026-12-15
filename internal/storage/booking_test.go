@@ -222,3 +222,52 @@ func TestClaimBookingRechecksSlotAfterPortalLookup(t *testing.T) {
 		unavailable(w, legacy)
 	})
 }
+
+func TestBookingHidesSlotFromAllAvailabilityViews(t *testing.T) {
+	testStores(t, func(t *testing.T, ctx context.Context, db *DB) {
+		user, watch, update := outboxFixture(t, ctx, db, false)
+		now := time.Now().UTC()
+		slot, err := db.BookableWatchSlot(ctx, watch.ID, update.Appointments[0], now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The booking uses the new fingerprint, even when history still holds a legacy row.
+		slot.LegacyFingerprint, slot.Fingerprint = slot.Fingerprint, "current"
+		other, err := db.CreateWatch(ctx, domain.Watch{UserID: user.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		overlap, _, err := db.UpsertAppointmentHistory(ctx, other, domain.Appointment{Fingerprint: slot.Fingerprint, DateTime: slot.DateTime})
+		if err != nil {
+			t.Fatal(err)
+		}
+		booking, err := db.ClaimBooking(ctx, user, watch, slot, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := func(status string) {
+			t.Helper()
+			if n, err := db.AvailableHistoryCount(ctx, user.ID, now); err != nil || n != 0 {
+				t.Errorf("%s count=%d err=%v", status, n, err)
+			}
+			if rows, err := db.AvailableHistoryIndex(ctx, user.ID, now); err != nil || len(rows) != 0 {
+				t.Errorf("%s index=%d err=%v", status, len(rows), err)
+			}
+			if rows, err := db.HistoryByIDs(ctx, user.ID, now, []int64{slot.ID, overlap.ID}); err != nil || len(rows) != 0 {
+				t.Errorf("%s visible=%d err=%v", status, len(rows), err)
+			}
+			if _, err := db.ScheduleSlot(ctx, user.ID, slot.ID, now); !errors.Is(err, sql.ErrNoRows) {
+				t.Errorf("%s schedule: %v", status, err)
+			}
+		}
+		check("pending")
+		if err := db.FinishBooking(ctx, booking, watch, "", now); err != nil {
+			t.Fatal(err)
+		}
+		check("unknown")
+		if err := db.FinishBooking(ctx, booking, watch, "confirmed", now); err != nil {
+			t.Fatal(err)
+		}
+		check("confirmed")
+	})
+}

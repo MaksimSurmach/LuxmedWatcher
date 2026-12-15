@@ -13,6 +13,15 @@ import (
 
 func outboxFixture(t *testing.T, ctx context.Context, db *DB, auto bool) (model.User, model.Watch, SearchHistoryUpdate) {
 	t.Helper()
+	user, watch, update := newOutboxSearch(t, ctx, db, auto)
+	if _, err := db.SaveSearchHistory(ctx, user, update); err != nil {
+		t.Fatal(err)
+	}
+	return user, watch, update
+}
+
+func newOutboxSearch(t *testing.T, ctx context.Context, db *DB, auto bool) (model.User, model.Watch, SearchHistoryUpdate) {
+	t.Helper()
 	user, err := db.UpsertTelegramUser(ctx, model.User{TelegramUserID: 42, TelegramChatID: 42, Status: model.UserStatusActive})
 	if err != nil {
 		t.Fatal(err)
@@ -32,9 +41,6 @@ func outboxFixture(t *testing.T, ctx context.Context, db *DB, auto bool) (model.
 	now := time.Now().UTC()
 	update := SearchHistoryUpdate{Enqueue: true, WatchID: id, ConfigVersion: watch.ConfigVersion, StartedAt: now, Complete: true, RenotifyAt: now.Add(-time.Hour),
 		Appointments: []model.Appointment{{Fingerprint: "fixture", DateTime: now.Add(30 * time.Hour), RawPayload: "secret"}}}
-	if _, err = db.SaveSearchHistory(ctx, user, update); err != nil {
-		t.Fatal(err)
-	}
 	return user, watch, update
 }
 
@@ -388,6 +394,66 @@ func TestHeldBatchSurvivesRestartAndUnknownOutcome(t *testing.T) {
 		check("cancelled")
 		if booking, err := db.BookingBySlot(ctx, user.ID, slot.ID); err != nil || booking.Status != "confirmed" {
 			t.Fatalf("lost late outcome: %v", err)
+		}
+	})
+}
+
+func TestCompleteSearchRestoresExpiredHeldSlots(t *testing.T) {
+	testStores(t, func(t *testing.T, ctx context.Context, db *DB) {
+		user, watch, update := newOutboxSearch(t, ctx, db, true)
+		now := time.Now().UTC()
+		update.Complete = false
+		update.Appointments = []model.Appointment{
+			{Fingerprint: "still available", DateTime: now.Add(48 * time.Hour)},
+			{Fingerprint: "withdrawn", DateTime: now.Add(50 * time.Hour)},
+		}
+		save := func() {
+			t.Helper()
+			if _, err := db.SaveSearchHistory(ctx, user, update); err != nil {
+				t.Fatal(err)
+			}
+		}
+		update.StartedAt = now.Add(-25 * time.Hour)
+		save()
+		if err := db.PurgeOutbox(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.sql.ExecContext(ctx, "INSERT INTO destinations(user_id,channel,instance,address,verified_at) VALUES($1,'late','default','private',$2)", user.ID, now); err != nil {
+			t.Fatal(err)
+		}
+		update.StartedAt = now
+		save()
+		nextDelivery(t, ctx, db, "telegram", now, false)
+		// Move the last sighting outside SQLite's millisecond precision.
+		if _, err := db.sql.ExecContext(ctx, "UPDATE appointment_history SET last_seen_at=$1 WHERE watch_id=$2", now.Add(-time.Hour), watch.ID); err != nil {
+			t.Fatal(err)
+		}
+		update.StartedAt = time.Now().UTC()
+		update.Complete = true
+		update.Appointments = update.Appointments[:1]
+		save()
+		at := now.Add(time.Second)
+		nextDelivery(t, ctx, db, "telegram", at, false)
+		if err := db.ResolveSlotEvents(ctx, watch); err != nil {
+			t.Fatal(err)
+		}
+		nextDelivery(t, ctx, db, "late", at, false)
+		for _, channel := range []string{"telegram", "other"} {
+			claim := nextDelivery(t, ctx, db, channel, at, true)
+			_, msg, ok, err := db.BeginDelivery(ctx, claim, at)
+			if err != nil || !ok || len(msg.Slots) != 1 || msg.Slots[0].Fingerprint != "still available" {
+				t.Fatalf("refreshed batch: slots=%d send=%t err=%v", len(msg.Slots), ok, err)
+			}
+			if err := db.FinishDelivery(ctx, claim, delivery.Result{Outcome: delivery.Unknown}, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		save()
+		if err := db.ResolveSlotEvents(ctx, watch); err != nil {
+			t.Fatal(err)
+		}
+		for _, channel := range []string{"telegram", "other", "late"} {
+			nextDelivery(t, ctx, db, channel, at, false)
 		}
 	})
 }

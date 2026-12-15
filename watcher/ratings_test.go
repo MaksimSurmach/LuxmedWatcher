@@ -108,6 +108,11 @@ func TestSessionDoctorRatings(t *testing.T) {
 	if len(cached) > 0 || calls.Load() != 0 {
 		t.Fatal("directory, watch list or another owner triggered a lookup")
 	}
+	plain, err := owner.ListSlots(ctx, watcher.SlotQuery{Limit: 10, SkipRatings: true})
+	must(err)
+	if len(plain.Slots) != 1 || plain.Slots[0].Rating != nil || calls.Load() != 0 {
+		t.Fatal("address-only slot list triggered a profile lookup")
+	}
 	check := func(r *model.DoctorRating) {
 		t.Helper()
 		if r == nil || r.Score != 4.8 || r.Reviews != 57 || r.Source != "ZnanyLekarz" || r.URL != "https://www.znanylekarz.pl/profil/anna-zuk" {

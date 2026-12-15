@@ -12,7 +12,7 @@ import (
 // Before onboarding, only an assigned profile or an already verified
 // secondary identity may use a browser-enabled bot.
 func (b *Bot) permittedChat(ctx context.Context, id int64) bool {
-	if b.cfg.Browsers == nil || b.cfg.Browsers[id] != nil {
+	if b.cfg.AllowUnassigned || b.cfg.Browsers == nil || b.cfg.Browsers[id] != nil {
 		return true
 	}
 	u, err := b.db.UserByTelegramID(ctx, id)

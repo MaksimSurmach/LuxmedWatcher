@@ -11,14 +11,15 @@ import (
 )
 
 var (
-	ErrRateLimited     = errors.New("watch check is cooling down")
-	ErrInactive        = errors.New("watch or user is inactive")
-	ErrInvalid         = errors.New("invalid search configuration")
-	ErrNotFound        = model.ErrWatchNotFound
-	ErrForbidden       = errors.New("operation not permitted")
-	ErrVersionRequired = errors.New("search version required")
-	ErrStale           = model.ErrWatchChanged
-	ErrNoProbe         = errors.New("account check unavailable")
+	ErrRateLimited         = errors.New("watch check is cooling down")
+	ErrInactive            = errors.New("inactive user or search, or no searchable dates")
+	ErrInvalid             = errors.New("invalid search configuration")
+	ErrNotFound            = model.ErrWatchNotFound
+	ErrForbidden           = errors.New("operation not permitted")
+	ErrVersionRequired     = errors.New("search version required")
+	ErrDoctorRulesRequired = errors.New("include DoctorRules in the edit, use {} to remove all doctor lists")
+	ErrStale               = model.ErrWatchChanged
+	ErrNoProbe             = errors.New("account check unavailable")
 )
 
 // Watch returns model.ErrWatchNotFound for missing rows. Only an owner checking
@@ -73,13 +74,34 @@ func (s Service) current(ctx context.Context, user model.User, id, version int64
 	if err != nil {
 		return model.Watch{}, err
 	}
-	if version <= 0 {
-		return model.Watch{}, ErrVersionRequired
-	}
-	if w.ConfigVersion != version {
-		return model.Watch{}, ErrStale
+	if err := checkVersion(w, version); err != nil {
+		return model.Watch{}, err
 	}
 	return w, nil
+}
+
+func checkVersion(previous model.Watch, version int64) error {
+	if version <= 0 {
+		return ErrVersionRequired
+	}
+	if previous.ConfigVersion != version {
+		return ErrStale
+	}
+	return nil
+}
+
+// CheckEdit checks a draft against the owner's saved search before any
+// directory lookup. Clients that cannot represent doctor lists must never
+// erase them. An explicit empty object is a deliberate reset.
+// UpdateFilters and the store still verify the version when committing.
+func CheckEdit(previous model.Watch, version int64, rules *model.DoctorRules) error {
+	if err := checkVersion(previous, version); err != nil {
+		return err
+	}
+	if rules == nil && previous.DoctorRules.Active() {
+		return ErrDoctorRulesRequired
+	}
+	return nil
 }
 
 // Create always starts disarmed. Consent is a separate, versioned command.
@@ -166,7 +188,7 @@ func selectionModes(w model.Watch) (model.DoctorMode, model.FacilityMode) {
 func ValidFilters(w model.Watch, minimum time.Duration, now time.Time) bool {
 	if w.CityID <= 0 || w.ServiceID <= 0 || w.DoctorID != nil && *w.DoctorID <= 0 ||
 		w.CheckIntervalSeconds < 60 || w.CheckIntervalSeconds > 86400 || time.Duration(w.CheckIntervalSeconds)*time.Second < minimum ||
-		len(w.FacilityIDs) > 30 || len(w.TimeWindows) > 7 {
+		!w.DoctorRules.Valid(w.DoctorID) || len(w.FacilityIDs) > 30 || len(w.TimeWindows) > 7 {
 		return false
 	}
 	// A contradictory selector must never broaden a provider query.
